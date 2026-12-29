@@ -441,7 +441,7 @@ function applyUniqueAppearance(
 	modelRoot.scale.set(wScale, hScale, wScale);
 }
 
-export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem {
+export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentCharacterSystem {
 	const group = new THREE.Group();
 	group.name = "LumonAgents";
 	const actors = new Map<string, AgentActor>();
@@ -557,14 +557,16 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			}
 		}
 
-		// Diegetic overhead status badge sprite — respects wall occlusion (depthTest: true!)
+		// Diegetic overhead status badge sprite — 2× HiDPI supersampled, respects wall occlusion
 		const badgeCanvas = document.createElement("canvas");
-		badgeCanvas.width = 512;
-		badgeCanvas.height = 128;
+		badgeCanvas.width = 1024;
+		badgeCanvas.height = 256;
 		const badgeCtx = badgeCanvas.getContext("2d")!;
+		badgeCtx.setTransform(2, 0, 0, 2, 0, 0);
 		drawStatusBadge(badgeCtx, 512, 128, agent, 1);
 		const badgeTex = new THREE.CanvasTexture(badgeCanvas);
 		badgeTex.colorSpace = THREE.SRGBColorSpace;
+		badgeTex.anisotropy = maxAniso;
 		const badgeSprite = new THREE.Sprite(
 			new THREE.SpriteMaterial({ map: badgeTex, transparent: true, depthTest: true, depthWrite: false }),
 		);
@@ -1270,6 +1272,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			const badgeKey = `${agent.name}:${agent.status}:${actor.locomotion}:${agent.needsYou?.reason ?? ""}:${isAlert ? (pulse > 0.5 ? "1" : "0") : "0"}`;
 			if (badgeKey !== actor.lastBadgeKey) {
 				actor.lastBadgeKey = badgeKey;
+				actor.badgeCtx.setTransform(2, 0, 0, 2, 0, 0);
 				drawStatusBadge(actor.badgeCtx, 512, 128, agent, pulse);
 				actor.badgeTex.needsUpdate = true;
 			}
@@ -1530,11 +1533,12 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			}
 			root.add(modelRoot);
 
-			// Compact cyan SUBAGENT floating badge
+			// Compact cyan SUBAGENT floating badge (2× HiDPI supersampled)
 			const bc = document.createElement("canvas");
-			bc.width = 384;
-			bc.height = 96;
+			bc.width = 768;
+			bc.height = 192;
 			const bctx = bc.getContext("2d")!;
+			bctx.setTransform(2, 0, 0, 2, 0, 0);
 			bctx.fillStyle = "rgba(6, 32, 38, 0.9)";
 			bctx.fillRect(16, 12, 352, 72);
 			bctx.strokeStyle = "#5ce1e6";
@@ -1547,6 +1551,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			bctx.fillText(`SUB · ${roleLabel.toUpperCase().slice(0, 18)}`, 192, 48);
 			const bTex = new THREE.CanvasTexture(bc);
 			bTex.colorSpace = THREE.SRGBColorSpace;
+			bTex.anisotropy = maxAniso;
 			const spMat = new THREE.SpriteMaterial({ map: bTex, transparent: true, depthTest: true });
 			subDisposables.push(bTex, spMat);
 			const sp = new THREE.Sprite(spMat);

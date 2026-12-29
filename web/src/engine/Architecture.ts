@@ -143,8 +143,8 @@ function drawDoorSign(
 	const sub =
 		overrideSub ??
 		(alertCount > 0
-			? `ACTION REQUIRED · ${alertCount} ALERT${alertCount === 1 ? "" : "S"} · ${agentCount} REFINER${agentCount === 1 ? "" : "S"}`
-			: `MACRODATA WING · ${agentCount} ACTIVE REFINER${agentCount === 1 ? "" : "S"}`);
+			? `ACTION REQUIRED · ${alertCount} ALERT${alertCount === 1 ? "" : "S"} · ${agentCount} AGENT${agentCount === 1 ? "" : "S"}`
+			: `PROJECT WING · ${agentCount} ACTIVE AGENT${agentCount === 1 ? "" : "S"}`);
 	ctx.fillText(sub, 82, h * 0.78);
 
 	// Right department badge
@@ -195,7 +195,7 @@ function drawFleetBoard(
 	ctx.font = '600 32px "Helvetica Neue", Helvetica, Arial, sans-serif';
 	ctx.textAlign = "left";
 	ctx.textBaseline = "middle";
-	ctx.fillText("PULSAR · SEVERED FLOOR", 36, 46);
+	ctx.fillText("PULSAR · OPERATIONS FLOOR", 36, 46);
 
 	const totalAlerts = layout.rooms.reduce((acc, r) => acc + r.alertCount, 0);
 	ctx.textAlign = "right";
@@ -267,9 +267,30 @@ function drawFleetBoard(
 	ctx.fillText("CMD+K QUICK-JUMP · [G] NEXT BLOCKER · [O] OVERVIEW · [V] VOICE · [F] CRT/PC · [TAB] MAP", 36, h - 26);
 }
 
+const SIGN_SCALE = 2;
+
+function createHiDpiCanvas(logicalW: number, logicalH: number, scale = SIGN_SCALE) {
+	const canvas = document.createElement("canvas");
+	canvas.width = logicalW * scale;
+	canvas.height = logicalH * scale;
+	const ctx = canvas.getContext("2d")!;
+	ctx.setTransform(scale, 0, 0, scale, 0, 0);
+	return { canvas, ctx, scale };
+}
+
+function configureCanvasTex(tex: THREE.CanvasTexture, maxAniso: number): THREE.CanvasTexture {
+	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.anisotropy = maxAniso;
+	tex.minFilter = THREE.LinearMipmapLinearFilter;
+	tex.magFilter = THREE.LinearFilter;
+	tex.generateMipmaps = true;
+	return tex;
+}
+
 export function buildArchitecture(
 	layout: FloorLayout,
 	assets: OfficeAssets,
+	maxAniso = 8,
 ): OfficeArchitecture {
 	const group = new THREE.Group();
 	group.name = "LumonArchitecture";
@@ -703,8 +724,8 @@ export function buildArchitecture(
 		metalness: 0.02,
 	});
 	const melonMat = new THREE.MeshStandardMaterial({
-		color: 0x3ec27a,
-		roughness: 0.32,
+		color: 0xc98a47,
+		roughness: 0.56,
 		metalness: 0.0,
 	});
 	const coffeeLedMat = new THREE.MeshStandardMaterial({
@@ -810,11 +831,8 @@ export function buildArchitecture(
 		pushMug(coffee.maxX - 0.15, 1.786, coffee.counterPos.z - 1.3 + i * 0.52);
 	}
 
-	// Framed wall sign above Coffee Room counter
-	const crCanvas = document.createElement("canvas");
-	crCanvas.width = 768;
-	crCanvas.height = 192;
-	const crCtx = crCanvas.getContext("2d")!;
+	// Framed wall sign above Coffee Room counter (2× HiDPI supersampled)
+	const { canvas: crCanvas, ctx: crCtx } = createHiDpiCanvas(768, 192);
 	crCtx.fillStyle = "#0a221d";
 	crCtx.fillRect(0, 0, 768, 192);
 	crCtx.strokeStyle = "#b89448";
@@ -823,18 +841,17 @@ export function buildArchitecture(
 	crCtx.fillStyle = "#f2f7f4";
 	crCtx.font = '700 42px "SF Pro Display", Helvetica, Arial, sans-serif';
 	crCtx.textAlign = "center";
-	crCtx.fillText("LUMON REFRESHMENTS", 384, 86);
+	crCtx.fillText("PULSAR COFFEE BAR", 384, 86);
 	crCtx.fillStyle = "#9fe6cb";
 	crCtx.font = '500 22px "SF Mono", Menlo, monospace';
-	crCtx.fillText("ENJOY EACH SIP EQUALLY", 384, 134);
-	const crTex = new THREE.CanvasTexture(crCanvas);
-	crTex.colorSpace = THREE.SRGBColorSpace;
+	crCtx.fillText("ESPRESSO · BREAK LOUNGE", 384, 134);
+	const crTex = configureCanvasTex(new THREE.CanvasTexture(crCanvas), maxAniso);
 	disposables.push(crTex);
 	const crMat = new THREE.MeshStandardMaterial({
 		map: crTex,
 		emissiveMap: crTex,
 		emissive: 0xffffff,
-		emissiveIntensity: 0.35,
+		emissiveIntensity: 0.45,
 		roughness: 0.4,
 	});
 	disposables.push(crMat);
@@ -943,12 +960,10 @@ export function buildArchitecture(
 	}
 
 	// Live Conference Room Whiteboard on North wall
-	const wbCanvas = document.createElement("canvas");
-	wbCanvas.width = 1280;
-	wbCanvas.height = 640;
-	const wbCtx = wbCanvas.getContext("2d")!;
-	const wbTex = new THREE.CanvasTexture(wbCanvas);
-	wbTex.colorSpace = THREE.SRGBColorSpace;
+	const WB_W = 1280;
+	const WB_H = 640;
+	const { canvas: wbCanvas, ctx: wbCtx } = createHiDpiCanvas(WB_W, WB_H);
+	const wbTex = configureCanvasTex(new THREE.CanvasTexture(wbCanvas), maxAniso);
 	disposables.push(wbTex);
 
 	const createEmissiveCanvasMat = (
@@ -977,13 +992,14 @@ export function buildArchitecture(
 		rightText: string;
 		rightColor: string;
 	}) => {
+		wbCtx.setTransform(SIGN_SCALE, 0, 0, SIGN_SCALE, 0, 0);
 		wbCtx.fillStyle = opts.bg;
-		wbCtx.fillRect(0, 0, wbCanvas.width, wbCanvas.height);
+		wbCtx.fillRect(0, 0, WB_W, WB_H);
 		wbCtx.strokeStyle = opts.border;
 		wbCtx.lineWidth = 6;
-		wbCtx.strokeRect(10, 10, wbCanvas.width - 20, wbCanvas.height - 20);
+		wbCtx.strokeRect(10, 10, WB_W - 20, WB_H - 20);
 		wbCtx.fillStyle = opts.headerBg;
-		wbCtx.fillRect(14, 14, wbCanvas.width - 28, 92);
+		wbCtx.fillRect(14, 14, WB_W - 28, 92);
 		wbCtx.fillStyle = opts.titleColor;
 		wbCtx.font = opts.titleFont;
 		wbCtx.textAlign = "left";
@@ -992,7 +1008,7 @@ export function buildArchitecture(
 		wbCtx.textAlign = "right";
 		wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
 		wbCtx.fillStyle = opts.rightColor;
-		wbCtx.fillText(opts.rightText, wbCanvas.width - 40, 58);
+		wbCtx.fillText(opts.rightText, WB_W - 40, 58);
 		wbCtx.textAlign = "left";
 	};
 
@@ -1002,7 +1018,7 @@ export function buildArchitecture(
 			bg: "#081713",
 			border: accent ?? "#2f7c66",
 			headerBg: "#0e2d26",
-			title: meeting?.active ? `MEETING · ${meeting.projectName.toUpperCase()}` : "LUMON CONFERENCE ROOM · STANDBY",
+			title: meeting?.active ? `MEETING · ${meeting.projectName.toUpperCase()}` : "CONFERENCE ROOM · STANDBY",
 			titleFont: '700 38px "Helvetica Neue", Helvetica, Arial, sans-serif',
 			titleColor: "#dffaf0",
 			rightText: meeting?.interruptedByOperator
@@ -1156,11 +1172,8 @@ export function buildArchitecture(
 			lid.castShadow = true;
 			lidPivot.add(lid);
 
-			// Live glowing laptop code screen facing the seated subagent
-			const lc = document.createElement("canvas");
-			lc.width = 256;
-			lc.height = 160;
-			const lctx = lc.getContext("2d")!;
+			// Live glowing laptop code screen facing the seated subagent (2× HiDPI)
+			const { canvas: lc, ctx: lctx } = createHiDpiCanvas(256, 160);
 			lctx.fillStyle = "#04161a";
 			lctx.fillRect(0, 0, 256, 160);
 			const accent = `#${(item.colorHex ?? 0x5ce1e6).toString(16).padStart(6, "0")}`;
@@ -1175,8 +1188,7 @@ export function buildArchitecture(
 			lctx.fillText("+ analyzing module", 10, 76);
 			lctx.fillText("✓ assertions green", 10, 100);
 			lctx.fillText("▮ syncing to lead", 10, 128);
-			const scrTex = new THREE.CanvasTexture(lc);
-			scrTex.colorSpace = THREE.SRGBColorSpace;
+			const scrTex = configureCanvasTex(new THREE.CanvasTexture(lc), maxAniso);
 			const scr = new THREE.Mesh(
 				new THREE.PlaneGeometry(0.33, 0.20),
 				new THREE.MeshStandardMaterial({
@@ -1324,11 +1336,8 @@ export function buildArchitecture(
 		group.add(drop);
 	}
 
-	// Brass "LUMON / PULSAR" wall lettering sign above corridor arch on lobby north wall
-	const archCanvas = document.createElement("canvas");
-	archCanvas.width = 1024;
-	archCanvas.height = 192;
-	const actx = archCanvas.getContext("2d")!;
+	// Overhead lobby wall lettering sign above corridor arch (2× HiDPI supersampled, anti-bloom emissive)
+	const { canvas: archCanvas, ctx: actx } = createHiDpiCanvas(1024, 192);
 	actx.fillStyle = "#0a221d";
 	actx.fillRect(0, 0, 1024, 192);
 	actx.strokeStyle = "#b89448";
@@ -1338,13 +1347,12 @@ export function buildArchitecture(
 	actx.font = '600 68px "Helvetica Neue", Helvetica, Arial, sans-serif';
 	actx.textAlign = "center";
 	actx.textBaseline = "middle";
-	actx.fillText("MACRODATA REFINEMENT", 512, 82);
+	actx.fillText("PULSAR OPERATIONS", 512, 82);
 	actx.font = '500 22px "SF Mono", Menlo, monospace';
 	actx.fillStyle = "#77d4b8";
-	actx.fillText("PULSAR SEVERED FLOOR · DIVISION 04", 512, 144);
-	const archTex = new THREE.CanvasTexture(archCanvas);
-	archTex.colorSpace = THREE.SRGBColorSpace;
-	const archSignFrontMat = createEmissiveCanvasMat(archTex, 0.75, 0.25);
+	actx.fillText("AGENT OPERATIONS FLOOR · SUITE 04", 512, 144);
+	const archTex = configureCanvasTex(new THREE.CanvasTexture(archCanvas), maxAniso);
+	const archSignFrontMat = createEmissiveCanvasMat(archTex, 0.62, 0.25);
 	const archSign = new THREE.Mesh(
 		new THREE.BoxGeometry(3.2, 0.56, 0.08),
 		[
@@ -1360,15 +1368,12 @@ export function buildArchitecture(
 	archSign.position.set(0, 3.02, layout.lobby.minZ + 0.16);
 	group.add(archSign);
 
-	// Reception Live Fleet Board (mounted on west lobby wall)
-	const fbCanvas = document.createElement("canvas");
-	fbCanvas.width = 1280;
-	fbCanvas.height = 720;
-	const fbCtx = fbCanvas.getContext("2d")!;
-	const fbTex = new THREE.CanvasTexture(fbCanvas);
-	fbTex.colorSpace = THREE.SRGBColorSpace;
-	fbTex.anisotropy = 8;
-	drawFleetBoard(fbCtx, fbCanvas.width, fbCanvas.height, layout, 0, 0);
+	// Reception Live Fleet Board (mounted on west lobby wall, 2× HiDPI supersampled)
+	const FB_W = 1280;
+	const FB_H = 720;
+	const { canvas: fbCanvas, ctx: fbCtx } = createHiDpiCanvas(FB_W, FB_H);
+	const fbTex = configureCanvasTex(new THREE.CanvasTexture(fbCanvas), maxAniso);
+	drawFleetBoard(fbCtx, FB_W, FB_H, layout, 0, 0);
 	const fbFrame = new THREE.Mesh(new THREE.BoxGeometry(3.05, 1.72, 0.09), brassFrameMat);
 	fbFrame.position.set(
 		layout.lobby.fleetBoardPos.x,
@@ -1379,7 +1384,7 @@ export function buildArchitecture(
 	group.add(fbFrame);
 	const fbScreen = new THREE.Mesh(
 		new THREE.PlaneGeometry(2.88, 1.56),
-		createEmissiveCanvasMat(fbTex, 0.85, 0.16),
+		createEmissiveCanvasMat(fbTex, 0.68, 0.16),
 	);
 	fbScreen.position.set(0, 0, 0.05);
 	fbFrame.add(fbScreen);
@@ -1493,11 +1498,8 @@ export function buildArchitecture(
 	// Hero painting behind Boss's desk
 	mountPainting({ x: boss.maxX - 0.06, y: 1.85, z: 0 }, -Math.PI / 2, 1, 2.7, 1.52);
 
-	// --- Manager's Computer Terminal (Embedded Live Pulsar Web UI) on Boss's walnut desk ---
-	const mgrCanvas = document.createElement("canvas");
-	mgrCanvas.width = 512;
-	mgrCanvas.height = 384;
-	const mctx = mgrCanvas.getContext("2d")!;
+	// --- Manager's Computer Terminal (Embedded Live Pulsar Web UI) on Boss's walnut desk (2× HiDPI) ---
+	const { canvas: mgrCanvas, ctx: mctx } = createHiDpiCanvas(512, 384);
 	mctx.fillStyle = "#041612";
 	mctx.fillRect(0, 0, 512, 384);
 	mctx.strokeStyle = "#5ef2c2";
@@ -1525,8 +1527,7 @@ export function buildArchitecture(
 	mctx.font = '700 20px "SF Mono", Menlo, monospace';
 	mctx.textAlign = "center";
 	mctx.fillText("[F] OPEN MANAGER WEB UI", 256, 335);
-	const mgrTex = new THREE.CanvasTexture(mgrCanvas);
-	mgrTex.colorSpace = THREE.SRGBColorSpace;
+	const mgrTex = configureCanvasTex(new THREE.CanvasTexture(mgrCanvas), maxAniso);
 	disposables.push(mgrTex);
 
 	if (assets.models.dasherTerminal) {
@@ -1595,11 +1596,8 @@ export function buildArchitecture(
 	const pegTrim = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 4.82), brassFrameMat);
 	pegTrim.position.set(weapons.minX + 0.15, 2.46, 0);
 	weaponsGroup.add(pegTrim);
-	// Overhead amber/warm armory track rail sign
-	const armCanvas = document.createElement("canvas");
-	armCanvas.width = 768;
-	armCanvas.height = 128;
-	const armCtx = armCanvas.getContext("2d")!;
+	// Overhead amber/warm armory track rail sign (2× HiDPI supersampled, anti-bloom emissive)
+	const { canvas: armCanvas, ctx: armCtx } = createHiDpiCanvas(768, 128);
 	armCtx.fillStyle = "#1d0c09";
 	armCtx.fillRect(0, 0, 768, 128);
 	armCtx.strokeStyle = "#ff8547";
@@ -1609,16 +1607,15 @@ export function buildArchitecture(
 	armCtx.font = '700 44px "Helvetica Neue", Helvetica, Arial, sans-serif';
 	armCtx.textAlign = "center";
 	armCtx.textBaseline = "middle";
-	armCtx.fillText("SEVERANCE ARMORY", 384, 52);
+	armCtx.fillText("SECURITY ARMORY", 384, 52);
 	armCtx.fillStyle = "#ffb38a";
 	armCtx.font = '600 18px "SF Mono", Menlo, monospace';
-	armCtx.fillText("[E] EQUIP WEAPON  ·  [1/2/3] SWITCH  ·  [CLICK / X] SEVER AGENT", 384, 96);
-	const armTex = new THREE.CanvasTexture(armCanvas);
-	armTex.colorSpace = THREE.SRGBColorSpace;
+	armCtx.fillText("[E] EQUIP WEAPON  ·  [1/2/3] SWITCH  ·  [CLICK / X] TERMINATE AGENT", 384, 96);
+	const armTex = configureCanvasTex(new THREE.CanvasTexture(armCanvas), maxAniso);
 	disposables.push(armTex);
 	const armSign = new THREE.Mesh(
 		new THREE.PlaneGeometry(3.2, 0.54),
-		createEmissiveCanvasMat(armTex, 0.9, 0.25),
+		createEmissiveCanvasMat(armTex, 0.68, 0.25),
 	);
 	armSign.position.set(weapons.minX + 0.19, 2.82, 0);
 	armSign.rotation.y = Math.PI / 2;
@@ -1639,11 +1636,8 @@ export function buildArchitecture(
 		strip.position.set(0.08, -0.19, 0);
 		slot.add(strip);
 
-		// Small weapon name plaque facing east
-		const pc = document.createElement("canvas");
-		pc.width = 256;
-		pc.height = 64;
-		const pctx = pc.getContext("2d")!;
+		// Small weapon name plaque facing east (2× HiDPI supersampled)
+		const { canvas: pc, ctx: pctx } = createHiDpiCanvas(256, 64);
 		pctx.fillStyle = "#161b1d";
 		pctx.fillRect(0, 0, 256, 64);
 		pctx.strokeStyle = "#ff8547";
@@ -1654,14 +1648,13 @@ export function buildArchitecture(
 		pctx.textAlign = "center";
 		pctx.textBaseline = "middle";
 		pctx.fillText(`[E] ${p.kind.toUpperCase()}`, 128, 34);
-		const pTex = new THREE.CanvasTexture(pc);
-		pTex.colorSpace = THREE.SRGBColorSpace;
+		const pTex = configureCanvasTex(new THREE.CanvasTexture(pc), maxAniso);
 		disposables.push(pTex);
 		const pMat = new THREE.MeshStandardMaterial({
 			map: pTex,
 			emissiveMap: pTex,
 			emissive: 0xffffff,
-			emissiveIntensity: 0.72,
+			emissiveIntensity: 0.65,
 			roughness: 0.28,
 		});
 		disposables.push(pMat);
@@ -1769,18 +1762,15 @@ export function buildArchitecture(
 		stripe.position.x = -0.13;
 		fg.add(stripe);
 
-		// Crisp CanvasTexture dossier label printed directly on folder cover
-		const fc = document.createElement("canvas");
-		fc.width = 256;
-		fc.height = 192;
-		const fctx = fc.getContext("2d")!;
+		// Crisp 2× HiDPI CanvasTexture dossier label printed directly on folder cover
+		const { canvas: fc, ctx: fctx } = createHiDpiCanvas(256, 192);
 		fctx.fillStyle = "#efe0bc";
 		fctx.fillRect(0, 0, 256, 192);
 		fctx.fillStyle = "#0e3b30";
 		fctx.fillRect(0, 0, 256, 38);
 		fctx.fillStyle = "#d9fff0";
 		fctx.font = '700 18px "SF Mono", Menlo, monospace';
-		fctx.fillText(`LUMON · ${f.category.toUpperCase()}`, 12, 24);
+		fctx.fillText(`PULSAR · ${f.category.toUpperCase()}`, 12, 24);
 		fctx.fillStyle = "#182420";
 		fctx.font = '700 22px "Helvetica Neue", Arial, sans-serif';
 		fctx.fillText(f.agentName.toUpperCase().slice(0, 14), 12, 74);
@@ -1791,8 +1781,7 @@ export function buildArchitecture(
 		fctx.fillStyle = "#2b3330";
 		fctx.fillText(f.summary.slice(0, 30), 12, 140);
 		fctx.fillText(f.summary.slice(30, 60), 12, 160);
-		const fTex = new THREE.CanvasTexture(fc);
-		fTex.colorSpace = THREE.SRGBColorSpace;
+		const fTex = configureCanvasTex(new THREE.CanvasTexture(fc), maxAniso);
 		const label = new THREE.Mesh(
 			new THREE.PlaneGeometry(0.28, 0.21),
 			new THREE.MeshStandardMaterial({ map: fTex, roughness: 0.78 }),
@@ -1860,15 +1849,14 @@ export function buildArchitecture(
 		lintel.position.set(0, d.height + 0.03, 0);
 		doorGroup.add(lintel);
 
-		// Overhead backlit project lightbox sign mounted above portal facing corridor/lobby
-		const sCanvas = document.createElement("canvas");
-		sCanvas.width = 768;
-		sCanvas.height = 176;
-		const sCtx = sCanvas.getContext("2d")!;
+		// Overhead backlit project lightbox sign mounted above portal facing corridor/lobby (2× HiDPI, anti-bloom)
+		const SIGN_W = 768;
+		const SIGN_H = 176;
+		const { canvas: sCanvas, ctx: sCtx } = createHiDpiCanvas(SIGN_W, SIGN_H);
 		drawDoorSign(
 			sCtx,
-			sCanvas.width,
-			sCanvas.height,
+			SIGN_W,
+			SIGN_H,
 			special === "boss"
 				? "BOSS'S OFFICE"
 				: special === "weapons"
@@ -1883,24 +1871,22 @@ export function buildArchitecture(
 			special === "boss"
 				? "EXECUTIVE SUITE · MANAGER TERMINAL & REPORTS"
 				: special === "weapons"
-					? "SEVERANCE ARMORY · BAT · SAW · SIDEARM"
+					? "SECURITY ARMORY · BAT · SAW · SIDEARM"
 					: special === "conference"
 						? "PROJECT MEETINGS · LIVE BARGE-IN VOICE"
 						: special === "coffee"
-							? "BREAK LOUNGE · IDLE SOCIAL & MELON BAR"
+							? "BREAK LOUNGE · ESPRESSO & IDLE CHAT"
 							: undefined,
 			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : special === "conference" ? "BOARDROOM" : special === "coffee" ? "LOUNGE" : undefined,
 			special === "boss" ? "brass" : special === "weapons" || special === "coffee" ? "amber" : "default",
 		);
-		const sTex = new THREE.CanvasTexture(sCanvas);
-		sTex.colorSpace = THREE.SRGBColorSpace;
-		sTex.anisotropy = 8;
+		const sTex = configureCanvasTex(new THREE.CanvasTexture(sCanvas), maxAniso);
 
 		const signMat = new THREE.MeshStandardMaterial({
 			map: sTex,
 			emissiveMap: sTex,
 			emissive: 0xffffff,
-			emissiveIntensity: hasAlert ? 1.75 : 0.95,
+			emissiveIntensity: hasAlert ? 0.88 : 0.68,
 			roughness: 0.18,
 		});
 		const housing = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.42, 0.11), alumTrimMat);
@@ -1960,7 +1946,8 @@ export function buildArchitecture(
 		ctx: fbCtx,
 		tex: fbTex,
 		update(nextLayout, totalAgents, totalMessages) {
-			drawFleetBoard(fbCtx, fbCanvas.width, fbCanvas.height, nextLayout, totalAgents, totalMessages);
+			fbCtx.setTransform(SIGN_SCALE, 0, 0, SIGN_SCALE, 0, 0);
+			drawFleetBoard(fbCtx, FB_W, FB_H, nextLayout, totalAgents, totalMessages);
 			fbTex.needsUpdate = true;
 		},
 	};
@@ -1993,10 +1980,11 @@ export function buildArchitecture(
 					dc.lastCount !== agentCount ||
 					dc.lastAlertCount !== alertCount)
 			) {
+				dc.signCtx.setTransform(SIGN_SCALE, 0, 0, SIGN_SCALE, 0, 0);
 				drawDoorSign(
 					dc.signCtx,
-					dc.signCanvas.width,
-					dc.signCanvas.height,
+					768,
+					176,
 					dc.spec.project,
 					agentCount,
 					alertCount,
@@ -2008,7 +1996,7 @@ export function buildArchitecture(
 			}
 
 			if (isAlert) {
-				dc.signMat.emissiveIntensity = 1.25 + pulse * 0.95;
+				dc.signMat.emissiveIntensity = 0.78 + pulse * 0.24;
 				dc.beaconBulb.color.setHex(0xff1e32);
 				dc.beaconBulb.emissive.setHex(0xff1e32);
 				dc.beaconBulb.emissiveIntensity = 1.6 + pulse * 3.4;
@@ -2022,7 +2010,7 @@ export function buildArchitecture(
 					dist: Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z),
 				});
 			} else {
-				dc.signMat.emissiveIntensity = 0.92;
+				dc.signMat.emissiveIntensity = 0.68;
 				dc.beaconBulb.color.setHex(0x2c6b58);
 				dc.beaconBulb.emissive.setHex(0x164a3b);
 				dc.beaconBulb.emissiveIntensity = 0.35;

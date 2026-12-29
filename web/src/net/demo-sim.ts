@@ -14,7 +14,7 @@ const now = Date.now();
 const INITIAL_AGENTS: OfficeAgent[] = [
 	{
 		id: "demo-mark",
-		name: "Mark-S",
+		name: "Arthur-V",
 		harness: "claude",
 		status: "busy",
 		cwd: "/Users/operator/Projects/pulsar",
@@ -72,7 +72,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 	},
 	{
 		id: "demo-helly",
-		name: "Helly-R",
+		name: "Clara-M",
 		harness: "codex",
 		status: "needs-you",
 		cwd: "/Users/operator/Projects/pulsar",
@@ -115,7 +115,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 	},
 	{
 		id: "demo-irving",
-		name: "Irving-B",
+		name: "Devon-K",
 		harness: "opencode",
 		status: "busy",
 		cwd: "/Users/operator/Projects/pulsar",
@@ -181,11 +181,11 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 	},
 	{
 		id: "demo-dylan",
-		name: "Dylan-G",
+		name: "Owen-T",
 		harness: "claude",
 		status: "busy",
-		cwd: "/Users/operator/Projects/macrodata",
-		project: "MACRODATA",
+		cwd: "/Users/operator/Projects/core-engine",
+		project: "CORE-ENGINE",
 		branch: "main",
 		tags: ["gameplay"],
 		activity: "Capturing 60 FPS corridor camera & lighting pass",
@@ -211,19 +211,19 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 					title: "gameplay-preview.mp4",
 					kind: "video",
 					url: "./demo/gameplay-preview.mp4",
-					caption: "Severed floor camera sweep — H.264 looping preview",
+					caption: "Operations floor camera sweep — H.264 looping preview",
 				},
 			],
 		},
 	},
 	{
 		id: "demo-casey",
-		name: "Ms-Casey",
+		name: "Nadia-R",
 		harness: "pi",
 		status: "idle",
-		cwd: "/Users/operator/Projects/macrodata",
-		project: "MACRODATA",
-		branch: "eval/wellness",
+		cwd: "/Users/operator/Projects/core-engine",
+		project: "CORE-ENGINE",
+		branch: "eval/quality",
 		tags: ["qa"],
 		activity: "Delivered QA folder to Boss's Office",
 		lastSeen: now - 30_000,
@@ -255,11 +255,11 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 	},
 	{
 		id: "demo-burt",
-		name: "Burt-G",
+		name: "Elena-P",
 		harness: "kiro",
 		status: "busy",
-		cwd: "/Users/operator/Projects/optics",
-		project: "OPTICS-DESIGN",
+		cwd: "/Users/operator/Projects/design-lab",
+		project: "DESIGN-LAB",
 		branch: "feat/gallery-lighting",
 		tags: ["assets", "shaders"],
 		activity: "Tuning HDRI exposure & mural PBR maps",
@@ -272,7 +272,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 			agentId: "demo-burt",
 			updatedAt: now,
 			category: "assets",
-			summary: "MDR oil paintings + Dasher D2 Draco GLB ready for review",
+			summary: "Gallery oil paintings + Dasher D2 Draco GLB ready for review",
 			metrics: [
 				{ label: "mesh", value: "88 KB", status: "good" },
 				{ label: "ao", value: "N8AO", status: "good" },
@@ -298,11 +298,11 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 	},
 	{
 		id: "demo-cobel",
-		name: "Cobel-H",
+		name: "Victor-H",
 		harness: "claude",
 		status: "needs-you",
-		cwd: "/Users/operator/Projects/optics",
-		project: "OPTICS-DESIGN",
+		cwd: "/Users/operator/Projects/design-lab",
+		project: "DESIGN-LAB",
 		branch: "release/v4",
 		tags: ["ops"],
 		activity: "Question on deployment window",
@@ -353,8 +353,8 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 const INITIAL_FOLDERS: BossFolderItem[] = [
 	{
 		agentId: "demo-casey",
-		agentName: "Ms-Casey",
-		project: "MACRODATA",
+		agentName: "Nadia-R",
+		project: "CORE-ENGINE",
 		summary: "All 33 layout & plugin assertions green — ready for sign-off",
 		category: "code",
 		deliveredAt: now - 25_000,
@@ -388,10 +388,10 @@ const TRANSCRIPT_SNIPPETS: Record<string, string[]> = {
 	"demo-dylan": [
 		"> record --fps=24 --res=2560x1440",
 		"✓ encoded gameplay-preview.mp4 (147 KB H.264)",
-		"Target quota 84% complete — waffle party eligible",
+		"Target quota 84% complete — ready for final capture",
 	],
 	"demo-casey": [
-		"> wellness check completed.",
+		"> QA check completed.",
 		"✓ delivered completed report folder to Boss's Office.",
 		"Standing by at Boss's walnut desk for next task.",
 	],
@@ -402,7 +402,7 @@ const TRANSCRIPT_SNIPPETS: Record<string, string[]> = {
 	],
 	"demo-cobel": [
 		"[tool] npm pack --dry-run",
-		"OPTICS-DESIGN v4.0.0 staged (13.5 MB)",
+		"DESIGN-LAB v4.0.0 staged (13.5 MB)",
 		"! Question for operator: push before evening audit?",
 	],
 };
@@ -503,7 +503,7 @@ export class DemoSimulator {
 
 	snapshot(): OfficeStateSnapshot {
 		return {
-			machine: "LUMON-SEVERED-04",
+			machine: "PULSAR-OPS-04",
 			machineId: "demo-local",
 			version: "demo",
 			agents: structuredClone(this.agents),
@@ -689,7 +689,7 @@ export class DemoSimulator {
 	spawnAgent(req: SpawnDeskRequest): OfficeAgent {
 		const proj = req.cwd.split("/").filter(Boolean).pop()?.toUpperCase() || "PULSAR";
 		const id = `demo-${Date.now().toString(36)}`;
-		const name = req.name?.trim() || `Refiner-${String(this.agents.length + 1).padStart(2, "0")}`;
+		const name = req.name?.trim() || `Agent-${String(this.agents.length + 1).padStart(2, "0")}`;
 		const avatarIndex = this.agents.length % 4;
 		const agent: OfficeAgent = {
 			id,
@@ -710,7 +710,7 @@ export class DemoSimulator {
 		};
 		this.agents.push(agent);
 		this.transcripts.set(id, [
-			`> Lumon orientation initialized for ${name}`,
+			`> Operations onboarding initialized for ${name}`,
 			`> harness: ${agent.harness} · project: ${proj}`,
 			req.prompt ? `> task: ${req.prompt}` : "> awaiting first assignment...",
 		]);

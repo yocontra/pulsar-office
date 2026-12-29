@@ -54,7 +54,7 @@ export function FloorplanMap({
 			>
 				<div className="lumon-panel-head">
 					<span className="lumon-panel-title">
-						Severed Floor Radar · Click Any Room or Agent Dot to Jump
+						Operations Floor Radar · Click Any Room or Agent Dot to Jump
 					</span>
 					<button type="button" className="lumon-btn is-ghost" onClick={onClose}>
 						TAB CLOSE

@@ -49,7 +49,7 @@ export function HireModal({
 			>
 				<div className="lumon-panel-head">
 					<span className="lumon-panel-title">
-						Lumon Onboarding · Desk {deskKey.toUpperCase()}
+						Agent Onboarding · Desk {deskKey.toUpperCase()}
 					</span>
 					<button type="button" className="lumon-btn is-ghost" onClick={onClose}>
 						Cancel
@@ -83,11 +83,11 @@ export function HireModal({
 							</select>
 						</div>
 						<div className="lumon-field">
-							<label htmlFor="hire-name">Refiner Name (Optional)</label>
+							<label htmlFor="hire-name">Agent Name (Optional)</label>
 							<input
 								id="hire-name"
 								className="lumon-input"
-								placeholder="e.g. Mark-S"
+								placeholder="e.g. Arthur-V"
 								value={name}
 								onChange={(e) => setName(e.target.value)}
 							/>
@@ -98,7 +98,7 @@ export function HireModal({
 						<input
 							id="hire-branch"
 							className="lumon-input"
-							placeholder="feat/new-refinement"
+							placeholder="feat/new-task"
 							value={branch}
 							onChange={(e) => setBranch(e.target.value)}
 						/>

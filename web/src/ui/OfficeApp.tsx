@@ -79,7 +79,7 @@ export function OfficeApp() {
 
 	const [loading, setLoading] = useState(true);
 	const [loadPct, setLoadPct] = useState(0);
-	const [loadLabel, setLoadLabel] = useState("Initializing severed floor...");
+	const [loadLabel, setLoadLabel] = useState("Initializing operations floor...");
 	const [mode, setMode] = useState<"live" | "demo">("live");
 	const [agents, setAgents] = useState<OfficeAgent[]>([]);
 	const [messages, setMessages] = useState<OfficeMessageEvent[]>([]);
@@ -191,7 +191,7 @@ export function OfficeApp() {
 		clearPendingSever();
 		if (inspectAgentIdRef.current === agent.id) setInspectAgentId(null);
 		engineRef.current?.playSeveranceEffect(agent.id);
-		flashToast(`SEVERED ${agent.name.toUpperCase()}`);
+		flashToast(`TERMINATED ${agent.name.toUpperCase()}`);
 		void bridgeRef.current?.kill(agent.id);
 	}, [clearPendingSever, flashToast]);
 
@@ -600,7 +600,7 @@ export function OfficeApp() {
 				const target = agentsRef.current.find((a) => a.id === hitAgentId);
 				if (inspectAgentIdRef.current === hitAgentId) setInspectAgentId(null);
 				if (target) {
-					flashToast(`${WEAPON_LABELS[weapon]} · SEVERED ${target.name.toUpperCase()}`);
+					flashToast(`${WEAPON_LABELS[weapon]} · TERMINATED ${target.name.toUpperCase()}`);
 				}
 				void bridgeRef.current?.kill(hitAgentId);
 			});

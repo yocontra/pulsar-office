@@ -49,6 +49,7 @@ function makeMemoTexture(
 	toLabel: string,
 	body: string,
 	urgent: boolean,
+	maxAniso = 8,
 ): THREE.CanvasTexture {
 	const canvas = document.createElement("canvas");
 	canvas.width = 512;
@@ -90,10 +91,11 @@ function makeMemoTexture(
 
 	const tex = new THREE.CanvasTexture(canvas);
 	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.anisotropy = maxAniso;
 	return tex;
 }
 
-export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
+export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): PneumaticTubeSystem {
 	const group = new THREE.Group();
 	group.name = "PneumaticTubes";
 
@@ -241,7 +243,7 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 	};
 
 	const spawnMemo = (pos: Vec3, fromName: string, toLabel: string, body: string, urgent: boolean) => {
-		const tex = makeMemoTexture(fromName, toLabel, body, urgent);
+		const tex = makeMemoTexture(fromName, toLabel, body, urgent, maxAniso);
 		const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
 		const sprite = new THREE.Sprite(mat);
 		const baseY = DESK_HEIGHT + 1.28;

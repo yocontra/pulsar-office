@@ -92,7 +92,7 @@ try {
 	const layout = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getLayout());
 	const rooms = layout.rooms as any[];
 	const pulsarRoom = rooms.find((r) => r.id === "pulsar") ?? rooms[0];
-	const macroRoom = rooms.find((r) => r.id === "macrodata") ?? rooms[0];
+	const macroRoom = rooms.find((r) => r.id === "core-engine" || r.id === "macrodata") ?? rooms[0];
 	const irvingDesk = pulsarRoom.desks.find((d: any) => d.agentId === "demo-irving") ?? pulsarRoom.desks.find((d: any) => d.agentId);
 	const dylanDesk = macroRoom.desks.find((d: any) => d.agentId === "demo-dylan") ?? macroRoom.desks.find((d: any) => d.agentId);
 	const alertRoom = rooms.find((r) => r.hasAlert) ?? rooms[0];

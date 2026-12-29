@@ -363,7 +363,7 @@ function renderCrtCanvas(
 		ctx.font = '700 22px "SF Mono", Menlo, monospace';
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
-		ctx.fillText("LUMON TERMINAL · STANDBY", w * 0.5, h * 0.34);
+		ctx.fillText("PULSAR TERMINAL · STANDBY", w * 0.5, h * 0.34);
 
 		ctx.fillStyle = "#b9f5e0";
 		ctx.font = '600 28px "Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -372,7 +372,7 @@ function renderCrtCanvas(
 		const blink = Math.floor(elapsed * 1.8) % 2 === 0;
 		ctx.fillStyle = blink ? "#67ffd0" : "#2e8b70";
 		ctx.font = '600 20px "SF Mono", Menlo, monospace';
-		ctx.fillText(`[E] HIRE REFINER · ${roomLabel.toUpperCase()}`, w * 0.5, h * 0.66);
+		ctx.fillText(`[E] SPAWN AGENT · ${roomLabel.toUpperCase()}`, w * 0.5, h * 0.66);
 		return;
 	}
 
@@ -503,6 +503,7 @@ function renderCrtCanvas(
 export function buildWorkstations(
 	layout: FloorLayout,
 	assets: OfficeAssets,
+	maxAniso = 8,
 ): WorkstationSystem {
 	const group = new THREE.Group();
 	group.name = "LumonWorkstations";
@@ -570,12 +571,13 @@ export function buildWorkstations(
 			terminalGroup.userData = { deskKey: slot.key, interactType: "terminal" };
 
 			const canvas = document.createElement("canvas");
-			canvas.width = 512;
-			canvas.height = 384;
+			canvas.width = 768;
+			canvas.height = 576;
 			const ctx = canvas.getContext("2d")!;
+			ctx.setTransform(1.5, 0, 0, 1.5, 0, 0);
 			const tex = new THREE.CanvasTexture(canvas);
 			tex.colorSpace = THREE.SRGBColorSpace;
-			tex.anisotropy = 4;
+			tex.anisotropy = maxAniso;
 
 			const crtMat = new THREE.ShaderMaterial({
 				vertexShader: CRT_VERTEX,
@@ -629,9 +631,12 @@ export function buildWorkstations(
 			orb.scale.setScalar(0.68);
 			subagentOrbGroup.add(orb);
 			const subLabelCanvas = document.createElement("canvas");
-			subLabelCanvas.width = 256;
-			subLabelCanvas.height = 64;
+			subLabelCanvas.width = 512;
+			subLabelCanvas.height = 128;
+			subLabelCanvas.getContext("2d")!.setTransform(2, 0, 0, 2, 0, 0);
 			const subLabelTex = new THREE.CanvasTexture(subLabelCanvas);
+			subLabelTex.colorSpace = THREE.SRGBColorSpace;
+			subLabelTex.anisotropy = maxAniso;
 			const subLabelMat = new THREE.SpriteMaterial({ map: subLabelTex, transparent: true, depthTest: true });
 			const subSprite = new THREE.Sprite(subLabelMat);
 			subSprite.scale.set(0.26, 0.065, 1);
@@ -640,7 +645,7 @@ export function buildWorkstations(
 			deskGroup.add(subagentOrbGroup);
 			disposables.push(subLabelTex, subLabelMat);
 
-			renderCrtCanvas(ctx, canvas.width, canvas.height, null, [], 0, room.displayName);
+			renderCrtCanvas(ctx, 512, 384, null, [], 0, room.displayName);
 			tex.needsUpdate = true;
 
 			group.add(deskGroup);
@@ -722,14 +727,15 @@ export function buildWorkstations(
 				di.crt.lastDrawAt = elapsed;
 				uploadsThisFrame++;
 				const lines = agent ? transcriptMap.get(agent.id) ?? [] : [];
+				di.crt.ctx.setTransform(1.5, 0, 0, 1.5, 0, 0);
 				renderCrtCanvas(
 					di.crt.ctx,
-					di.crt.canvas.width,
-					di.crt.canvas.height,
+					512,
+					384,
 					agent,
 					lines,
 					elapsed,
-					roomNames.get(di.slot.roomId) ?? "MDR",
+					roomNames.get(di.slot.roomId) ?? "OPS",
 				);
 				di.crt.tex.needsUpdate = true;
 			}
@@ -748,6 +754,7 @@ export function buildWorkstations(
 				if (di.lastSubCount !== subCount) {
 					di.lastSubCount = subCount;
 					const sc = di.subagentLabelCanvas.getContext("2d")!;
+					sc.setTransform(2, 0, 0, 2, 0, 0);
 					sc.clearRect(0, 0, 256, 64);
 					sc.fillStyle = "rgba(8, 32, 26, 0.85)";
 					sc.fillRect(20, 12, 216, 40);

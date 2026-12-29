@@ -257,7 +257,7 @@ export function HudOverlay(props: HudOverlayProps) {
 							)}
 							<button type="button" className="hud-key-btn is-danger" onClick={() => props.onKillAgent(focusedAgent)}>
 								<X size={11} style={{ verticalAlign: -1, marginRight: 2 }} />
-								[X] SEVER
+								[X] TERMINATE
 							</button>
 						</div>
 					</div>
@@ -292,7 +292,7 @@ export function HudOverlay(props: HudOverlayProps) {
 							{WEAPON_LABELS[focusTarget.weaponKind]}
 						</div>
 						<div className="hud-prompt-sub">
-							Severance Armory equipment · Press [E] to pick up and equip
+							Security Armory equipment · Press [E] to pick up and equip
 						</div>
 						<div className="hud-keys">
 							<button type="button" className="hud-key-btn is-danger" onClick={() => props.onPickupWeapon(focusTarget.weaponKind!)}>
@@ -330,7 +330,7 @@ export function HudOverlay(props: HudOverlayProps) {
 						</div>
 						<div className="hud-keys">
 							<button type="button" className="hud-key-btn" onClick={() => props.onHireAtDesk(focusTarget.deskKey!, focusTarget.roomId ?? "")}>
-								[E] HIRE REFINER
+								[E] SPAWN AGENT
 							</button>
 						</div>
 					</div>
@@ -341,7 +341,7 @@ export function HudOverlay(props: HudOverlayProps) {
 			{pendingSever && (
 				<div className="hud-sever-toast">
 					<span>
-						SEVERING <strong>{pendingSever.agent.name.toUpperCase()}</strong> IN {pendingSever.secondsLeft}s
+						TERMINATING <strong>{pendingSever.agent.name.toUpperCase()}</strong> IN {pendingSever.secondsLeft}s
 					</span>
 					<button type="button" className="hud-key-btn is-approve" onClick={props.onUndoSever}>UNDO</button>
 					<button type="button" className="hud-key-btn is-danger" onClick={props.onConfirmSeverNow}>NOW</button>

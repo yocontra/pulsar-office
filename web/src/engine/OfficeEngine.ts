@@ -1,9 +1,12 @@
 import {
 	BloomEffect,
+	EdgeDetectionMode,
 	EffectComposer,
 	EffectPass,
+	FXAAEffect,
 	RenderPass,
 	SMAAEffect,
+	SMAAPreset,
 	ToneMappingEffect,
 	ToneMappingMode,
 	VignetteEffect,
@@ -180,10 +183,21 @@ export class OfficeEngine {
 			intensity: 0.28,
 			mipmapBlur: true,
 		});
-		const smaa = new SMAAEffect();
 		const tone = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: 0.32 });
-		this.composer.addPass(new EffectPass(this.camera, bloom, smaa, tone, vignette));
+		// Tone-map first so edge detection operates on final display-range contrast,
+		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
+		this.composer.addPass(new EffectPass(this.camera, bloom, tone, vignette));
+		this.composer.addPass(
+			new EffectPass(
+				this.camera,
+				new SMAAEffect({
+					preset: SMAAPreset.HIGH,
+					edgeDetectionMode: EdgeDetectionMode.COLOR,
+				}),
+			),
+		);
+		this.composer.addPass(new EffectPass(this.camera, new FXAAEffect()));
 
 		// Calibrated Severance fluorescent hemisphere fill + crisp directional key light
 		const hemi = new THREE.HemisphereLight(0xeef6f3, 0x2a4538, 0.52);
@@ -235,6 +249,7 @@ export class OfficeEngine {
 		if (w === 0 || h === 0) return;
 		this.camera.aspect = w / h;
 		this.camera.updateProjectionMatrix();
+		if (this.overviewActive) this.positionOverviewCamera();
 		this.renderer.setPixelRatio(window.devicePixelRatio);
 		this.renderer.setSize(w, h);
 		this.composer.setSize(w, h);
@@ -369,7 +384,8 @@ export class OfficeEngine {
 			.map((r) => `${r.id}:${r.desks.length}`)
 			.join("|");
 
-		this.arch = buildArchitecture(layout, this.assets);
+		const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+		this.arch = buildArchitecture(layout, this.assets, maxAniso);
 		if (this.overviewActive) {
 			this.arch.setCeilingsVisible(false);
 		}
@@ -441,10 +457,10 @@ export class OfficeEngine {
 		this.assignPooledFillLights();
 		this.renderer.shadowMap.needsUpdate = true;
 
-		this.workstations = buildWorkstations(layout, this.assets);
+		this.workstations = buildWorkstations(layout, this.assets, maxAniso);
 		this.scene.add(this.workstations.group);
 
-		this.characters = buildAgentCharacters(this.assets);
+		this.characters = buildAgentCharacters(this.assets, maxAniso);
 		this.characters.syncAgents(agents, layout.desksByAgent);
 		this.scene.add(this.characters.group);
 
@@ -459,7 +475,7 @@ export class OfficeEngine {
 			}
 		}
 
-		this.tubes = buildPneumaticTubes(layout);
+		this.tubes = buildPneumaticTubes(layout, maxAniso);
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
@@ -664,6 +680,26 @@ export class OfficeEngine {
 		this.arch?.setConferenceSpeakerState(lookAtPlayer ? "operator" : speakerId ? "agent" : "idle");
 	}
 
+	private positionOverviewCamera(): void {
+		if (!this.layout) return;
+		const b = this.layout.bounds;
+		const cx = (b.minX + b.maxX) * 0.5;
+		const cz = (b.minZ + b.maxZ) * 0.5;
+		const spanX = Math.max(12, b.maxX - b.minX);
+		const spanZ = Math.max(18, b.maxZ - b.minZ);
+		const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+		const aspect = Math.max(1.0, this.camera.aspect);
+		const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * aspect);
+		// Align long Z corridor across the wide horizontal viewport axis for minimal wasted space
+		const dHoriz = (spanZ * 0.53) / Math.tan(hFov * 0.5);
+		const dVert = (spanX * 0.58) / Math.tan(vFov * 0.5);
+		const dist = Math.max(18, dHoriz, dVert);
+		this.player.setExactCamera(
+			new THREE.Vector3(cx + dist * 0.42, dist * 0.9, cz + dist * 0.08),
+			new THREE.Vector3(cx, 0.5, cz),
+		);
+	}
+
 	setOverviewMode(on: boolean): void {
 		if (!this.layout || on === this.overviewActive) return;
 		this.overviewActive = on;
@@ -675,17 +711,20 @@ export class OfficeEngine {
 			};
 			this.arch?.setCeilingsVisible(false);
 			this.player.setEnabled(false);
-			const b = this.layout.bounds;
-			const cx = (b.minX + b.maxX) * 0.5;
-			const cz = (b.minZ + b.maxZ) * 0.5;
-			const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
-			this.player.setExactCamera(
-				new THREE.Vector3(cx + span * 0.35, Math.max(22, span * 0.72), cz + span * 0.52),
-				new THREE.Vector3(cx, 0.5, cz),
-			);
+			if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.density = 0;
+			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0x111d1b);
+			this.camera.fov = 44;
+			this.camera.far = 240;
+			this.camera.updateProjectionMatrix();
+			this.positionOverviewCamera();
 		} else {
 			this.arch?.setCeilingsVisible(true);
 			this.player.setEnabled(true);
+			if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.density = 0.011;
+			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0xd9e1dd);
+			this.camera.fov = 62;
+			this.camera.far = 120;
+			this.camera.updateProjectionMatrix();
 			if (this.savedFirstPerson) {
 				this.player.teleport(
 					this.savedFirstPerson.pos.x,
@@ -930,8 +969,8 @@ export class OfficeEngine {
 							const social = this.characters?.getCoffeeSocialAgents() ?? [];
 							if (social.length >= 2) {
 								const pairs: Array<[string, string]> = [
-									["Please try to enjoy each espresso sip equally.", "The melon bar is mysterious and important."],
-									["Did you hear the pneumatic tube? Another handoff.", "Better than a waffle party without butter."],
+									["Espresso's strong today. Almost masks the latency spike.", "At least the linter finally stopped complaining."],
+									["Did you hear the pneumatic tube? Another handoff.", "Better than a three-hour merge conflict."],
 									["My typecheck passed on the first try today.", "Quiet. You'll jinx the CI runner."],
 									["That hallway feels longer every sprint.", "At least they took all the doors off."],
 								];
@@ -995,7 +1034,7 @@ export class OfficeEngine {
 									? `${room.displayName} WING`
 									: this.player.pos.z > this.layout.lobby.minZ
 										? "RECEPTION LOBBY"
-										: "SEVERED CORRIDOR";
+										: "MAIN CORRIDOR";
 			const rKey = `${this.overviewActive ? "ov" : inBoss ? "boss" : inWeapons ? "weapons" : inConf ? "conf" : inCoffee ? "coffee" : room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
 			if (rKey !== this.lastRoomKey) {
 				this.lastRoomKey = rKey;

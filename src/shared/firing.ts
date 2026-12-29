@@ -62,6 +62,6 @@ export function parseVoiceCommand(raw: string): VoiceCommand {
 
 export const WEAPON_LABELS: Record<WeaponKind, string> = {
 	bat: "WALNUT BAT",
-	saw: "SEVERANCE SAW",
-	gun: "LUMON SIDEARM",
+	saw: "ROTARY SAW",
+	gun: "TACTICAL SIDEARM",
 };

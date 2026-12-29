@@ -258,12 +258,12 @@ export function buildFloorLayout(
 			projectMap.set(id, { name: ep, cwd: null, agents: [] });
 		}
 	}
-	// Guarantee at least 2 MDR wings so empty Pulsar installs still show a rich office!
+	// Guarantee at least 2 project wings so empty Pulsar installs still show a rich office!
 	if (projectMap.size === 0) {
 		projectMap.set("pulsar", { name: "PULSAR", cwd: null, agents: [] });
-		projectMap.set("research", { name: "MACRODATA", cwd: null, agents: [] });
+		projectMap.set("research", { name: "SYSTEMS", cwd: null, agents: [] });
 	} else if (projectMap.size === 1) {
-		projectMap.set("overflow", { name: "REFINEMENT", cwd: null, agents: [] });
+		projectMap.set("overflow", { name: "RESEARCH", cwd: null, agents: [] });
 	}
 
 	const entries = [...projectMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
