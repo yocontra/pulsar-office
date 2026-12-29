@@ -1,0 +1,646 @@
+import type { OfficeAgent } from "../../../src/shared/types.ts";
+
+export interface Vec3 {
+	x: number;
+	y: number;
+	z: number;
+}
+
+export interface AABB {
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	minY?: number;
+	maxY?: number;
+	label?: string;
+}
+
+export interface DeskSlot {
+	key: string; // "<roomId>:<deskIndex>"
+	roomId: string;
+	deskIndex: number;
+	clusterIndex: number;
+	seatIndex: number; // 0..3 around diamond desk
+	/** World position of the chair / seated agent center */
+	seatPos: Vec3;
+	/** World position of the Dasher terminal center on desk surface */
+	terminalPos: Vec3;
+	/** Yaw angle (radians) that the seated agent faces (towards desk center / CRT) */
+	facingYaw: number;
+	/** Safe standing point behind the chair for inspecting or talking */
+	standPos: Vec3;
+	/** World position directly above terminal for memo/alert badges */
+	badgePos: Vec3;
+	/** Ceiling pneumatic tube drop point for this desk cluster */
+	tubeDropTop: Vec3;
+	tubeDropBottom: Vec3;
+	agentId: string | null;
+}
+
+export interface DoorSpec {
+	roomId: string;
+	project: string;
+	/** Center of doorway in world coords (y = 0) */
+	pos: Vec3;
+	/** Facing normal pointing OUT into the corridor */
+	normalX: number;
+	normalZ: number;
+	/** Rotation Y so door frame +Z points OUT into corridor */
+	yaw: number;
+	width: number;
+	height: number;
+	/** Center of backlit overhead sign (in corridor face) */
+	signPos: Vec3;
+	/** Corridor point facing the door sign (for teleport/camera framing) */
+	approachPos: Vec3;
+}
+
+export interface RoomSpec {
+	id: string;
+	project: string;
+	displayName: string;
+	cwd: string | null;
+	side: "west" | "east";
+	/** Room interior bounds */
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	ceilingY: number;
+	center: Vec3;
+	door: DoorSpec;
+	clusterCenters: Vec3[];
+	desks: DeskSlot[];
+	/** Painting mount spots on interior walls */
+	paintings: Array<{
+		pos: Vec3;
+		yaw: number;
+		textureIndex: number;
+		width: number;
+		height: number;
+	}>;
+	/** Spawn / fast-travel vantage point inside the room */
+	vantagePos: Vec3;
+	vantageLookAt: Vec3;
+	/** True when any agent in this room needs attention */
+	hasAlert: boolean;
+	alertCount: number;
+	busyCount: number;
+	agentCount: number;
+}
+
+export interface WallSegment {
+	cx: number;
+	cz: number;
+	width: number;
+	height: number;
+	depth: number;
+	kind: "corridor" | "room" | "lobby" | "trim";
+}
+
+export interface FloorLayout {
+	lobby: {
+		minX: number;
+		maxX: number;
+		minZ: number;
+		maxZ: number;
+		ceilingY: number;
+		spawnPos: Vec3;
+		spawnYaw: number;
+		receptionDeskPos: Vec3;
+		dropletPos: Vec3;
+		fleetBoardPos: Vec3;
+		fleetBoardYaw: number;
+	};
+	corridor: {
+		minX: number;
+		maxX: number;
+		minZ: number;
+		maxZ: number;
+		ceilingY: number;
+		width: number;
+	};
+	rooms: RoomSpec[];
+	desksByKey: Map<string, DeskSlot>;
+	desksByAgent: Map<string, DeskSlot>;
+	colliders: AABB[];
+	walls: WallSegment[];
+	tubeManifoldY: number;
+	/** World points forming the corridor ceiling pneumatic spine */
+	tubeSpine: Vec3[];
+	bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+}
+
+export const PLAYER_EYE_HEIGHT = 1.68;
+export const PLAYER_RADIUS = 0.36;
+export const DESK_HEIGHT = 0.74;
+export const CORRIDOR_WIDTH = 3.0;
+export const CORRIDOR_CEILING_Y = 2.95;
+export const ROOM_CEILING_Y = 3.25;
+export const DOOR_WIDTH = 1.24;
+export const DOOR_HEIGHT = 2.36;
+export const WALL_THICKNESS = 0.22;
+export const TUBE_Y = 2.66;
+
+export function slugifyProject(raw: string): string {
+	const cleaned = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "");
+	return cleaned || "general";
+}
+
+export function buildFloorLayout(
+	agents: OfficeAgent[],
+	extraProjects: string[] = [],
+	deskOverrides: Record<string, string> = {},
+): FloorLayout {
+	// Group agents by project
+	const projectMap = new Map<string, { name: string; cwd: string | null; agents: OfficeAgent[] }>();
+	for (const a of agents) {
+		const name = a.project?.trim() || "GENERAL";
+		const id = slugifyProject(name);
+		let bucket = projectMap.get(id);
+		if (!bucket) {
+			bucket = { name, cwd: a.cwd, agents: [] };
+			projectMap.set(id, bucket);
+		}
+		bucket.agents.push(a);
+		if (!bucket.cwd && a.cwd) bucket.cwd = a.cwd;
+	}
+	for (const ep of extraProjects) {
+		const id = slugifyProject(ep);
+		if (!projectMap.has(id)) {
+			projectMap.set(id, { name: ep, cwd: null, agents: [] });
+		}
+	}
+	// Guarantee at least 2 MDR wings so empty Pulsar installs still show a rich office!
+	if (projectMap.size === 0) {
+		projectMap.set("pulsar", { name: "PULSAR", cwd: null, agents: [] });
+		projectMap.set("research", { name: "MACRODATA", cwd: null, agents: [] });
+	} else if (projectMap.size === 1) {
+		projectMap.set("overflow", { name: "REFINEMENT", cwd: null, agents: [] });
+	}
+
+	const entries = [...projectMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+
+	// Central Lumon Elevator & Reception Lobby at z in [-5, 5], x in [-5, 5]
+	const lobbyHalfX = 5.2;
+	const lobbyMinZ = -5.0;
+	const lobbyMaxZ = 5.0;
+	const corrHalfX = CORRIDOR_WIDTH * 0.5; // 1.5 m -> 3.0 m wide corridor
+	const corrStartZ = lobbyMinZ; // Corridor runs north (-Z) from lobby
+
+	const roomSpacingZ = 14.2; // Center-to-center along corridor per row (west/east pair)
+	const rooms: RoomSpec[] = [];
+	const desksByKey = new Map<string, DeskSlot>();
+	const desksByAgent = new Map<string, DeskSlot>();
+	const colliders: AABB[] = [];
+	const walls: WallSegment[] = [];
+
+	const numRows = Math.ceil(entries.length / 2);
+	const corrEndZ = corrStartZ - numRows * roomSpacingZ - 3.6;
+
+	// Build each project room paired West / East along main clinical white corridor
+	for (let i = 0; i < entries.length; i++) {
+		const [id, bucket] = entries[i]!;
+		const row = Math.floor(i / 2);
+		const side: "west" | "east" = i % 2 === 0 ? "west" : "east";
+		const roomCenterZ = corrStartZ - 8.2 - row * roomSpacingZ;
+
+		// Expand room width when project has >4 agents (additional diamond clusters)
+		const numClusters = Math.max(1, Math.ceil((bucket.agents.length + 1) / 4));
+		const roomDepthX = numClusters === 1 ? 11.6 : 11.6 + (numClusters - 1) * 7.2;
+		const roomLengthZ = 11.4;
+
+		const doorX = side === "west" ? -corrHalfX : corrHalfX;
+		const minX = side === "west" ? -corrHalfX - WALL_THICKNESS - roomDepthX : corrHalfX + WALL_THICKNESS;
+		const maxX = side === "west" ? -corrHalfX - WALL_THICKNESS : corrHalfX + WALL_THICKNESS + roomDepthX;
+		const minZ = roomCenterZ - roomLengthZ * 0.5;
+		const maxZ = roomCenterZ + roomLengthZ * 0.5;
+		const normalX = side === "west" ? 1 : -1;
+		const doorYaw = side === "west" ? Math.PI / 2 : -Math.PI / 2;
+
+		const door: DoorSpec = {
+			roomId: id,
+			project: bucket.name,
+			pos: { x: doorX, y: 0, z: roomCenterZ },
+			normalX,
+			normalZ: 0,
+			yaw: doorYaw,
+			width: DOOR_WIDTH,
+			height: DOOR_HEIGHT,
+			signPos: {
+				x: side === "west" ? -corrHalfX + 0.06 : corrHalfX - 0.06,
+				y: 2.58,
+				z: roomCenterZ,
+			},
+			approachPos: {
+				x: side === "west" ? 0.55 : -0.55,
+				y: 0,
+				z: roomCenterZ + 1.8,
+			},
+		};
+
+		// Place 4-desk diamond clusters centered in room
+		const clusterCenters: Vec3[] = [];
+		const desks: DeskSlot[] = [];
+		for (let c = 0; c < numClusters; c++) {
+			const cx =
+				numClusters === 1
+					? (minX + maxX) * 0.5
+					: side === "west"
+						? maxX - 5.8 - c * 7.0
+						: minX + 5.8 + c * 7.0;
+			const cz = roomCenterZ;
+			clusterCenters.push({ x: cx, y: 0, z: cz });
+
+			// 4 seats facing inward toward diamond desk center
+			const seatOffsets: Array<{ ox: number; oz: number; tx: number; tz: number; yaw: number }> = [
+				// Seat 0: south side facing north (-Z)
+				{ ox: 0.62, oz: 1.72, tx: 0.62, tz: 0.90, yaw: Math.PI },
+				// Seat 1: north side facing south (+Z)
+				{ ox: -0.62, oz: -1.72, tx: -0.62, tz: -0.90, yaw: 0 },
+				// Seat 2: east side facing west (-X)
+				{ ox: 1.72, oz: -0.62, tx: 0.90, tz: -0.62, yaw: -Math.PI / 2 },
+				// Seat 3: west side facing east (+X)
+				{ ox: -1.72, oz: 0.62, tx: -0.90, tz: 0.62, yaw: Math.PI / 2 },
+			];
+
+			for (let s = 0; s < 4; s++) {
+				const off = seatOffsets[s]!;
+				const deskIndex = c * 4 + s;
+				const key = `${id}:${deskIndex}`;
+				const seatPos = { x: cx + off.ox, y: 0, z: cz + off.oz };
+				const terminalPos = { x: cx + off.tx, y: DESK_HEIGHT, z: cz + off.tz };
+				const backX = -Math.sin(off.yaw) * 0.85;
+				const backZ = -Math.cos(off.yaw) * 0.85;
+				const standPos = { x: seatPos.x + backX, y: 0, z: seatPos.z + backZ };
+				const slot: DeskSlot = {
+					key,
+					roomId: id,
+					deskIndex,
+					clusterIndex: c,
+					seatIndex: s,
+					seatPos,
+					terminalPos,
+					facingYaw: off.yaw,
+					standPos,
+					badgePos: { x: seatPos.x, y: 2.02, z: seatPos.z },
+					tubeDropTop: { x: cx, y: TUBE_Y, z: cz },
+					tubeDropBottom: { x: cx, y: DESK_HEIGHT + 0.56, z: cz },
+					agentId: null,
+				};
+				desks.push(slot);
+				desksByKey.set(key, slot);
+			}
+
+			// Desk cluster collider (leaves chair aisles clear!)
+			colliders.push({
+				minX: cx - 1.42,
+				maxX: cx + 1.42,
+				minZ: cz - 1.42,
+				maxZ: cz + 1.42,
+				label: `desk-${id}-${c}`,
+			});
+		}
+
+		// Assign agents to desks (honoring desk overrides first)
+		const unassigned: OfficeAgent[] = [];
+		for (const agent of bucket.agents) {
+			const overrideKey = deskOverrides[agent.id] ?? agent.deskKey;
+			if (overrideKey) {
+				const slot = desks.find((d) => d.key === overrideKey && !d.agentId);
+				if (slot) {
+					slot.agentId = agent.id;
+					desksByAgent.set(agent.id, slot);
+					continue;
+				}
+			}
+			unassigned.push(agent);
+		}
+		for (const agent of unassigned) {
+			const free = desks.find((d) => !d.agentId);
+			if (free) {
+				free.agentId = agent.id;
+				desksByAgent.set(agent.id, free);
+			}
+		}
+
+		const farWallX = side === "west" ? minX : maxX;
+		const farYaw = side === "west" ? Math.PI / 2 : -Math.PI / 2;
+		const paintings = [
+			{
+				pos: { x: farWallX + (side === "west" ? 0.04 : -0.04), y: 1.82, z: roomCenterZ },
+				yaw: farYaw,
+				textureIndex: i % 3,
+				width: 2.2,
+				height: 1.24,
+			},
+			{
+				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: minZ + 0.04 },
+				yaw: 0,
+				textureIndex: (i + 1) % 3,
+				width: 1.85,
+				height: 1.04,
+			},
+			{
+				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: maxZ - 0.04 },
+				yaw: Math.PI,
+				textureIndex: (i + 2) % 3,
+				width: 1.85,
+				height: 1.04,
+			},
+		];
+
+		// Room walls (north, south, far, and corridor wall split around doorway)
+		const wallH = ROOM_CEILING_Y;
+		// Far wall
+		addWall(walls, colliders, farWallX + (side === "west" ? -WALL_THICKNESS / 2 : WALL_THICKNESS / 2), roomCenterZ, WALL_THICKNESS, wallH, roomLengthZ + WALL_THICKNESS * 2, "room");
+		// North wall
+		addWall(walls, colliders, (minX + maxX) * 0.5, minZ - WALL_THICKNESS / 2, roomDepthX, wallH, WALL_THICKNESS, "room");
+		// South wall
+		addWall(walls, colliders, (minX + maxX) * 0.5, maxZ + WALL_THICKNESS / 2, roomDepthX, wallH, WALL_THICKNESS, "room");
+		// Corridor-facing doorway wall (split left/right + lintel above door)
+		const halfGap = DOOR_WIDTH * 0.5;
+		const wallX = side === "west" ? -corrHalfX - WALL_THICKNESS / 2 : corrHalfX + WALL_THICKNESS / 2;
+		const northSegLen = roomCenterZ - halfGap - minZ;
+		if (northSegLen > 0.1) {
+			addWall(walls, colliders, wallX, minZ + northSegLen * 0.5, WALL_THICKNESS, wallH, northSegLen, "room");
+		}
+		const southSegLen = maxZ - (roomCenterZ + halfGap);
+		if (southSegLen > 0.1) {
+			addWall(walls, colliders, wallX, roomCenterZ + halfGap + southSegLen * 0.5, WALL_THICKNESS, wallH, southSegLen, "room");
+		}
+		// Header lintel above door (no floor collider so player walks cleanly through!)
+		walls.push({
+			cx: wallX,
+			cz: roomCenterZ,
+			width: WALL_THICKNESS,
+			height: wallH - DOOR_HEIGHT,
+			depth: DOOR_WIDTH + 0.04,
+			kind: "room",
+		});
+
+		const alertCount = bucket.agents.filter((a) => a.status === "needs-you" || a.needsYou !== null).length;
+		const busyCount = bucket.agents.filter((a) => a.status === "busy").length;
+
+		const vantagePos = {
+			x: side === "west" ? maxX - 1.65 : minX + 1.65,
+			y: 0,
+			z: maxZ - 1.85,
+		};
+		const vantageLookAt = {
+			x: clusterCenters[0]!.x,
+			y: 1.05,
+			z: clusterCenters[0]!.z,
+		};
+
+		rooms.push({
+			id,
+			project: bucket.name,
+			displayName: bucket.name.toUpperCase(),
+			cwd: bucket.cwd,
+			side,
+			minX,
+			maxX,
+			minZ,
+			maxZ,
+			ceilingY: ROOM_CEILING_Y,
+			center: { x: (minX + maxX) * 0.5, y: 0, z: roomCenterZ },
+			door,
+			clusterCenters,
+			desks,
+			paintings,
+			vantagePos,
+			vantageLookAt,
+			hasAlert: alertCount > 0,
+			alertCount,
+			busyCount,
+			agentCount: bucket.agents.length,
+		});
+	}
+
+	// Build corridor continuous side-wall segments between room doors
+	for (const side of ["west", "east"] as const) {
+		const sideRooms = rooms
+			.filter((r) => r.side === side)
+			.sort((a, b) => b.maxZ - a.maxZ); // nearest lobby first (larger Z)
+		const wx = side === "west" ? -corrHalfX - WALL_THICKNESS / 2 : corrHalfX + WALL_THICKNESS / 2;
+		let cursorZ = corrStartZ;
+		for (const r of sideRooms) {
+			const gapLen = cursorZ - r.maxZ;
+			if (gapLen > 0.05) {
+				addWall(walls, colliders, wx, r.maxZ + gapLen * 0.5, WALL_THICKNESS, CORRIDOR_CEILING_Y, gapLen, "corridor");
+			}
+			cursorZ = r.minZ;
+		}
+		const tailLen = cursorZ - corrEndZ;
+		if (tailLen > 0.05) {
+			addWall(walls, colliders, wx, corrEndZ + tailLen * 0.5, WALL_THICKNESS, CORRIDOR_CEILING_Y, tailLen, "corridor");
+		}
+	}
+
+	// Far North dead-end wall of corridor
+	addWall(walls, colliders, 0, corrEndZ - WALL_THICKNESS / 2, CORRIDOR_WIDTH + WALL_THICKNESS * 2, CORRIDOR_CEILING_Y, WALL_THICKNESS, "corridor");
+
+	// Lobby walls (10.4m wide x 10m deep, opening north to corridor)
+	const lobbyWallH = 3.4;
+	addWall(walls, colliders, -lobbyHalfX - WALL_THICKNESS / 2, 0, WALL_THICKNESS, lobbyWallH, lobbyMaxZ - lobbyMinZ, "lobby");
+	addWall(walls, colliders, lobbyHalfX + WALL_THICKNESS / 2, 0, WALL_THICKNESS, lobbyWallH, lobbyMaxZ - lobbyMinZ, "lobby");
+	addWall(walls, colliders, 0, lobbyMaxZ + WALL_THICKNESS / 2, lobbyHalfX * 2 + WALL_THICKNESS * 2, lobbyWallH, WALL_THICKNESS, "lobby");
+	// North lobby shoulders flanking corridor opening
+	const shoulderW = lobbyHalfX - corrHalfX;
+	addWall(walls, colliders, -corrHalfX - shoulderW * 0.5, lobbyMinZ - WALL_THICKNESS / 2, shoulderW, lobbyWallH, WALL_THICKNESS, "lobby");
+	addWall(walls, colliders, corrHalfX + shoulderW * 0.5, lobbyMinZ - WALL_THICKNESS / 2, shoulderW, lobbyWallH, WALL_THICKNESS, "lobby");
+
+	// Lobby focal furniture colliders
+	const receptionDeskPos = { x: 0, y: 0, z: -0.6 };
+	const dropletPos = { x: 0, y: 0, z: -3.2 };
+	colliders.push({
+		minX: -1.62,
+		maxX: 1.62,
+		minZ: receptionDeskPos.z - 0.52,
+		maxZ: receptionDeskPos.z + 0.52,
+		label: "reception-desk",
+	});
+	colliders.push({
+		minX: -0.72,
+		maxX: 0.72,
+		minZ: dropletPos.z - 0.72,
+		maxZ: dropletPos.z + 0.72,
+		label: "lumon-droplet",
+	});
+
+	// Overall world bounds
+	let minX = -lobbyHalfX;
+	let maxX = lobbyHalfX;
+	for (const r of rooms) {
+		minX = Math.min(minX, r.minX);
+		maxX = Math.max(maxX, r.maxX);
+	}
+
+	const tubeSpine: Vec3[] = [
+		{ x: 0, y: TUBE_Y, z: lobbyMinZ + 0.8 },
+		{ x: 0, y: TUBE_Y, z: corrEndZ + 1.2 },
+	];
+
+	return {
+		lobby: {
+			minX: -lobbyHalfX,
+			maxX: lobbyHalfX,
+			minZ: lobbyMinZ,
+			maxZ: lobbyMaxZ,
+			ceilingY: lobbyWallH,
+			spawnPos: { x: 0, y: 0, z: 3.4 },
+			spawnYaw: 0, // Facing -Z (reception desk -> sapphire droplet -> main corridor)
+			receptionDeskPos,
+			dropletPos,
+			fleetBoardPos: { x: -lobbyHalfX + 0.08, y: 1.85, z: -0.2 },
+			fleetBoardYaw: Math.PI / 2,
+		},
+		corridor: {
+			minX: -corrHalfX,
+			maxX: corrHalfX,
+			minZ: corrEndZ,
+			maxZ: corrStartZ,
+			ceilingY: CORRIDOR_CEILING_Y,
+			width: CORRIDOR_WIDTH,
+		},
+		rooms,
+		desksByKey,
+		desksByAgent,
+		colliders,
+		walls,
+		tubeManifoldY: TUBE_Y,
+		tubeSpine,
+		bounds: { minX, maxX, minZ: corrEndZ, maxZ: lobbyMaxZ },
+	};
+}
+
+function addWall(
+	walls: WallSegment[],
+	colliders: AABB[],
+	cx: number,
+	cz: number,
+	width: number,
+	height: number,
+	depth: number,
+	kind: WallSegment["kind"],
+) {
+	walls.push({ cx, cz, width, height, depth, kind });
+	colliders.push({
+		minX: cx - width * 0.5,
+		maxX: cx + width * 0.5,
+		minZ: cz - depth * 0.5,
+		maxZ: cz + depth * 0.5,
+		label: `wall-${kind}`,
+	});
+}
+
+/**
+ * Resolve horizontal sliding circle-vs-AABB collision so movement feels silky along walls.
+ */
+export function resolvePlayerCollision(
+	pos: Vec3,
+	radius: number,
+	colliders: readonly AABB[],
+): Vec3 {
+	let x = pos.x;
+	let z = pos.z;
+	for (let iter = 0; iter < 3; iter++) {
+		for (const box of colliders) {
+			const nearestX = Math.max(box.minX, Math.min(x, box.maxX));
+			const nearestZ = Math.max(box.minZ, Math.min(z, box.maxZ));
+			const dx = x - nearestX;
+			const dz = z - nearestZ;
+			const distSq = dx * dx + dz * dz;
+			if (distSq < radius * radius) {
+				if (distSq > 1e-8) {
+					const dist = Math.sqrt(distSq);
+					const push = radius - dist;
+					x += (dx / dist) * push;
+					z += (dz / dist) * push;
+				} else {
+					// Inside box — push out along shallowest axis
+					const penLeft = x - box.minX;
+					const penRight = box.maxX - x;
+					const penTop = z - box.minZ;
+					const penBot = box.maxZ - z;
+					const m = Math.min(penLeft, penRight, penTop, penBot);
+					if (m === penLeft) x = box.minX - radius;
+					else if (m === penRight) x = box.maxX + radius;
+					else if (m === penTop) z = box.minZ - radius;
+					else z = box.maxZ + radius;
+				}
+			}
+		}
+	}
+	return { x, y: pos.y, z };
+}
+
+export function findRoomContaining(layout: FloorLayout, x: number, z: number): RoomSpec | null {
+	for (const r of layout.rooms) {
+		if (x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ) {
+			return r;
+		}
+	}
+	return null;
+}
+
+/**
+ * Compute a smooth 3D spline from sender desk up to ceiling pneumatic manifold,
+ * down the main corridor spine, and down into recipient desk cluster.
+ */
+export function buildMessageTubeSpline(
+	layout: FloorLayout,
+	fromPos: Vec3,
+	toPos: Vec3,
+): Vec3[] {
+	const y = layout.tubeManifoldY;
+	const fromRoom = findRoomContaining(layout, fromPos.x, fromPos.z);
+	const toRoom = findRoomContaining(layout, toPos.x, toPos.z);
+	const pts: Vec3[] = [
+		{ x: fromPos.x, y: DESK_HEIGHT + 0.56, z: fromPos.z },
+		{ x: fromPos.x, y: y - 0.12, z: fromPos.z },
+	];
+	if (fromRoom) {
+		pts.push({ x: fromRoom.door.pos.x * 0.4, y, z: fromRoom.door.pos.z });
+	}
+	const midFromZ = fromRoom ? fromRoom.door.pos.z : fromPos.z;
+	const midToZ = toRoom ? toRoom.door.pos.z : toPos.z;
+	pts.push({ x: 0, y, z: midFromZ });
+	if (Math.abs(midToZ - midFromZ) > 0.8) {
+		pts.push({ x: 0, y, z: midToZ });
+	}
+	if (toRoom) {
+		pts.push({ x: toRoom.door.pos.x * 0.4, y, z: toRoom.door.pos.z });
+	}
+	pts.push({ x: toPos.x, y: y - 0.12, z: toPos.z });
+	pts.push({ x: toPos.x, y: DESK_HEIGHT + 0.56, z: toPos.z });
+	return pts;
+}
+
+/** Check whether the line segment (x1,z1)->(x2,z2) crosses any room/corridor wall (for audio occlusion). */
+export function isOccludedByWall(
+	layout: FloorLayout,
+	x1: number,
+	z1: number,
+	x2: number,
+	z2: number,
+): boolean {
+	const r1 = findRoomContaining(layout, x1, z1);
+	const r2 = findRoomContaining(layout, x2, z2);
+	if (r1 && r2) return r1.id !== r2.id;
+	// If inside corridor and agent is in corridor, unobstructed
+	if (!r1 && !r2) return false;
+	// One is inside a room and the other is in the corridor/lobby: check doorway alignment
+	const room = r1 ?? r2;
+	if (!room) return false;
+	const otherX = r1 ? x2 : x1;
+	const otherZ = r1 ? z2 : z1;
+	const distToDoor = Math.hypot(otherX - room.door.pos.x, otherZ - room.door.pos.z);
+	return distToDoor > 2.4;
+}

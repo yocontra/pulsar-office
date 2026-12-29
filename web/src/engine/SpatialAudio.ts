@@ -1,0 +1,371 @@
+import type { Vec3 } from "./FloorLayout.ts";
+
+interface AgentAudioChannel {
+	panner: PannerNode;
+	filter: BiquadFilterNode;
+	gain: GainNode;
+	analyser: AnalyserNode;
+	data: Uint8Array<ArrayBuffer>;
+	speaking: boolean;
+	lastTypeAt: number;
+	position: Vec3;
+}
+
+export class SpatialAudio {
+	private ctx: AudioContext | null = null;
+	private master: GainNode | null = null;
+	private ambienceGain: GainNode | null = null;
+	private channels = new Map<string, AgentAudioChannel>();
+	private activeSources = new Set<AudioNode>();
+	private muted = false;
+	private started = false;
+	private volume = 0.85;
+	private currentSpeakingId: string | null = null;
+	private currentVoiceSource: AudioBufferSourceNode | null = null;
+
+	get isMuted(): boolean {
+		return this.muted;
+	}
+
+	get isReady(): boolean {
+		return this.ctx !== null && this.ctx.state === "running";
+	}
+
+	unlock(): void {
+		if (!this.ctx) {
+			const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+			if (!Ctor) return;
+			this.ctx = new Ctor();
+			this.master = this.ctx.createGain();
+			this.master.gain.value = this.muted ? 0 : this.volume;
+			this.master.connect(this.ctx.destination);
+			this.startAmbience();
+			this.started = true;
+		}
+		if (this.ctx.state === "suspended") {
+			void this.ctx.resume().catch(() => {});
+		}
+	}
+
+	setMuted(muted: boolean): void {
+		this.muted = muted;
+		if (this.master && this.ctx) {
+			this.master.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.04);
+		}
+	}
+
+	private startAmbience(): void {
+		if (!this.ctx || !this.master) return;
+		const g = this.ctx.createGain();
+		g.gain.value = 0.032;
+		g.connect(this.master);
+		this.ambienceGain = g;
+
+		// Iconic Lumon subtle 60Hz fluorescent ballast hum + soft air vent bed
+		const hum = this.ctx.createOscillator();
+		hum.type = "triangle";
+		hum.frequency.value = 60;
+		const humLp = this.ctx.createBiquadFilter();
+		humLp.type = "lowpass";
+		humLp.frequency.value = 140;
+		const humGain = this.ctx.createGain();
+		humGain.gain.value = 0.28;
+		hum.connect(humLp);
+		humLp.connect(humGain);
+		humGain.connect(g);
+		hum.start();
+
+		const harmonic = this.ctx.createOscillator();
+		harmonic.type = "sine";
+		harmonic.frequency.value = 120;
+		const harmGain = this.ctx.createGain();
+		harmGain.gain.value = 0.1;
+		harmonic.connect(harmGain);
+		harmGain.connect(g);
+		harmonic.start();
+
+		// Soft HVAC filtered pink-ish noise
+		const len = this.ctx.sampleRate * 2;
+		const noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+		const d = noiseBuf.getChannelData(0);
+		let b0 = 0;
+		for (let i = 0; i < len; i++) {
+			const white = Math.random() * 2 - 1;
+			b0 = 0.99 * b0 + white * 0.045;
+			d[i] = b0 * 0.8;
+		}
+		const src = this.ctx.createBufferSource();
+		src.buffer = noiseBuf;
+		src.loop = true;
+		const bp = this.ctx.createBiquadFilter();
+		bp.type = "bandpass";
+		bp.frequency.value = 380;
+		bp.Q.value = 0.6;
+		src.connect(bp);
+		bp.connect(g);
+		src.start();
+	}
+
+	updateListener(pos: Vec3, forward: Vec3, up: Vec3): void {
+		if (!this.ctx || !this.started) return;
+		const L = this.ctx.listener;
+		const t = this.ctx.currentTime;
+		if (L.positionX) {
+			L.positionX.setValueAtTime(pos.x, t);
+			L.positionY.setValueAtTime(pos.y, t);
+			L.positionZ.setValueAtTime(pos.z, t);
+			L.forwardX.setValueAtTime(forward.x, t);
+			L.forwardY.setValueAtTime(forward.y, t);
+			L.forwardZ.setValueAtTime(forward.z, t);
+			L.upX.setValueAtTime(up.x, t);
+			L.upY.setValueAtTime(up.y, t);
+			L.upZ.setValueAtTime(up.z, t);
+		}
+	}
+
+	private ensureChannel(agentId: string, pos: Vec3): AgentAudioChannel | null {
+		if (!this.ctx || !this.master) return null;
+		let ch = this.channels.get(agentId);
+		if (!ch) {
+			const panner = this.ctx.createPanner();
+			panner.panningModel = "HRTF";
+			panner.distanceModel = "inverse";
+			panner.refDistance = 1.6;
+			panner.maxDistance = 32;
+			panner.rolloffFactor = 1.35;
+
+			const filter = this.ctx.createBiquadFilter();
+			filter.type = "lowpass";
+			filter.frequency.value = 18000;
+
+			const gain = this.ctx.createGain();
+			gain.gain.value = 1.0;
+
+			const analyser = this.ctx.createAnalyser();
+			analyser.fftSize = 256;
+
+			analyser.connect(filter);
+			filter.connect(gain);
+			gain.connect(panner);
+			panner.connect(this.master);
+
+			ch = {
+				panner,
+				filter,
+				gain,
+				analyser,
+				data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+				speaking: false,
+				lastTypeAt: 0,
+				position: pos,
+			};
+			this.channels.set(agentId, ch);
+		}
+		ch.position = pos;
+		const t = this.ctx.currentTime;
+		ch.panner.positionX.setValueAtTime(pos.x, t);
+		ch.panner.positionY.setValueAtTime(pos.y, t);
+		ch.panner.positionZ.setValueAtTime(pos.z, t);
+		return ch;
+	}
+
+	setOcclusion(agentId: string, occluded: boolean): void {
+		const ch = this.channels.get(agentId);
+		if (!ch || !this.ctx) return;
+		const targetFreq = occluded ? 920 : 18000;
+		const targetGain = occluded ? 0.42 : 1.0;
+		ch.filter.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.08);
+		ch.gain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.08);
+	}
+
+	/** Heavy vintage Data General Dasher D2 mechanical keystroke synthesized spatially. */
+	playKeystroke(agentId: string, pos: Vec3, distanceToPlayer: number): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		if (distanceToPlayer > 14 || this.activeSources.size > 16) return;
+		const ch = this.ensureChannel(agentId, pos);
+		if (!ch) return;
+		const now = this.ctx.currentTime;
+		if (now - ch.lastTypeAt < 0.045) return;
+		ch.lastTypeAt = now;
+
+		// Short high click transient
+		const click = this.ctx.createOscillator();
+		click.type = "triangle";
+		const pitch = 680 + Math.random() * 520;
+		click.frequency.setValueAtTime(pitch, now);
+		click.frequency.exponentialRampToValueAtTime(170, now + 0.022);
+		const cGain = this.ctx.createGain();
+		const vol = 0.09 * (0.7 + Math.random() * 0.5);
+		cGain.gain.setValueAtTime(vol, now);
+		cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
+		click.connect(cGain);
+		cGain.connect(ch.filter);
+		this.activeSources.add(click);
+		click.onended = () => this.activeSources.delete(click);
+		click.start(now);
+		click.stop(now + 0.03);
+
+		// Occasional deep spacebar thock
+		if (Math.random() < 0.14) {
+			const thock = this.ctx.createOscillator();
+			thock.type = "sine";
+			thock.frequency.setValueAtTime(145, now);
+			thock.frequency.exponentialRampToValueAtTime(58, now + 0.048);
+			const tGain = this.ctx.createGain();
+			tGain.gain.setValueAtTime(0.075, now);
+			tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
+			thock.connect(tGain);
+			tGain.connect(ch.filter);
+			thock.start(now);
+			thock.stop(now + 0.056);
+		}
+	}
+
+	/** Play spatialized TTS AudioBuffer from an agent's exact 3D desk location. */
+	async playVoiceBuffer(agentId: string, pos: Vec3, audioBytes: ArrayBuffer): Promise<void> {
+		this.unlock();
+		if (!this.ctx || !this.master) return;
+		this.stopCurrentVoice();
+		const ch = this.ensureChannel(agentId, pos);
+		if (!ch) return;
+
+		const decoded = await this.ctx.decodeAudioData(audioBytes.slice(0));
+		const src = this.ctx.createBufferSource();
+		src.buffer = decoded;
+		src.connect(ch.analyser);
+
+		// Slight ducking of ambient hum during voice
+		if (this.ambienceGain) {
+			this.ambienceGain.gain.setTargetAtTime(0.014, this.ctx.currentTime, 0.08);
+		}
+		ch.speaking = true;
+		this.currentSpeakingId = agentId;
+		this.currentVoiceSource = src;
+
+		return new Promise((resolve) => {
+			src.onended = () => {
+				ch.speaking = false;
+				if (this.currentSpeakingId === agentId) {
+					this.currentSpeakingId = null;
+					this.currentVoiceSource = null;
+				}
+				if (this.ambienceGain && this.ctx) {
+					this.ambienceGain.gain.setTargetAtTime(0.032, this.ctx.currentTime, 0.25);
+				}
+				resolve();
+			};
+			src.start();
+		});
+	}
+
+	stopCurrentVoice(): void {
+		if (this.currentVoiceSource) {
+			try {
+				this.currentVoiceSource.stop();
+			} catch {}
+			this.currentVoiceSource = null;
+		}
+		if (this.currentSpeakingId) {
+			const ch = this.channels.get(this.currentSpeakingId);
+			if (ch) ch.speaking = false;
+			this.currentSpeakingId = null;
+		}
+	}
+
+	/** Real-time normalized RMS voice loudness (0..1) for agent lip-sync/jaw animation. */
+	getSpeakingAmplitude(agentId: string): number {
+		const ch = this.channels.get(agentId);
+		if (!ch || !ch.speaking) return 0;
+		ch.analyser.getByteTimeDomainData(ch.data);
+		let sum = 0;
+		for (let i = 0; i < ch.data.length; i++) {
+			const v = (ch.data[i]! - 128) / 128;
+			sum += v * v;
+		}
+		return Math.min(1, Math.sqrt(sum / ch.data.length) * 4.5);
+	}
+
+	/** Two-tone Lumon elevator/attention chime (clean, uncanny mid-century tone). */
+	playAlertChime(pos: Vec3, urgent = true): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const panner = this.ctx.createPanner();
+		panner.panningModel = "HRTF";
+		panner.refDistance = 3.0;
+		panner.positionX.value = pos.x;
+		panner.positionY.value = pos.y;
+		panner.positionZ.value = pos.z;
+		panner.connect(this.master);
+
+		const now = this.ctx.currentTime;
+		const notes = urgent ? [523.25, 392.0] : [587.33, 880.0];
+		notes.forEach((freq, idx) => {
+			const osc = this.ctx!.createOscillator();
+			osc.type = "sine";
+			osc.frequency.value = freq;
+			const g = this.ctx!.createGain();
+			const t0 = now + idx * 0.16;
+			g.gain.setValueAtTime(0.001, t0);
+			g.gain.linearRampToValueAtTime(0.08, t0 + 0.02);
+			g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.55);
+			osc.connect(g);
+			g.connect(panner);
+			osc.start(t0);
+			osc.stop(t0 + 0.6);
+		});
+	}
+
+	/** Pneumatic tube launch whoosh sound. */
+	playTubeWhoosh(pos: Vec3): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const len = Math.floor(this.ctx.sampleRate * 0.48);
+		const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+		const d = buf.getChannelData(0);
+		for (let i = 0; i < len; i++) {
+			const env = Math.sin((i / len) * Math.PI);
+			d[i] = (Math.random() * 2 - 1) * env;
+		}
+		const src = this.ctx.createBufferSource();
+		src.buffer = buf;
+		const bp = this.ctx.createBiquadFilter();
+		bp.type = "bandpass";
+		const now = this.ctx.currentTime;
+		bp.frequency.setValueAtTime(280, now);
+		bp.frequency.exponentialRampToValueAtTime(1650, now + 0.22);
+		bp.frequency.exponentialRampToValueAtTime(420, now + 0.48);
+		bp.Q.value = 1.4;
+		const g = this.ctx.createGain();
+		g.gain.value = 0.14;
+		const p = this.ctx.createPanner();
+		p.positionX.value = pos.x;
+		p.positionY.value = pos.y;
+		p.positionZ.value = pos.z;
+		p.refDistance = 4.0;
+		src.connect(bp);
+		bp.connect(g);
+		g.connect(p);
+		p.connect(this.master);
+		src.start(now);
+	}
+
+	playFootstep(): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const now = this.ctx.currentTime;
+		const osc = this.ctx.createOscillator();
+		osc.type = "sine";
+		osc.frequency.setValueAtTime(78 + Math.random() * 14, now);
+		osc.frequency.exponentialRampToValueAtTime(34, now + 0.08);
+		const g = this.ctx.createGain();
+		g.gain.setValueAtTime(0.055, now);
+		g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+		osc.connect(g);
+		g.connect(this.master);
+		osc.start(now);
+		osc.stop(now + 0.1);
+	}
+
+	dispose(): void {
+		this.stopCurrentVoice();
+		void this.ctx?.close();
+		this.ctx = null;
+	}
+}

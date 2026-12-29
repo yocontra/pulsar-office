@@ -1,0 +1,209 @@
+import * as THREE from "three";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { HDRLoader } from "three/examples/jsm/loaders/HDRLoader.js";
+
+export interface PbrTextureSet {
+	albedo?: THREE.Texture;
+	normal?: THREE.Texture;
+	roughness?: THREE.Texture;
+	ao?: THREE.Texture;
+}
+
+export interface OfficeAssets {
+	envMap: THREE.Texture | null;
+	models: {
+		dasherTerminal: GLTF | null;
+		diamondDesk: GLTF | null;
+		officeChair: GLTF | null;
+		severanceDoor: GLTF | null;
+		lumonDrop: GLTF | null;
+		receptionDesk: GLTF | null;
+		refiners: Array<GLTF | null>;
+	};
+	textures: {
+		carpet: PbrTextureSet;
+		plaster: PbrTextureSet;
+		walnut: PbrTextureSet;
+		metal: PbrTextureSet;
+		fabric: PbrTextureSet;
+		paintings: Array<THREE.Texture | null>;
+	};
+}
+
+function makeLoaderBase(): string {
+	// Works both at `/p/office/` and at `/` (when root UI)
+	const base = import.meta.env.BASE_URL || "./";
+	return base.endsWith("/") ? base : `${base}/`;
+}
+
+export function cloneTextureRepeat(
+	tex: THREE.Texture | undefined,
+	rx: number,
+	ry: number,
+): THREE.Texture | undefined {
+	if (!tex) return undefined;
+	const t = tex.clone();
+	t.wrapS = THREE.RepeatWrapping;
+	t.wrapT = THREE.RepeatWrapping;
+	t.repeat.set(rx, ry);
+	t.needsUpdate = true;
+	return t;
+}
+
+export async function loadOfficeAssets(
+	renderer: THREE.WebGLRenderer,
+	onProgress?: (pct: number, label: string) => void,
+): Promise<OfficeAssets> {
+	const base = makeLoaderBase();
+	const draco = new DRACOLoader();
+	draco.setDecoderPath(`${base}draco/`);
+	draco.preload();
+	const gltfLoader = new GLTFLoader();
+	gltfLoader.setDRACOLoader(draco);
+	const texLoader = new THREE.TextureLoader();
+	const hdrLoader = new HDRLoader();
+
+	const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+	let completed = 0;
+	const total = 22;
+	const tick = (label: string) => {
+		completed++;
+		onProgress?.(Math.min(100, Math.round((completed / total) * 100)), label);
+	};
+
+	const loadGlb = async (rel: string): Promise<GLTF | null> => {
+		try {
+			const g = await gltfLoader.loadAsync(`${base}${rel}`);
+			g.scene.traverse((obj) => {
+				if ((obj as THREE.Mesh).isMesh) {
+					const m = obj as THREE.Mesh;
+					m.castShadow = true;
+					m.receiveShadow = true;
+				}
+			});
+			tick(rel);
+			return g;
+		} catch (err) {
+			console.warn(`[office] failed to load GLB ${rel}:`, err);
+			tick(rel);
+			return null;
+		}
+	};
+
+	const loadTex = async (rel: string, isColor: boolean): Promise<THREE.Texture | undefined> => {
+		try {
+			const t = await texLoader.loadAsync(`${base}${rel}`);
+			t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+			t.wrapS = THREE.RepeatWrapping;
+			t.wrapT = THREE.RepeatWrapping;
+			t.anisotropy = maxAniso;
+			return t;
+		} catch {
+			return undefined;
+		}
+	};
+
+	const loadSet = async (folder: string, hasAlbedo = true): Promise<PbrTextureSet> => {
+		const [albedo, normal, roughness] = await Promise.all([
+			hasAlbedo ? loadTex(`textures/${folder}/albedo.jpg`, true) : Promise.resolve(undefined),
+			loadTex(`textures/${folder}/normal.jpg`, false),
+			loadTex(`textures/${folder}/roughness.jpg`, false),
+		]);
+		tick(`textures/${folder}`);
+		return { albedo, normal, roughness };
+	};
+
+	const loadEnv = async (): Promise<THREE.Texture | null> => {
+		try {
+			const hdr = await hdrLoader.loadAsync(`${base}textures/hdri/office-env.hdr`);
+			hdr.mapping = THREE.EquirectangularReflectionMapping;
+			const pmrem = new THREE.PMREMGenerator(renderer);
+			pmrem.compileEquirectangularShader();
+			const env = pmrem.fromEquirectangular(hdr).texture;
+			hdr.dispose();
+			pmrem.dispose();
+			tick("office-env.hdr");
+			return env;
+		} catch (err) {
+			console.warn("[office] failed to load HDRI:", err);
+			tick("office-env.hdr");
+			return null;
+		}
+	};
+
+	const [
+		envMap,
+		dasherTerminal,
+		diamondDesk,
+		officeChair,
+		severanceDoor,
+		lumonDrop,
+		receptionDesk,
+		refiner0,
+		refiner1,
+		refiner2,
+		refiner3,
+		carpet,
+		plaster,
+		walnut,
+		metal,
+		fabric,
+		p0,
+		p1,
+		p2,
+	] = await Promise.all([
+		loadEnv(),
+		loadGlb("models/dasher-terminal.glb"),
+		loadGlb("models/diamond-desk.glb"),
+		loadGlb("models/office-chair.glb"),
+		loadGlb("models/severance-door.glb"),
+		loadGlb("models/lumon-drop.glb"),
+		loadGlb("models/reception-desk.glb"),
+		loadGlb("models/refiner-0.glb"),
+		loadGlb("models/refiner-1.glb"),
+		loadGlb("models/refiner-2.glb"),
+		loadGlb("models/refiner-3.glb"),
+		loadSet("carpet", false),
+		loadSet("plaster", true),
+		loadSet("walnut", true),
+		loadSet("metal", true),
+		loadSet("fabric", false),
+		loadTex("textures/paintings/painting-tempers.jpg", true).then((t) => {
+			tick("painting-tempers");
+			return t ?? null;
+		}),
+		loadTex("textures/paintings/painting-perpetuity.jpg", true).then((t) => {
+			tick("painting-perpetuity");
+			return t ?? null;
+		}),
+		loadTex("textures/paintings/painting-refinement.jpg", true).then((t) => {
+			tick("painting-refinement");
+			return t ?? null;
+		}),
+	]);
+
+	draco.dispose();
+
+	return {
+		envMap,
+		models: {
+			dasherTerminal,
+			diamondDesk,
+			officeChair,
+			severanceDoor,
+			lumonDrop,
+			receptionDesk,
+			refiners: [refiner0, refiner1, refiner2, refiner3],
+		},
+		textures: {
+			carpet,
+			plaster,
+			walnut,
+			metal,
+			fabric,
+			paintings: [p0, p1, p2],
+		},
+	};
+}

@@ -1,0 +1,88 @@
+import { describe, expect, it } from "bun:test";
+import type { OfficeAgent } from "../src/shared/types.ts";
+import {
+	buildFloorLayout,
+	buildMessageTubeSpline,
+	findRoomContaining,
+	isOccludedByWall,
+	PLAYER_RADIUS,
+	resolvePlayerCollision,
+} from "../web/src/engine/FloorLayout.ts";
+
+function makeAgent(id: string, project: string, status: OfficeAgent["status"] = "busy"): OfficeAgent {
+	return {
+		id,
+		name: id,
+		harness: "claude",
+		status,
+		cwd: `/tmp/${project}`,
+		project,
+		branch: "main",
+		tags: [],
+		activity: null,
+		lastSeen: Date.now(),
+		needsYou: status === "needs-you" ? { reason: "approval", since: Date.now(), detail: "Approve?" } : null,
+		subagentsRunning: 0,
+		avatarIndex: 0,
+		voiceId: "Daniel",
+	};
+}
+
+describe("FloorLayout", () => {
+	it("creates at least 2 project wings when no agents exist", () => {
+		const layout = buildFloorLayout([]);
+		expect(layout.rooms.length).toBeGreaterThanOrEqual(2);
+		for (const r of layout.rooms) {
+			expect(r.desks.length).toBe(4);
+			expect(r.hasAlert).toBe(false);
+		}
+	});
+
+	it("marks rooms with alert flags when any agent needs attention", () => {
+		const layout = buildFloorLayout([
+			makeAgent("a1", "PULSAR", "busy"),
+			makeAgent("a2", "PULSAR", "needs-you"),
+			makeAgent("a3", "APPARISH", "idle"),
+		]);
+		const pulsar = layout.rooms.find((r) => r.id === "pulsar");
+		const apparish = layout.rooms.find((r) => r.id === "apparish");
+		expect(pulsar?.hasAlert).toBe(true);
+		expect(pulsar?.alertCount).toBe(1);
+		expect(apparish?.hasAlert).toBe(false);
+	});
+
+	it("expands a room with additional diamond clusters when project has > 3 agents", () => {
+		const agents = [1, 2, 3, 4, 5].map((i) => makeAgent(`a${i}`, "HUGE", "busy"));
+		const layout = buildFloorLayout(agents);
+		const huge = layout.rooms.find((r) => r.id === "huge")!;
+		expect(huge.clusterCenters.length).toBe(2);
+		expect(huge.desks.length).toBe(8);
+		expect(layout.desksByAgent.size).toBe(5);
+	});
+
+	it("pushes player out of wall and desk AABBs smoothly", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "PULSAR")]);
+		const room = layout.rooms[0]!;
+		const cc = room.clusterCenters[0]!;
+		// Try placing player directly inside diamond desk collider
+		const resolved = resolvePlayerCollision({ x: cc.x, y: 1.68, z: cc.z }, PLAYER_RADIUS, layout.colliders);
+		const dx = Math.abs(resolved.x - cc.x);
+		const dz = Math.abs(resolved.z - cc.z);
+		expect(Math.max(dx, dz)).toBeGreaterThanOrEqual(1.42 + PLAYER_RADIUS - 0.01);
+	});
+
+	it("finds containing room, builds message tube splines, and computes occlusion", () => {
+		const layout = buildFloorLayout([
+			makeAgent("a1", "PULSAR"),
+			makeAgent("a2", "MACRODATA"),
+		]);
+		const r1 = layout.rooms[0]!;
+		const r2 = layout.rooms[1]!;
+		expect(findRoomContaining(layout, r1.center.x, r1.center.z)?.id).toBe(r1.id);
+		expect(findRoomContaining(layout, 0, 0)).toBeNull();
+		const spline = buildMessageTubeSpline(layout, r1.center, r2.center);
+		expect(spline.length).toBeGreaterThanOrEqual(5);
+		expect(isOccludedByWall(layout, r1.center.x, r1.center.z, r2.center.x, r2.center.z)).toBe(true);
+		expect(isOccludedByWall(layout, r1.center.x, r1.center.z, r1.center.x + 1, r1.center.z)).toBe(false);
+	});
+});

@@ -1,0 +1,503 @@
+import {
+	BloomEffect,
+	EffectComposer,
+	EffectPass,
+	RenderPass,
+	SMAAEffect,
+	ToneMappingEffect,
+	ToneMappingMode,
+	VignetteEffect,
+} from "postprocessing";
+import { N8AOPostPass } from "n8ao";
+import * as THREE from "three";
+import type { OfficeAgent, OfficeMessageEvent } from "../../../src/shared/types.ts";
+import { buildAgentCharacters, type AgentCharacterSystem } from "./AgentCharacter.ts";
+import { buildArchitecture, type OfficeArchitecture } from "./Architecture.ts";
+import { loadOfficeAssets, type OfficeAssets } from "./AssetLoader.ts";
+import {
+	buildFloorLayout,
+	findRoomContaining,
+	isOccludedByWall,
+	type FloorLayout,
+} from "./FloorLayout.ts";
+import { PlayerController, type FocusTarget } from "./PlayerController.ts";
+import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
+import { SpatialAudio } from "./SpatialAudio.ts";
+import { buildWorkstations, type WorkstationSystem } from "./Workstation.ts";
+
+export interface EngineCallbacks {
+	onLoadProgress: (pct: number, label: string) => void;
+	onReady: () => void;
+	onFocusChange: (target: FocusTarget) => void;
+	onRoomChange: (roomLabel: string, hasAlert: boolean, roomId: string | null) => void;
+	onPointerLockChange: (locked: boolean) => void;
+}
+
+export interface EngineStats {
+	fps: number;
+	frameMs: number;
+	dpr: number;
+	cssWidth: number;
+	cssHeight: number;
+	bufferWidth: number;
+	bufferHeight: number;
+	drawCalls: number;
+	triangles: number;
+	rooms: number;
+	agents: number;
+}
+
+export class OfficeEngine {
+	readonly renderer: THREE.WebGLRenderer;
+	readonly scene: THREE.Scene;
+	readonly camera: THREE.PerspectiveCamera;
+	readonly audio: SpatialAudio;
+	readonly player: PlayerController;
+	private composer: EffectComposer;
+	private timer = new THREE.Timer();
+	private assets: OfficeAssets | null = null;
+	private layout: FloorLayout | null = null;
+	private arch: OfficeArchitecture | null = null;
+	private workstations: WorkstationSystem | null = null;
+	private characters: AgentCharacterSystem | null = null;
+	private tubes: PneumaticTubeSystem | null = null;
+	private dynamicKeyLights: THREE.DirectionalLight[] = [];
+	private fillLights: Array<{ light: THREE.PointLight; x: number; z: number }> = [];
+	private agentsById = new Map<string, OfficeAgent>();
+	private totalMessages = 0;
+	private rafId = 0;
+	private disposed = false;
+	private started = false;
+	private lastFocusKey = "";
+	private lastRoomKey = "";
+	private lastRoomStructureKey = "";
+	private fpsSmooth = 60;
+	private frameMsSmooth = 16.6;
+	private readonly container: HTMLElement;
+	private readonly callbacks: EngineCallbacks;
+	private resizeObserver: ResizeObserver;
+	private shadowUpdateTimer = 0;
+
+	constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+		this.container = container;
+		this.callbacks = callbacks;
+
+		// Full native physical resolution — NEVER clamp devicePixelRatio!
+		// `antialias: false` on WebGLRenderer because EffectComposer applies SMAA at native resolution.
+		this.renderer = new THREE.WebGLRenderer({
+			antialias: false,
+			powerPreference: "high-performance",
+			preserveDrawingBuffer: true,
+		});
+		this.renderer.setPixelRatio(window.devicePixelRatio);
+		this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+		this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+		this.renderer.toneMappingExposure = 0.80;
+		this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+		this.renderer.shadowMap.enabled = true;
+		this.renderer.shadowMap.type = THREE.PCFShadowMap;
+		this.renderer.domElement.className = "office-canvas";
+		container.appendChild(this.renderer.domElement);
+
+		this.scene = new THREE.Scene();
+		this.scene.background = new THREE.Color(0xd9e1dd);
+		// Subtle clinical interior air depth haze
+		this.scene.fog = new THREE.FogExp2(0xd8e0dc, 0.011);
+
+		const w = container.clientWidth || window.innerWidth;
+		const h = container.clientHeight || window.innerHeight;
+		this.camera = new THREE.PerspectiveCamera(62, w / h, 0.08, 120);
+
+		this.audio = new SpatialAudio();
+		this.player = new PlayerController(
+			this.camera,
+			this.renderer.domElement,
+			this.audio,
+			(locked) => callbacks.onPointerLockChange(locked),
+		);
+
+		// Post-processing pipeline: multisampling: 0 prevents N8AO MSAA depth-buffer stalls.
+		this.composer = new EffectComposer(this.renderer, {
+			frameBufferType: THREE.HalfFloatType,
+			multisampling: 0,
+		});
+		this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+		try {
+			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
+			n8aoPass.configuration.aoRadius = 1.45;
+			n8aoPass.configuration.distanceFalloff = 0.9;
+			n8aoPass.configuration.intensity = 3.0;
+			n8aoPass.configuration.halfRes = true; // Allowed by bar.md for AO
+			n8aoPass.configuration.aoSamples = 8;
+			n8aoPass.configuration.denoiseSamples = 4;
+			n8aoPass.configuration.gammaCorrection = false;
+			this.composer.addPass(n8aoPass);
+		} catch (err) {
+			console.warn("[office] N8AO disabled:", err);
+		}
+
+		const bloom = new BloomEffect({
+			luminanceThreshold: 1.15,
+			luminanceSmoothing: 0.22,
+			intensity: 0.28,
+			mipmapBlur: true,
+		});
+		const smaa = new SMAAEffect();
+		const tone = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
+		const vignette = new VignetteEffect({ offset: 0.28, darkness: 0.32 });
+		this.composer.addPass(new EffectPass(this.camera, bloom, smaa, tone, vignette));
+
+		// Calibrated Severance fluorescent hemisphere fill + crisp directional key light
+		const hemi = new THREE.HemisphereLight(0xeef6f3, 0x2a4538, 0.52);
+		this.scene.add(hemi);
+
+		const key1 = new THREE.DirectionalLight(0xf6fcf9, 1.15);
+		key1.position.set(4, 14, 6);
+		key1.castShadow = true;
+		key1.shadow.mapSize.set(2048, 2048);
+		key1.shadow.camera.near = 1;
+		key1.shadow.camera.far = 42;
+		const d = 18;
+		key1.shadow.camera.left = -d;
+		key1.shadow.camera.right = d;
+		key1.shadow.camera.top = d;
+		key1.shadow.camera.bottom = -d;
+		key1.shadow.bias = -0.0005;
+		key1.shadow.normalBias = 0.025;
+		this.scene.add(key1);
+		this.scene.add(key1.target);
+		this.dynamicKeyLights.push(key1);
+
+		const rim = new THREE.DirectionalLight(0xd9eee8, 0.42);
+		rim.position.set(-10, 8, -14);
+		this.scene.add(rim);
+
+		// Lobby hero point fill (highlights sapphire droplet & reception desk)
+		const lobbyFill = new THREE.PointLight(0xeef9f6, 11.5, 16, 1.5);
+		lobbyFill.position.set(0, 3.05, 0.5);
+		this.scene.add(lobbyFill);
+
+		this.resizeObserver = new ResizeObserver(() => this.handleResize());
+		this.resizeObserver.observe(container);
+		window.addEventListener("resize", this.handleResize);
+	}
+
+	private handleResize = () => {
+		if (this.disposed) return;
+		const w = this.container.clientWidth || window.innerWidth;
+		const h = this.container.clientHeight || window.innerHeight;
+		if (w === 0 || h === 0) return;
+		this.camera.aspect = w / h;
+		this.camera.updateProjectionMatrix();
+		this.renderer.setPixelRatio(window.devicePixelRatio);
+		this.renderer.setSize(w, h);
+		this.composer.setSize(w, h);
+	};
+
+	async loadAssets(): Promise<void> {
+		this.assets = await loadOfficeAssets(this.renderer, (pct, label) => {
+			this.callbacks.onLoadProgress(pct, label);
+		});
+		if (this.disposed) return;
+		if (this.assets.envMap) {
+			this.scene.environment = this.assets.envMap;
+			this.scene.environmentIntensity = 0.42;
+		}
+	}
+
+	async init(initialAgents: OfficeAgent[]): Promise<void> {
+		await this.loadAssets();
+		if (this.disposed) return;
+		this.rebuildWorld(initialAgents);
+		this.ensureStarted();
+	}
+
+	private ensureStarted(): void {
+		if (this.started || this.disposed) return;
+		this.started = true;
+		this.callbacks.onReady();
+		this.timer.connect(document);
+		this.loop();
+	}
+
+	getFloorLayout(): FloorLayout | null {
+		return this.layout;
+	}
+
+	updateAgents(agents: OfficeAgent[]): void {
+		this.agentsById = new Map(agents.map((a) => [a.id, a]));
+		if (!this.assets) return;
+		if (!this.layout) {
+			this.rebuildWorld(agents);
+			this.ensureStarted();
+			return;
+		}
+		const nextLayout = buildFloorLayout(agents);
+		const structureKey = nextLayout.rooms
+			.map((r) => `${r.id}:${r.desks.length}`)
+			.join("|");
+		if (structureKey !== this.lastRoomStructureKey) {
+			this.rebuildWorld(agents);
+			return;
+		}
+		// Fast live update without tearing down the 3D scene
+		this.layout = nextLayout;
+		this.workstations?.desks.forEach((di) => {
+			const updated = nextLayout.desksByKey.get(di.slot.key);
+			if (updated) di.slot = updated;
+		});
+		this.characters?.syncAgents(agents, nextLayout.desksByAgent);
+		this.arch?.fleetBoard.update(nextLayout, agents.length, this.totalMessages);
+	}
+
+	private rebuildWorld(agents: OfficeAgent[]): void {
+		if (!this.assets) return;
+		if (this.arch) {
+			this.scene.remove(this.arch.group);
+			this.arch.dispose();
+		}
+		if (this.workstations) {
+			this.scene.remove(this.workstations.group);
+			this.workstations.dispose();
+		}
+		if (this.characters) {
+			this.scene.remove(this.characters.group);
+			this.characters.dispose();
+		}
+		if (this.tubes) {
+			this.scene.remove(this.tubes.group);
+			this.tubes.dispose();
+		}
+
+		this.agentsById = new Map(agents.map((a) => [a.id, a]));
+		const layout = buildFloorLayout(agents);
+		this.layout = layout;
+		this.lastRoomStructureKey = layout.rooms
+			.map((r) => `${r.id}:${r.desks.length}`)
+			.join("|");
+
+		this.arch = buildArchitecture(layout, this.assets);
+		this.scene.add(this.arch.group);
+
+		this.fillLights = [];
+		// Add crisp warm-neutral indoor ceiling fill light inside every project room (non-shadow for 60 fps)
+		for (const room of layout.rooms) {
+			const rLight = new THREE.PointLight(0xf3faf7, 13.5, 16.5, 1.35);
+			rLight.position.set(room.center.x, room.ceilingY - 0.35, room.center.z);
+			this.arch.group.add(rLight);
+			this.fillLights.push({ light: rLight, x: room.center.x, z: room.center.z });
+		}
+		// Corridor clean white fluorescent fills spaced evenly (subtle so crimson alert beacons pop!)
+		const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
+		const corrLights = Math.max(2, Math.ceil(corrLen / 6.5));
+		for (let i = 0; i < corrLights; i++) {
+			const cz = layout.corridor.maxZ - 2.8 - i * (corrLen / corrLights);
+			const cLight = new THREE.PointLight(0xf2f8fa, 5.4, 10.5, 1.6);
+			cLight.position.set(0, layout.corridor.ceilingY - 0.25, cz);
+			this.arch.group.add(cLight);
+			this.fillLights.push({ light: cLight, x: 0, z: cz });
+		}
+
+		this.workstations = buildWorkstations(layout, this.assets);
+		this.scene.add(this.workstations.group);
+
+		this.characters = buildAgentCharacters(this.assets);
+		this.characters.syncAgents(agents, layout.desksByAgent);
+		this.scene.add(this.characters.group);
+
+		this.tubes = buildPneumaticTubes(layout);
+		this.scene.add(this.tubes.group);
+
+		this.arch.fleetBoard.update(layout, agents.length, this.totalMessages);
+
+		// On first spawn, put player in Reception facing Lumon droplet & main corridor
+		if (this.player.pos.lengthSq() < 15 && this.player.pos.z === 3.4) {
+			this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
+		}
+	}
+
+	setTranscriptLines(agentId: string, lines: string[]): void {
+		this.workstations?.setTranscriptLines(agentId, lines);
+	}
+
+	handleMessageEvent(msg: OfficeMessageEvent): void {
+		this.totalMessages++;
+		if (!this.layout || !this.tubes) return;
+		const fromDesk = this.layout.desksByAgent.get(msg.fromId);
+		const fromPos = fromDesk
+			? fromDesk.tubeDropTop
+			: { x: this.layout.lobby.receptionDeskPos.x, y: 1.15, z: this.layout.lobby.receptionDeskPos.z };
+		const targets = msg.toIds.length > 0 ? msg.toIds : [...this.layout.desksByAgent.keys()].slice(0, 1);
+		for (const tid of targets) {
+			const toDesk = this.layout.desksByAgent.get(tid);
+			if (!toDesk) continue;
+			this.tubes.launchMessage({
+				fromPos,
+				toPos: toDesk.tubeDropTop,
+				fromName: msg.fromName,
+				toLabel: msg.toLabel || tid,
+				body: msg.body,
+				priority: msg.priority,
+			});
+			this.audio.playTubeWhoosh(fromPos);
+		}
+		this.arch?.fleetBoard.update(this.layout, this.agentsById.size, this.totalMessages);
+	}
+
+	teleportToLobby(): void {
+		if (!this.layout) return;
+		this.player.teleport(
+			this.layout.lobby.spawnPos.x,
+			this.layout.lobby.spawnPos.z,
+			this.layout.lobby.spawnYaw,
+			-0.04,
+		);
+	}
+
+	teleportToRoom(roomId: string): void {
+		const room = this.layout?.rooms.find((r) => r.id === roomId);
+		if (!room) return;
+		const yaw = Math.atan2(
+			room.vantagePos.x - room.vantageLookAt.x,
+			room.vantagePos.z - room.vantageLookAt.z,
+		);
+		this.player.teleport(room.vantagePos.x, room.vantagePos.z, yaw, -0.14);
+	}
+
+	teleportToAgent(agentId: string): void {
+		const slot = this.layout?.desksByAgent.get(agentId);
+		if (!slot) return;
+		const standYaw = slot.facingYaw;
+		this.player.teleport(slot.standPos.x, slot.standPos.z, standYaw, -0.18);
+	}
+
+	getAgentHeadPos(agentId: string): { x: number; y: number; z: number } | null {
+		const actor = this.characters?.getActor(agentId);
+		if (actor) return { x: actor.headPos.x, y: actor.headPos.y, z: actor.headPos.z };
+		const slot = this.layout?.desksByAgent.get(agentId);
+		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
+	}
+
+	getStats(): EngineStats {
+		const canvas = this.renderer.domElement;
+		return {
+			fps: Math.round(this.fpsSmooth),
+			frameMs: Number(this.frameMsSmooth.toFixed(2)),
+			dpr: this.renderer.getPixelRatio(),
+			cssWidth: canvas.clientWidth,
+			cssHeight: canvas.clientHeight,
+			bufferWidth: canvas.width,
+			bufferHeight: canvas.height,
+			drawCalls: this.renderer.info.render.calls,
+			triangles: this.renderer.info.render.triangles,
+			rooms: this.layout?.rooms.length ?? 0,
+			agents: this.agentsById.size,
+		};
+	}
+
+	private loop = () => {
+		if (this.disposed) return;
+		this.rafId = requestAnimationFrame(this.loop);
+		this.timer.update();
+		const rawDt = this.timer.getDelta();
+		const dt = Math.min(0.05, Math.max(0.001, rawDt));
+		const elapsed = this.timer.getElapsed();
+
+		if (rawDt > 0.0001) {
+			const instMs = rawDt * 1000;
+			this.frameMsSmooth += (instMs - this.frameMsSmooth) * 0.08;
+			this.fpsSmooth += (1000 / instMs - this.fpsSmooth) * 0.08;
+		}
+
+		if (this.layout) {
+			this.player.update(dt, this.layout);
+			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms);
+			this.workstations?.update(dt, elapsed, this.agentsById);
+			this.characters?.update(
+				dt,
+				elapsed,
+				this.player.pos,
+				this.agentsById,
+				(id) => this.audio.getSpeakingAmplitude(id),
+				(id, pos, dist) => this.audio.playKeystroke(id, pos, dist),
+			);
+			this.tubes?.update(dt);
+
+			// Update shadow-casting key light target and cull distant room/corridor fill lights
+			this.shadowUpdateTimer += dt;
+			if (this.shadowUpdateTimer > 0.25) {
+				this.shadowUpdateTimer = 0;
+				if (this.dynamicKeyLights[0]) {
+					const k = this.dynamicKeyLights[0];
+					const sx = Math.round(this.player.pos.x / 2) * 2;
+					const sz = Math.round(this.player.pos.z / 2) * 2;
+					k.target.position.set(sx, 0, sz);
+					k.position.set(sx + 4, 14, sz + 6);
+				}
+				const nearest = this.fillLights
+					.map((f) => ({
+						light: f.light,
+						d: Math.hypot(f.x - this.player.pos.x, f.z - this.player.pos.z),
+					}))
+					.sort((a, b) => a.d - b.d);
+				nearest.forEach((item, idx) => {
+					item.light.visible = idx < 4 && item.d < 26;
+				});
+			}
+
+			// Update per-agent wall occlusion for realistic muffled room sound
+			for (const [id, slot] of this.layout.desksByAgent) {
+				const occ = isOccludedByWall(
+					this.layout,
+					this.player.pos.x,
+					this.player.pos.z,
+					slot.seatPos.x,
+					slot.seatPos.z,
+				);
+				this.audio.setOcclusion(id, occ);
+			}
+
+			// Contextual focus reticle target
+			const focus = this.player.findFocusTarget(this.layout);
+			const fKey = `${focus.kind}:${focus.deskKey}:${focus.agentId}`;
+			if (fKey !== this.lastFocusKey) {
+				this.lastFocusKey = fKey;
+				this.workstations?.setHoveredDesk(focus.deskKey);
+				this.callbacks.onFocusChange(focus);
+			}
+
+			// Room label badge
+			const room = findRoomContaining(this.layout, this.player.pos.x, this.player.pos.z);
+			const label = room
+				? `${room.displayName} WING`
+				: this.player.pos.z > this.layout.lobby.minZ
+					? "RECEPTION LOBBY"
+					: "SEVERED CORRIDOR";
+			const rKey = `${room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
+			if (rKey !== this.lastRoomKey) {
+				this.lastRoomKey = rKey;
+				this.callbacks.onRoomChange(label, Boolean(room?.hasAlert), room?.id ?? null);
+			}
+		}
+
+		this.composer.render(dt);
+	};
+
+	dispose(): void {
+		this.disposed = true;
+		cancelAnimationFrame(this.rafId);
+		window.removeEventListener("resize", this.handleResize);
+		this.resizeObserver.disconnect();
+		this.timer.dispose();
+		this.player.dispose();
+		this.audio.dispose();
+		this.arch?.dispose();
+		this.workstations?.dispose();
+		this.characters?.dispose();
+		this.tubes?.dispose();
+		this.composer.dispose();
+		this.renderer.dispose();
+		this.renderer.domElement.remove();
+	}
+}

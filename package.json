@@ -1,0 +1,70 @@
+{
+  "name": "pulsar-office",
+  "version": "0.1.0",
+  "description": "Hyper-realistic Severance-inspired 3D office game plugin for Pulsar — walk the severed floor, talk to your AI agents with spatial audio and voice, inspect live CRT contexts, hire and sever agents.",
+  "keywords": [
+    "pulsar",
+    "pulsar-plugin",
+    "threejs",
+    "3d",
+    "game",
+    "severance",
+    "ai-agents",
+    "spatial-audio",
+    "web-ui"
+  ],
+  "license": "MIT",
+  "author": "Eric Schoffstall",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/plugin.d.ts",
+      "import": "./dist/plugin.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "peerDependencies": {
+    "pulsar": ">=2.9.0"
+  },
+  "peerDependenciesMeta": {
+    "pulsar": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "three": "^0.184.0",
+    "postprocessing": "^6.39.0",
+    "n8ao": "^1.9.3",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "lucide-react": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.184.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "pulsar": "file:../pulsar",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "dev": "vite --config web/vite.config.ts",
+    "preview": "vite preview --config web/vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "verify:visuals": "bun scripts/verify-visuals.ts",
+    "prepublishOnly": "bun run build"
+  }
+}

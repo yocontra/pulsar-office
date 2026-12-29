@@ -1,0 +1,328 @@
+import * as THREE from "three";
+import {
+	type FloorLayout,
+	PLAYER_EYE_HEIGHT,
+	PLAYER_RADIUS,
+	resolvePlayerCollision,
+} from "./FloorLayout.ts";
+import type { SpatialAudio } from "./SpatialAudio.ts";
+
+export interface FocusTarget {
+	kind: "agent" | "empty-desk" | "none";
+	deskKey: string | null;
+	agentId: string | null;
+	roomId: string | null;
+	distance: number;
+}
+
+export class PlayerController {
+	readonly pos = new THREE.Vector3(0, PLAYER_EYE_HEIGHT, 3.4);
+	yaw = 0; // 0 faces -Z
+	pitch = -0.02;
+	private velocity = new THREE.Vector3();
+	private keys = new Set<string>();
+	private dragging = false;
+	private lastDragX = 0;
+	private lastDragY = 0;
+	private pointerLocked = false;
+	private headBobPhase = 0;
+	private stepCooldown = 0;
+	private leanTarget: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
+	private savedPose: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
+	private enabled = true;
+	private touchMoveVec = new THREE.Vector2(0, 0);
+
+	private readonly camera: THREE.PerspectiveCamera;
+	private readonly domElement: HTMLElement;
+	private readonly audio: SpatialAudio;
+	private onPointerLockChange?: (locked: boolean) => void;
+
+	constructor(
+		camera: THREE.PerspectiveCamera,
+		domElement: HTMLElement,
+		audio: SpatialAudio,
+		onPointerLockChange?: (locked: boolean) => void,
+	) {
+		this.camera = camera;
+		this.domElement = domElement;
+		this.audio = audio;
+		this.onPointerLockChange = onPointerLockChange;
+		this.bind();
+	}
+
+	setEnabled(enabled: boolean): void {
+		this.enabled = enabled;
+		if (!enabled) {
+			this.keys.clear();
+			this.dragging = false;
+		}
+	}
+
+	setTouchMove(x: number, y: number): void {
+		this.touchMoveVec.set(x, y);
+	}
+
+	get isPointerLocked(): boolean {
+		return this.pointerLocked;
+	}
+
+	get isLeaningIn(): boolean {
+		return this.leanTarget !== null;
+	}
+
+	teleport(x: number, z: number, yaw: number, pitch = -0.02): void {
+		this.leanTarget = null;
+		this.savedPose = null;
+		this.pos.set(x, PLAYER_EYE_HEIGHT, z);
+		this.yaw = yaw;
+		this.pitch = pitch;
+		this.applyCamera();
+	}
+
+	setExactCamera(pos: THREE.Vector3, lookAt: THREE.Vector3): void {
+		this.leanTarget = null;
+		this.savedPose = null;
+		this.pos.copy(pos);
+		this.camera.position.copy(pos);
+		this.camera.lookAt(lookAt);
+		const euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, "YXZ");
+		this.yaw = euler.y;
+		this.pitch = euler.x;
+	}
+
+	leanToTerminal(termPos: THREE.Vector3, facingYaw: number): void {
+		if (!this.savedPose) {
+			this.savedPose = {
+				pos: this.pos.clone(),
+				yaw: this.yaw,
+				pitch: this.pitch,
+			};
+		}
+		const dist = 0.62;
+		const dx = -Math.sin(facingYaw) * dist;
+		const dz = -Math.cos(facingYaw) * dist;
+		const targetPos = new THREE.Vector3(termPos.x + dx, termPos.y + 0.25, termPos.z + dz);
+		this.leanTarget = {
+			pos: targetPos,
+			yaw: facingYaw,
+			pitch: -0.04,
+		};
+		if (document.pointerLockElement === this.domElement) {
+			document.exitPointerLock?.();
+		}
+	}
+
+	exitLean(): void {
+		if (this.savedPose) {
+			this.leanTarget = this.savedPose;
+			this.savedPose = null;
+			// Schedule snap-free clear once close
+			setTimeout(() => {
+				if (!this.savedPose) this.leanTarget = null;
+			}, 450);
+		} else {
+			this.leanTarget = null;
+		}
+	}
+
+	requestPointerLock(): void {
+		this.audio.unlock();
+		if (this.domElement.requestPointerLock && !this.pointerLocked) {
+			try {
+				this.domElement.requestPointerLock();
+			} catch {}
+		}
+	}
+
+	private onKeyDown = (e: KeyboardEvent) => {
+		if (!this.enabled) return;
+		const tag = (e.target as HTMLElement | null)?.tagName;
+		if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+		this.keys.add(e.code);
+	};
+
+	private onKeyUp = (e: KeyboardEvent) => {
+		this.keys.delete(e.code);
+	};
+
+	private onMouseMove = (e: MouseEvent) => {
+		if (!this.enabled || this.leanTarget) return;
+		const sens = 0.0022;
+		if (this.pointerLocked) {
+			this.yaw -= e.movementX * sens;
+			this.pitch = Math.max(-1.25, Math.min(1.15, this.pitch - e.movementY * sens));
+		} else if (this.dragging) {
+			const dx = e.clientX - this.lastDragX;
+			const dy = e.clientY - this.lastDragY;
+			this.lastDragX = e.clientX;
+			this.lastDragY = e.clientY;
+			this.yaw -= dx * sens * 1.4;
+			this.pitch = Math.max(-1.25, Math.min(1.15, this.pitch - dy * sens * 1.4));
+		}
+	};
+
+	private onPointerDown = (e: PointerEvent) => {
+		this.audio.unlock();
+		if (!this.enabled || e.button !== 0) return;
+		this.dragging = true;
+		this.lastDragX = e.clientX;
+		this.lastDragY = e.clientY;
+	};
+
+	private onPointerUp = () => {
+		this.dragging = false;
+	};
+
+	private onPointerLock = () => {
+		this.pointerLocked = document.pointerLockElement === this.domElement;
+		this.onPointerLockChange?.(this.pointerLocked);
+	};
+
+	private onBlur = () => {
+		this.keys.clear();
+		this.dragging = false;
+	};
+
+	private bind(): void {
+		window.addEventListener("keydown", this.onKeyDown);
+		window.addEventListener("keyup", this.onKeyUp);
+		window.addEventListener("mousemove", this.onMouseMove);
+		window.addEventListener("pointerup", this.onPointerUp);
+		window.addEventListener("blur", this.onBlur);
+		this.domElement.addEventListener("pointerdown", this.onPointerDown);
+		document.addEventListener("pointerlockchange", this.onPointerLock);
+	}
+
+	update(dt: number, layout: FloorLayout): void {
+		if (this.leanTarget) {
+			const k = Math.min(1, dt * 8.5);
+			this.pos.lerp(this.leanTarget.pos, k);
+			// Shortest angle lerp for yaw
+			let dy = this.leanTarget.yaw - this.yaw;
+			while (dy > Math.PI) dy -= Math.PI * 2;
+			while (dy < -Math.PI) dy += Math.PI * 2;
+			this.yaw += dy * k;
+			this.pitch += (this.leanTarget.pitch - this.pitch) * k;
+			this.applyCamera();
+			return;
+		}
+
+		let moveF = 0;
+		let moveR = 0;
+		if (this.enabled) {
+			if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) moveF += 1;
+			if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) moveF -= 1;
+			if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) moveR += 1;
+			if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) moveR -= 1;
+			moveF += this.touchMoveVec.y;
+			moveR += this.touchMoveVec.x;
+		}
+
+		const mag = Math.hypot(moveF, moveR);
+		if (mag > 1) {
+			moveF /= mag;
+			moveR /= mag;
+		}
+
+		const sprinting = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+		const speed = sprinting ? 5.2 : 3.15;
+		const forwardX = -Math.sin(this.yaw);
+		const forwardZ = -Math.cos(this.yaw);
+		const rightX = Math.cos(this.yaw);
+		const rightZ = -Math.sin(this.yaw);
+
+		const targetVx = (forwardX * moveF + rightX * moveR) * speed;
+		const targetVz = (forwardZ * moveF + rightZ * moveR) * speed;
+		const accel = Math.min(1, dt * 12);
+		this.velocity.x += (targetVx - this.velocity.x) * accel;
+		this.velocity.z += (targetVz - this.velocity.z) * accel;
+
+		const nextPos = {
+			x: this.pos.x + this.velocity.x * dt,
+			y: PLAYER_EYE_HEIGHT,
+			z: this.pos.z + this.velocity.z * dt,
+		};
+		const resolved = resolvePlayerCollision(nextPos, PLAYER_RADIUS, layout.colliders);
+		this.pos.x = resolved.x;
+		this.pos.z = resolved.z;
+
+		// Subtle realistic head-bob & muffled carpet footsteps
+		const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+		if (hSpeed > 0.35) {
+			const rate = sprinting ? 11.2 : 8.2;
+			this.headBobPhase += dt * rate;
+			this.pos.y = PLAYER_EYE_HEIGHT + Math.sin(this.headBobPhase) * 0.022 * Math.min(1, hSpeed / 3.2);
+			this.stepCooldown -= dt;
+			if (this.stepCooldown <= 0) {
+				this.audio.playFootstep();
+				this.stepCooldown = sprinting ? 0.34 : 0.48;
+			}
+		} else {
+			this.pos.y += (PLAYER_EYE_HEIGHT - this.pos.y) * Math.min(1, dt * 8);
+			this.stepCooldown = 0.1;
+		}
+
+		this.applyCamera();
+
+		// Sync spatial audio listener to camera
+		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+		this.audio.updateListener(
+			{ x: this.pos.x, y: this.pos.y, z: this.pos.z },
+			{ x: fwd.x, y: fwd.y, z: fwd.z },
+			{ x: up.x, y: up.y, z: up.z },
+		);
+	}
+
+	private applyCamera(): void {
+		this.camera.position.copy(this.pos);
+		const euler = new THREE.Euler(this.pitch, this.yaw, 0, "YXZ");
+		this.camera.quaternion.setFromEuler(euler);
+	}
+
+	/** Determine the closest desk/agent in front of player's gaze for contextual prompts. */
+	findFocusTarget(layout: FloorLayout): FocusTarget {
+		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+		let best: FocusTarget = {
+			kind: "none",
+			deskKey: null,
+			agentId: null,
+			roomId: null,
+			distance: Infinity,
+		};
+		let bestScore = Infinity;
+
+		for (const slot of layout.desksByKey.values()) {
+			const tx = slot.seatPos.x - this.pos.x;
+			const ty = 1.05 - this.pos.y;
+			const tz = slot.seatPos.z - this.pos.z;
+			const dist = Math.hypot(tx, ty, tz);
+			if (dist > 3.8) continue;
+			const dir = new THREE.Vector3(tx, ty, tz).normalize();
+			const dot = fwd.dot(dir);
+			if (dot < 0.72) continue;
+			const score = dist * (1.3 - dot);
+			if (score < bestScore) {
+				bestScore = score;
+				best = {
+					kind: slot.agentId ? "agent" : "empty-desk",
+					deskKey: slot.key,
+					agentId: slot.agentId,
+					roomId: slot.roomId,
+					distance: dist,
+				};
+			}
+		}
+		return best;
+	}
+
+	dispose(): void {
+		window.removeEventListener("keydown", this.onKeyDown);
+		window.removeEventListener("keyup", this.onKeyUp);
+		window.removeEventListener("mousemove", this.onMouseMove);
+		window.removeEventListener("pointerup", this.onPointerUp);
+		window.removeEventListener("blur", this.onBlur);
+		this.domElement.removeEventListener("pointerdown", this.onPointerDown);
+		document.removeEventListener("pointerlockchange", this.onPointerLock);
+	}
+}
