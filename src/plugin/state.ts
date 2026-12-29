@@ -136,14 +136,15 @@ export class OfficeStateStore {
 	}
 
 	async saveLayout(next: OfficeLayoutData): Promise<OfficeLayoutData> {
+		const src = next && typeof next === "object" ? next : { desks: {} };
 		const clean: OfficeLayoutData = {
 			desks: {},
-			...(Array.isArray(next.roomOrder)
-				? { roomOrder: next.roomOrder.filter((s) => typeof s === "string").slice(0, 64) }
+			...(Array.isArray(src.roomOrder)
+				? { roomOrder: src.roomOrder.filter((s) => typeof s === "string").slice(0, 64) }
 				: {}),
 		};
-		if (next.desks && typeof next.desks === "object") {
-			for (const [k, v] of Object.entries(next.desks)) {
+		if (src.desks && typeof src.desks === "object") {
+			for (const [k, v] of Object.entries(src.desks)) {
 				if (typeof k === "string" && typeof v === "string" && k.length <= 128 && v.length <= 128) {
 					clean.desks[k] = v;
 				}
@@ -189,7 +190,10 @@ export class OfficeStateStore {
 	setSubagentCount(agentId: string, running: number, items?: OfficeSubagentItem[]): void {
 		if (running > 0) {
 			this.subagents.set(agentId, running);
-			if (items && items.length > 0) this.subagentDetails.set(agentId, items.slice(0, 6));
+			if (Array.isArray(items)) {
+				if (items.length > 0) this.subagentDetails.set(agentId, items.slice(0, 6));
+				else this.subagentDetails.delete(agentId);
+			}
 		} else {
 			this.subagents.delete(agentId);
 			this.subagentDetails.delete(agentId);

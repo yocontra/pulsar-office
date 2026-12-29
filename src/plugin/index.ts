@@ -181,24 +181,29 @@ export default definePlugin<OfficePluginConfig>({
 			}),
 		);
 
+		const safeJson = async <T>(req: Request): Promise<T | null> => {
+			try {
+				const parsed = await req.json();
+				return parsed && typeof parsed === "object" ? (parsed as T) : null;
+			} catch {
+				return null;
+			}
+		};
+		const badRequest = (message: string) =>
+			Response.json({ error: { code: "bad_request", message } }, { status: 400 });
+
 		// Plugin REST API (`/api/plugins/office/*`).
 		ctx.http.get("/state", async () => Response.json(await store.snapshot()));
 
 		ctx.http.post("/artifacts", async (req) => {
-			const body = (await req.json()) as { agentId?: string; board?: unknown } & Record<string, unknown>;
+			const body = await safeJson<{ agentId?: string; board?: unknown } & Record<string, unknown>>(req);
 			const agentId = typeof body?.agentId === "string" ? body.agentId : "";
-			if (!agentId) {
-				return Response.json(
-					{ error: { code: "bad_request", message: "agentId is required" } },
-					{ status: 400 },
-				);
+			if (!body || !agentId) {
+				return badRequest("agentId is required");
 			}
 			const saved = artifacts.setPushed(agentId, body.board ?? body);
 			if (!saved) {
-				return Response.json(
-					{ error: { code: "bad_request", message: "invalid artifact payload" } },
-					{ status: 400 },
-				);
+				return badRequest("invalid artifact payload");
 			}
 			ctx.http.emit("artifact", saved);
 			return Response.json(saved);
@@ -236,18 +241,18 @@ export default definePlugin<OfficePluginConfig>({
 		ctx.http.get("/voices", () => Response.json(voice.capabilities()));
 
 		ctx.http.post("/layout", async (req) => {
-			const body = (await req.json()) as OfficeLayoutData;
+			const body = await safeJson<OfficeLayoutData>(req);
+			if (!body) {
+				return badRequest("invalid JSON body");
+			}
 			const saved = await store.saveLayout(body);
 			return Response.json(saved);
 		});
 
 		ctx.http.post("/talk", async (req) => {
-			const body = (await req.json()) as TalkRequest;
-			if (typeof body?.body !== "string" || !body.body.trim()) {
-				return Response.json(
-					{ error: { code: "bad_request", message: "body is required" } },
-					{ status: 400 },
-				);
+			const body = await safeJson<TalkRequest>(req);
+			if (!body || typeof body.body !== "string" || !body.body.trim()) {
+				return badRequest("body is required");
 			}
 			const scope = body.scope ?? "agent";
 			if (scope === "all") {
@@ -275,10 +280,7 @@ export default definePlugin<OfficePluginConfig>({
 				return Response.json({ count: results.length, results });
 			}
 			if (!body.agentId) {
-				return Response.json(
-					{ error: { code: "bad_request", message: "agentId is required for agent scope" } },
-					{ status: 400 },
-				);
+				return badRequest("agentId is required for agent scope");
 			}
 			const res = await ctx.pulsar.send({
 				to: `agent:${body.agentId}`,
@@ -290,28 +292,29 @@ export default definePlugin<OfficePluginConfig>({
 		});
 
 		ctx.http.post("/boss-folders/dismiss", async (req) => {
-			const body = (await req.json()) as { agentId?: string };
+			const body = await safeJson<{ agentId?: string }>(req);
 			if (!body?.agentId) {
-				return Response.json(
-					{ error: { code: "bad_request", message: "agentId is required" } },
-					{ status: 400 },
-				);
+				return badRequest("agentId is required");
 			}
 			return Response.json({ dismissed: store.dismissBossFolder(body.agentId) });
 		});
 
 		ctx.http.post("/meeting/start", async (req) => {
-			const body = (await req.json()) as { projectId?: string; projectName?: string; agenda?: string; participantIds?: string[] };
-			const projectId = (body?.projectId ?? "").trim();
-			const projectName = (body?.projectName ?? projectId).trim() || "PROJECT";
-			const participants = Array.isArray(body?.participantIds)
+			const body = await safeJson<{ projectId?: string; projectName?: string; agenda?: string; participantIds?: string[] }>(req);
+			if (!body) {
+				return badRequest("invalid JSON body");
+			}
+			const projectId = (body.projectId ?? "").trim();
+			const projectName = (body.projectName ?? projectId).trim() || "PROJECT";
+			const rawParticipants = Array.isArray(body.participantIds)
 				? body.participantIds.filter((s) => typeof s === "string" && s.length > 0)
 				: ctx.pulsar.agents
 						.list("*", false)
 						.filter((a) => (a.project || "").toLowerCase().replace(/[^a-z0-9]+/g, "-") === projectId.toLowerCase())
 						.map((a) => a.id);
+			const participants = [...new Set(rawParticipants)];
 			if (participants.length === 0) {
-				return Response.json({ error: { code: "bad_request", message: "no agents found for project" } }, { status: 400 });
+				return badRequest("no agents found for project");
 			}
 			const agenda = (body?.agenda ?? "").trim() || `Sync on ${projectName}`;
 			const mtg = store.startMeeting(projectId, projectName, agenda, participants);
@@ -330,10 +333,10 @@ export default definePlugin<OfficePluginConfig>({
 		});
 
 		ctx.http.post("/meeting/speak", async (req) => {
-			const body = (await req.json()) as { text?: string; interrupted?: boolean };
+			const body = await safeJson<{ text?: string; interrupted?: boolean }>(req);
 			const text = (body?.text ?? "").trim();
 			if (!text) {
-				return Response.json({ error: { code: "bad_request", message: "text is required" } }, { status: 400 });
+				return badRequest("text is required");
 			}
 			const updated = store.appendMeetingMessage(
 				{ speakerId: "operator", speakerName: "Manager", body: text },
@@ -373,12 +376,9 @@ export default definePlugin<OfficePluginConfig>({
 		});
 
 		ctx.http.post("/spawn", async (req) => {
-			const body = (await req.json()) as SpawnDeskRequest;
+			const body = await safeJson<SpawnDeskRequest>(req);
 			if (!body?.cwd || typeof body.cwd !== "string") {
-				return Response.json(
-					{ error: { code: "bad_request", message: "cwd is required" } },
-					{ status: 400 },
-				);
+				return badRequest("cwd is required");
 			}
 			const res = await ctx.pulsar.agents.spawn({
 				cwd: body.cwd,
@@ -393,24 +393,18 @@ export default definePlugin<OfficePluginConfig>({
 		});
 
 		ctx.http.post("/kill", async (req) => {
-			const body = (await req.json()) as { agentId?: string };
+			const body = await safeJson<{ agentId?: string }>(req);
 			if (!body?.agentId) {
-				return Response.json(
-					{ error: { code: "bad_request", message: "agentId is required" } },
-					{ status: 400 },
-				);
+				return badRequest("agentId is required");
 			}
 			const res = await ctx.pulsar.agents.stop(body.agentId);
 			return Response.json(res);
 		});
 
 		ctx.http.post("/tts", async (req) => {
-			const body = (await req.json()) as TtsRequest;
+			const body = await safeJson<TtsRequest>(req);
 			if (!body?.text || typeof body.text !== "string") {
-				return Response.json(
-					{ error: { code: "bad_request", message: "text is required" } },
-					{ status: 400 },
-				);
+				return badRequest("text is required");
 			}
 			const out = await voice.synthesize(body.text, body.voiceId, body.speed);
 			if (!out.ok) {
@@ -434,10 +428,7 @@ export default definePlugin<OfficePluginConfig>({
 			const ct = req.headers.get("content-type") ?? "audio/webm";
 			const bytes = new Uint8Array(await req.arrayBuffer());
 			if (bytes.byteLength === 0) {
-				return Response.json(
-					{ error: { code: "bad_request", message: "empty audio body" } },
-					{ status: 400 },
-				);
+				return badRequest("empty audio body");
 			}
 			const out = await voice.transcribe(bytes, ct);
 			if (out.fallback) {
@@ -457,7 +448,14 @@ export default definePlugin<OfficePluginConfig>({
 			csp: {
 				scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
 				workerSrc: ["'self'", "blob:"],
-				connectSrc: ["'self'", "blob:", "data:"],
+				connectSrc: [
+					"'self'",
+					"blob:",
+					"data:",
+					"https://huggingface.co",
+					"https://*.huggingface.co",
+					"https://*.hf.co",
+				],
 				mediaSrc: ["'self'", "blob:", "data:"],
 				imgSrc: ["'self'", "data:", "blob:"],
 				frameSrc: ["'self'"],

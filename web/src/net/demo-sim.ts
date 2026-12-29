@@ -1,3 +1,4 @@
+import { KOKORO_VOICES } from "../../../src/shared/voices.ts";
 import type {
 	BossFolderItem,
 	HandoffLink,
@@ -29,7 +30,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 			{ id: "sub-2", role: "Benchmarker", label: "Running dispatch throughput tests", status: "running" },
 		],
 		avatarIndex: 0,
-		voiceId: "Daniel",
+		voiceId: "am_michael",
 		voiceRate: 1.01,
 		voicePitch: 0.96,
 		appearanceSeed: 101,
@@ -87,7 +88,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		},
 		subagentsRunning: 0,
 		avatarIndex: 1,
-		voiceId: "Samantha",
+		voiceId: "af_heart",
 		voiceRate: 1.05,
 		voicePitch: 1.03,
 		appearanceSeed: 202,
@@ -126,7 +127,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		needsYou: null,
 		subagentsRunning: 1,
 		avatarIndex: 2,
-		voiceId: "Rishi",
+		voiceId: "bm_george",
 		voiceRate: 0.95,
 		voicePitch: 0.94,
 		appearanceSeed: 303,
@@ -192,7 +193,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		needsYou: null,
 		subagentsRunning: 0,
 		avatarIndex: 0,
-		voiceId: "Fred",
+		voiceId: "am_fenrir",
 		workBoard: {
 			agentId: "demo-dylan",
 			updatedAt: now,
@@ -229,7 +230,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		needsYou: null,
 		subagentsRunning: 0,
 		avatarIndex: 3,
-		voiceId: "Moira",
+		voiceId: "bf_emma",
 		taskDoneAt: now - 25_000,
 		workBoard: {
 			agentId: "demo-casey",
@@ -266,7 +267,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		needsYou: null,
 		subagentsRunning: 1,
 		avatarIndex: 2,
-		voiceId: "Daniel",
+		voiceId: "bm_lewis",
 		workBoard: {
 			agentId: "demo-burt",
 			updatedAt: now,
@@ -313,7 +314,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		},
 		subagentsRunning: 0,
 		avatarIndex: 1,
-		voiceId: "Karen",
+		voiceId: "bf_isabella",
 		workBoard: {
 			agentId: "demo-cobel",
 			updatedAt: now,
@@ -494,6 +495,10 @@ export class DemoSimulator {
 			clearInterval(this.timer);
 			this.timer = null;
 		}
+		if (this.meetingTimer) {
+			clearTimeout(this.meetingTimer);
+			this.meetingTimer = null;
+		}
 	}
 
 	snapshot(): OfficeStateSnapshot {
@@ -508,12 +513,9 @@ export class DemoSimulator {
 			meeting: this.meeting,
 			layout: { desks: {} },
 			voice: {
-				ttsProvider: "browser",
+				ttsProvider: "kokoro",
 				sttProvider: "browser",
-				voices: [
-					{ id: "Daniel", label: "Daniel", provider: "browser", gender: "male" },
-					{ id: "Samantha", label: "Samantha", provider: "browser", gender: "female" },
-				],
+				voices: KOKORO_VOICES,
 			},
 			updatedAt: Date.now(),
 		};

@@ -1,4 +1,5 @@
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
@@ -35,6 +36,36 @@ const viteProc = Bun.spawn(
 );
 const code = await viteProc.exited;
 if (code !== 0) process.exit(code);
+
+// Copy local ONNX Runtime Web WASM/MJS runtime into dist/web/ort/ so Kokoro-82M satisfies strict CSP `'self'`.
+const ortSrc = join(root, "node_modules/onnxruntime-web/dist");
+const ortDest = join(dist, "web/ort");
+const ortFiles = [
+	"ort-wasm-simd-threaded.mjs",
+	"ort-wasm-simd-threaded.wasm",
+	"ort-wasm-simd-threaded.jsep.mjs",
+	"ort-wasm-simd-threaded.jsep.wasm",
+];
+if (existsSync(ortSrc)) {
+	await mkdir(ortDest, { recursive: true });
+	for (const f of ortFiles) {
+		const from = join(ortSrc, f);
+		if (existsSync(from)) await copyFile(from, join(ortDest, f));
+	}
+	console.log("Copied ONNX Runtime Web WASM assets -> dist/web/ort/");
+}
+
+// Vite also emits a hashed copy of ort-wasm-*.wasm into dist/web/assets/ from onnxruntime-web's fallback new URL().
+// Our worker always sets env.backends.onnx.wasm.wasmPaths to dist/web/ort/, so drop the duplicate assets.
+const assetsDir = join(dist, "web/assets");
+if (existsSync(assetsDir)) {
+	for (const f of await readdir(assetsDir)) {
+		if (/^ort-wasm-.*\.wasm$/.test(f)) {
+			await rm(join(assetsDir, f), { force: true });
+			console.log(`Removed duplicate Vite-emitted WASM -> dist/web/assets/${f}`);
+		}
+	}
+}
 
 await copyFile(
 	join(root, "THIRD_PARTY_LICENSES.md"),

@@ -337,11 +337,27 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 	};
 
 	const dispose = () => {
+		while (handoffGroup.children.length > 0) {
+			const c = handoffGroup.children[0] as THREE.Mesh;
+			handoffGroup.remove(c);
+			c.geometry?.dispose();
+		}
+		for (const c of activeCapsules) {
+			group.remove(c.mesh);
+			c.mesh.traverse((o) => {
+				if ((o as THREE.Mesh).isMesh) {
+					const m = (o as THREE.Mesh).material;
+					if (m !== brassMat && !Array.isArray(m)) m.dispose();
+				}
+			});
+		}
+		activeCapsules.length = 0;
 		for (const d of disposables) d.dispose();
 		for (const m of memos) {
 			m.tex.dispose();
 			m.sprite.material.dispose();
 		}
+		memos.length = 0;
 	};
 
 	return { group, launchMessage, setHandoffLinks, update, dispose };

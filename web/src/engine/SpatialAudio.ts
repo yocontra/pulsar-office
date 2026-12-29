@@ -226,11 +226,36 @@ export class SpatialAudio {
 	async playVoiceBuffer(agentId: string, pos: Vec3, audioBytes: ArrayBuffer, pitchRate = 1.0): Promise<void> {
 		this.unlock();
 		if (!this.ctx || !this.master) return;
+		const decoded = await this.ctx.decodeAudioData(audioBytes.slice(0));
+		return this.playAudioBuffer(agentId, pos, decoded, pitchRate);
+	}
+
+	/** Play raw neural TTS Float32Array PCM samples through the agent's 3D HRTF panner & lip-sync analyser. */
+	async playPcmBuffer(
+		agentId: string,
+		pos: Vec3,
+		pcm: Float32Array,
+		sampleRate: number,
+		pitchRate = 1.0,
+	): Promise<void> {
+		this.unlock();
+		if (!this.ctx || !this.master || pcm.length === 0) return;
+		const buf = this.ctx.createBuffer(1, pcm.length, sampleRate);
+		buf.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0);
+		return this.playAudioBuffer(agentId, pos, buf, pitchRate);
+	}
+
+	private async playAudioBuffer(
+		agentId: string,
+		pos: Vec3,
+		decoded: AudioBuffer,
+		pitchRate = 1.0,
+	): Promise<void> {
+		if (!this.ctx || !this.master) return;
 		this.stopCurrentVoice();
 		const ch = this.ensureChannel(agentId, pos);
 		if (!ch) return;
 
-		const decoded = await this.ctx.decodeAudioData(audioBytes.slice(0));
 		const src = this.ctx.createBufferSource();
 		src.buffer = decoded;
 		src.playbackRate.value = Math.max(0.92, Math.min(1.08, pitchRate));

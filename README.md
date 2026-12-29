@@ -1,6 +1,6 @@
 # pulsar-office
 
-A hyper-realistic, *Severance*-inspired 3D office game plugin for [Pulsar](https://github.com/yocontra/pulsar). Walk the severed floor, hear your agents typing in spatial audio, watch messages shoot overhead through glass pneumatic tubes, read live work artifacts and raw context straight off vintage Dasher D2 CRT screens, watch finished agents carry manila reports to the Boss's Office (and sprint back when given a new task), visit the Weapons Room, fire agents verbally, and open the real Pulsar Web UI right from the Manager's Computer.
+A hyper-realistic, *Severance*-inspired 3D office game plugin for [Pulsar](https://github.com/yocontra/pulsar). Walk the severed floor, hear your agents typing in spatial audio with unique voices and looks, watch messages shoot overhead through glass pneumatic tubes, read live work artifacts and raw context straight off vintage Dasher D2 CRT screens, watch finished agents carry manila reports to the Boss's Office (and sprint back when given a new task), gather project teams in the Conference Room with live voice barge-in, see active subagents huddled on laptops, visit the Weapons Room, fire agents verbally, and open the real Pulsar Web UI from anywhere or the Manager's Computer.
 
 ## Preview
 
@@ -28,27 +28,36 @@ A hyper-realistic, *Severance*-inspired 3D office game plugin for [Pulsar](https
 | --- | --- |
 | ![Weapons Room](docs/media/10-weapons-room.jpg) | ![Manager Web UI](docs/media/11-manager-webui.jpg) |
 
+| Conference Room Meeting (Barge-In) | Subagent Laptop Huddle |
+| --- | --- |
+| ![Conference Room Meeting](docs/media/12-conference-room.jpg) | ![Subagent Laptop Huddle](docs/media/13-subagent-huddle.jpg) |
+
+| Command Palette (`Cmd/Ctrl+K`) | Cutaway Floor Overview (`O`) |
+| --- | --- |
+| ![Command Palette](docs/media/14-command-palette.jpg) | ![Overview Cutaway](docs/media/15-overview-cutaway.jpg) |
+
 ![Interactive Floorplan Map](docs/media/09-floorplan.jpg)
 
 ## Features
 
-- **Severed Floor Architecture**: Clinical modular white corridors, emerald low-pile MDR turf carpet, coffered fluorescent light grids, framed corporate oil paintings, reception desk with sapphire droplet sculpture, and a live wall-mounted Fleet Board.
-- **One Room Per Project**: Every Pulsar project gets its own Macrodata Refinement wing. Backlit overhead door signs glow clinical teal-white when calm and **pulse red** with corridor warning bounce light whenever an agent needs you.
-- **Live Work Artifacts on Every CRT**: Every Dasher D2 terminal renders real agent summaries, KPI metric chips, live phosphor line/bar perf charts, looping H.264 gameplay videos, screenshot/asset previews, and raw streaming context. Live Pulsar mode pulls real data from:
-  - `<cwd>/.pulsar-office/artifacts.json`
-  - `plugin.office.report_artifact` RPC / `POST /api/plugins/office/artifacts`
-  - Auto-scanned recent workspace images/videos/GLBs streamed via `GET /api/plugins/office/media` (strict `realpath` confinement + HTTP `Range` video support)
-  - Real observed metrics extracted automatically from live agent transcripts
-- **Boss's Office & Physical Work-Folder Delivery**: When an agent finishes (`busy -> idle`), they stand up, carry a 3D manila folder labeled with their summary to the Boss's walnut desk, and set it down. When given another task (`idle -> busy`), they grab their folder and sprint back at `4.6 m/s`.
-- **Manager's Computer (Embedded Pulsar Web UI)**: Walk into the Boss's Office and press `[F]` on the executive terminal to open the real Pulsar Web UI (`/p/web/`) inside the game — safe even when `office` is mounted as the root `/` UI.
-- **Weapons Room & Verbal Firing**: Off the West side of the Reception Lobby sits the **Weapons Room** with a pickable **Walnut Bat**, **Severance Saw**, and **Lumon Sidearm** rendered in first-person viewmodel (`[E]` pick up, `[1/2/3]` switch, `[Q]` holster, `Click` / `[X]` sever agent with stylized spark/paper burst and spatial chime). You can also fire an agent verbally via voice STT or text chat (for example, `"You're fired"` or `"Pack your desk"`).
-- **Hyper-Realistic Rigged Agents**: Seated Microsoft Rocketbox (MIT) office workers with six baked animation clips (`SeatedTyping`, `SeatedIdle`, `SeatedAlertWave`, `WalkCarryFolder`, `SprintCarryFolder`, `StandAtBossDesk`) crossfaded by a `THREE.AnimationMixer`, plus additive look-at head IK and real-time jaw-bone lip-sync driven by Web Audio RMS.
-- **Pneumatic Inter-Agent Messaging**: Messages between agents fire as glowing brass capsules through overhead glass pneumatic tubes with floating Lumon memo slips.
-- **Spatial Audio & Near-Instant Voice**: HRTF 3D panning with wall occlusion, synthesized Dasher mechanical keystrokes, fluorescent ballast hum, and sentence-pipelined TTS (`Cartesia` / `ElevenLabs` / `OpenAI` / zero-setup macOS `say` / browser fallback) + streaming Web Speech STT.
+- **AAA Blender 5.3.1 3D Assets**: 14 byte-deterministic Draco-compressed GLBs built from `scripts/blender/` (`bun run assets`) — Dasher D2 CRT terminal, diamond MDR desk, mid-century swivel chair, fluted marble reception desk, satin-aluminum severance door, transmissive sapphire droplet, executive walnut Boss's desk with brass banker's lamp, Walnut Bat, Severance Saw, Lumon Sidearm, and 4 rigged Rocketbox workers (`3.45 MB` total).
+- **Smooth Baked Character Animation & Uniqueness**: Six looping NLA animation clips baked into every refiner (`SeatedTyping`, `SeatedIdle`, `SeatedAlertWave`, `WalkCarryFolder`, `SprintCarryFolder`, `StandAtBossDesk`) driven by `THREE.AnimationMixer`, plus additive look-at head IK and jaw-bone lip-sync. Every agent receives a unique cloned *Severance* suit palette, subtle stature variation, color-coded Lumon lanyard, and non-colliding voice profile with deterministic rate/pitch.
+- **Conference Room Meetings & Live Voice Barge-In (`[M]`)**: Call any project wing into the North Conference Room around the walnut boardroom table with live whiteboard transcripts and glowing speakerphone puck. Agents discuss back and forth; start speaking anytime (continuous mic VAD + SpeechRecognition) to cut off TTS immediately and interrupt the room.
+- **Subagent Laptop Huddles**: Agents with active subagents gather around the Conference Room table with their subagent NPCs seated at open glowing Lumon laptops running `SeatedTyping` animations, summarized on the boardroom whiteboard.
+- **Operator Utility Suite**:
+  - `Cmd/Ctrl+K` **Quick-Jump Command Palette** for agents, wings, meetings, Boss Inbox, and global `/p/web/` access
+  - **`[G]` Next Blocker** + inline **Approve / Deny** buttons wired to real `/api/v1/approvals/:id/decide` (plus `[Y]`/`[N]` inside CRT inspector)
+  - **`[O]` Cutaway Overview** isometric roof-off camera toggle
+  - **Tactical Floorplan (`Tab`)** with clickable individual agent dots, hover tooltips, live handoff lines, and wing `CALL MEETING` triggers
+  - **Broadcast Intercom & Tube Comms Log (`[C]`)** for single/wing/fleet broadcasts and scrollable history of pneumatic memos + persistent amber handoff beams
+  - **Persistent Boss Inbox** (`ctx.storage` `boss-folders.json`), per-agent scoped artifacts (`artifacts.<agentId>.json` + `&v=` cache-busting), undoable 5s sever toast, and negation-safe verbal firing guard
+- **Live Work Artifacts on Every CRT**: Every Dasher D2 terminal displays summaries, KPI metrics, live phosphor perf charts, looping H.264 videos, screenshot/asset previews, git branch tags, stale-idle cues, and raw streaming context (`<cwd>/.pulsar-office/artifacts.<agentId>.json`, `artifacts.json`, RPC `plugin.office.report_artifact`, `POST /api/plugins/office/artifacts`, and confined workspace media streaming with HTTP `Range`).
+- **Weapons Room & Manager's Computer**: West armory with pickable Blender-modeled **Walnut Bat**, **Severance Saw**, and **Lumon Sidearm** (`[E]` pick up, `[1/2/3]` switch, `[Q]` holster, `Click`/`[X]` sever with stylized spark/paper FX). East Boss's Office houses the executive terminal (`[F]`) embedding `/p/web/` safely even when `office` is mounted at `/`.
+- **Spatial Audio & In-Browser Neural TTS (Kokoro-82M)**: Zero-config natural neural speech powered by **Kokoro-82M (`kokoro-js`, Apache-2.0)** running inside a dedicated Web Worker on **WebGPU** (with automatic **WASM `q8`** fallback) and **28 distinct studio US/UK voices** cached in the browser — zero robotic OS voices, zero external API keys needed! Raw PCM feeds straight into HRTF 3D panning with wall occlusion and jaw-bone lip-sync. Optional cloud TTS (`Cartesia` / `ElevenLabs` / `OpenAI`) and server STT (`/api/plugins/office/stt` via `MediaRecorder`) activate automatically when API keys are set.
 
 ## Live Mode vs Demo Mode
 
-- **Live Pulsar Mode (default)**: Connects directly to the running Pulsar daemon (`/api/plugins/office/state`, SSE events, real agent transcripts, real workspace artifacts, real `spawn`/`stop`/`talk`, and live embedded `/p/web/`).
+- **Live Pulsar Mode (default)**: Connects directly to the running Pulsar daemon (`/api/plugins/office/state`, SSE events, real agent transcripts, real workspace artifacts, real approvals, real `spawn`/`stop`/`talk`, live meetings, and embedded `/p/web/`).
 - **Offline Preview (`?demo=1`)**: Used strictly for standalone previewing and generating public GitHub screenshots/videos without exposing private local repositories.
 
 ## Install & Run
@@ -73,38 +82,6 @@ bun run preview
 # Open http://localhost:4178/?demo=1
 ```
 
-## Publishing Artifacts from an Agent
-
-Agents can publish live charts, KPIs, videos, and screenshots either by writing `<cwd>/.pulsar-office/artifacts.json` or calling Pulsar RPC `plugin.office.report_artifact`:
-
-```json
-{
-  "summary": "Reduced frame time p99 from 2.1ms to 0.93ms",
-  "category": "perf",
-  "metrics": [{ "label": "p99", "value": "0.93ms", "delta": "-56%", "status": "good" }],
-  "charts": [
-    {
-      "id": "frametime",
-      "title": "Frame Time",
-      "unit": "ms",
-      "kind": "line",
-      "target": 1.2,
-      "series": [{ "label": "p99", "points": [{ "x": "t0", "y": 2.1 }, { "x": "t1", "y": 0.93 }] }]
-    }
-  ],
-  "media": [{ "title": "Build capture", "kind": "video", "url": "./docs/media/walkthrough.mp4" }]
-}
-```
-
-## Voice Configuration
-
-Zero config is required on macOS (uses built-in `/usr/bin/say` WAV synthesis locally). For cloud ultra-low-latency voices or Whisper STT, set any of:
-
-- `CARTESIA_API_KEY`
-- `ELEVENLABS_API_KEY`
-- `OPENAI_API_KEY`
-- `GROQ_API_KEY` / `DEEPGRAM_API_KEY` (STT)
-
 ## Development
 
 ```bash
@@ -125,7 +102,7 @@ scripts/blender/build_all.sh characters # refiner-0..3 and web/src/engine/charac
 scripts/blender/build_all.sh qa         # sizes, node names, skin influences, clip smoothness, foot slip
 ```
 
-World dimensions that the props, the character clips, and the engine share are in `scripts/blender/lib/specs.py`. The QA step exits non-zero when a model breaks a budget or a clip has a hitch, a knee lock, or foot slip.
+World dimensions shared by props, character clips, and the engine live in `scripts/blender/lib/specs.py`. The QA step exits non-zero when a model breaks a budget or a clip has a hitch, a knee lock, or foot slip.
 
 ## Publishing from CI
 
@@ -135,12 +112,6 @@ Pushing a version tag matching `package.json` (`vX.Y.Z`) runs [.github/workflows
 2. Runs `typecheck`, `bun test`, `bun run build`, and `npm pack --dry-run`.
 3. Publishes to npm via **OIDC Trusted Publishing** (or `NPM_TOKEN` secret fallback if configured) with Sigstore provenance.
 4. Creates the GitHub Release from `CHANGELOG.md`.
-
-Re-run any existing tag manually with:
-
-```bash
-gh workflow run publish.yml -f tag=v0.1.0
-```
 
 ## Licenses
 

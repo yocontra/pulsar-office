@@ -9,12 +9,15 @@ export default defineConfig({
 	base: "./",
 	plugins: [react()],
 	publicDir: join(webRoot, "public"),
+	worker: {
+		format: "es",
+	},
 	build: {
 		outDir: join(webRoot, "../dist/web"),
 		emptyOutDir: true,
 		target: "es2022",
 		assetsInlineLimit: 4096,
-		chunkSizeWarningLimit: 1800,
+		chunkSizeWarningLimit: 2400,
 	},
 	server: {
 		port: 5178,

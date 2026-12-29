@@ -29,6 +29,7 @@ interface HudOverlayProps {
 	voiceTargetLabel: string;
 	muted: boolean;
 	autoSpeakReplies: boolean;
+	ttsLabel: string;
 	listening: boolean;
 	interimTranscript: string;
 	speakingAgentName: string | null;
@@ -73,6 +74,7 @@ export function HudOverlay(props: HudOverlayProps) {
 		voiceTargetLabel,
 		muted,
 		autoSpeakReplies,
+		ttsLabel,
 		listening,
 		interimTranscript,
 		speakingAgentName,
@@ -174,9 +176,9 @@ export function HudOverlay(props: HudOverlayProps) {
 					type="button"
 					className={`hud-icon-btn ${autoSpeakReplies ? "is-active" : ""}`}
 					onClick={props.onToggleAutoSpeak}
-					title={autoSpeakReplies ? "Auto-read live agent replies ON" : "Auto-read live agent replies OFF"}
+					title={autoSpeakReplies ? `Neural TTS: ${ttsLabel} (click to toggle auto-read)` : "Auto-read live agent replies OFF"}
 				>
-					<span>TTS</span>
+					<span>{ttsLabel}</span>
 				</button>
 				<button
 					type="button"

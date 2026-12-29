@@ -30,6 +30,7 @@ export interface DeskInstance {
 	subagentOrbGroup: THREE.Group;
 	subagentLabelCanvas: HTMLCanvasElement;
 	subagentLabelTex: THREE.CanvasTexture;
+	lastSubCount: number;
 	agentId: string | null;
 }
 
@@ -107,6 +108,7 @@ function touchCache<T>(map: Map<string, T>, key: string, val: T): void {
 			if (v instanceof HTMLVideoElement) {
 				v.pause();
 				v.src = "";
+				v.load();
 			}
 		}
 	}
@@ -629,14 +631,13 @@ export function buildWorkstations(
 			subLabelCanvas.width = 256;
 			subLabelCanvas.height = 64;
 			const subLabelTex = new THREE.CanvasTexture(subLabelCanvas);
-			const subSprite = new THREE.Sprite(
-				new THREE.SpriteMaterial({ map: subLabelTex, transparent: true, depthTest: true }),
-			);
+			const subLabelMat = new THREE.SpriteMaterial({ map: subLabelTex, transparent: true, depthTest: true });
+			const subSprite = new THREE.Sprite(subLabelMat);
 			subSprite.scale.set(0.26, 0.065, 1);
 			subSprite.position.set(0, 0.10, 0);
 			subagentOrbGroup.add(subSprite);
 			deskGroup.add(subagentOrbGroup);
-			disposables.push(subLabelTex);
+			disposables.push(subLabelTex, subLabelMat);
 
 			renderCrtCanvas(ctx, canvas.width, canvas.height, null, [], 0, room.displayName);
 			tex.needsUpdate = true;
@@ -662,6 +663,7 @@ export function buildWorkstations(
 				subagentOrbGroup,
 				subagentLabelCanvas: subLabelCanvas,
 				subagentLabelTex: subLabelTex,
+				lastSubCount: -1,
 				agentId: slot.agentId,
 			});
 		}
@@ -728,19 +730,22 @@ export function buildWorkstations(
 			if (subCount > 0) {
 				di.subagentOrbGroup.position.y = DESK_HEIGHT + 0.19 + Math.sin(elapsed * 2.5 + di.slot.deskIndex) * 0.015;
 				di.subagentOrbGroup.children[0]!.rotation.y = elapsed * 1.4;
-				const sc = di.subagentLabelCanvas.getContext("2d")!;
-				sc.clearRect(0, 0, 256, 64);
-				sc.fillStyle = "rgba(8, 32, 26, 0.85)";
-				sc.fillRect(20, 12, 216, 40);
-				sc.strokeStyle = "#5ef2c2";
-				sc.lineWidth = 2;
-				sc.strokeRect(20, 12, 216, 40);
-				sc.fillStyle = "#c8ffee";
-				sc.font = '700 20px "SF Mono", Menlo, monospace';
-				sc.textAlign = "center";
-				sc.textBaseline = "middle";
-				sc.fillText(`${subCount} SUBAGENT${subCount === 1 ? "" : "S"}`, 128, 32);
-				di.subagentLabelTex.needsUpdate = true;
+				if (di.lastSubCount !== subCount) {
+					di.lastSubCount = subCount;
+					const sc = di.subagentLabelCanvas.getContext("2d")!;
+					sc.clearRect(0, 0, 256, 64);
+					sc.fillStyle = "rgba(8, 32, 26, 0.85)";
+					sc.fillRect(20, 12, 216, 40);
+					sc.strokeStyle = "#5ef2c2";
+					sc.lineWidth = 2;
+					sc.strokeRect(20, 12, 216, 40);
+					sc.fillStyle = "#c8ffee";
+					sc.font = '700 20px "SF Mono", Menlo, monospace';
+					sc.textAlign = "center";
+					sc.textBaseline = "middle";
+					sc.fillText(`${subCount} SUBAGENT${subCount === 1 ? "" : "S"}`, 128, 32);
+					di.subagentLabelTex.needsUpdate = true;
+				}
 			}
 		}
 	};

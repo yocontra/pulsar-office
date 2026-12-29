@@ -9,6 +9,7 @@ import type {
 	VoiceCapabilities,
 	VoiceOption,
 } from "../shared/types.ts";
+import { KOKORO_VOICES } from "../shared/voices.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -94,17 +95,23 @@ export function detectVoiceCapabilities(
 	const groqKey = config.groqApiKey || env.GROQ_API_KEY;
 	const deepgramKey = config.deepgramApiKey || env.DEEPGRAM_API_KEY;
 
-	let ttsProvider: VoiceCapabilities["ttsProvider"] = "browser";
+	let ttsProvider: VoiceCapabilities["ttsProvider"] = "kokoro";
 	if (pref === "browser") {
 		ttsProvider = "browser";
+	} else if (pref === "macos" && hasMacSay) {
+		ttsProvider = "macos";
 	} else if ((pref === "auto" || pref === "cartesia") && cartesiaKey) {
 		ttsProvider = "cartesia";
 	} else if ((pref === "auto" || pref === "elevenlabs") && elevenKey) {
 		ttsProvider = "elevenlabs";
 	} else if ((pref === "auto" || pref === "openai") && openaiKey) {
 		ttsProvider = "openai";
-	} else if ((pref === "auto" || pref === "macos") && hasMacSay) {
+	} else if (pref === "auto" || pref === "kokoro") {
+		ttsProvider = "kokoro";
+	} else if (hasMacSay) {
 		ttsProvider = "macos";
+	} else {
+		ttsProvider = "browser";
 	}
 
 	let sttProvider: VoiceCapabilities["sttProvider"] = "browser";
@@ -113,14 +120,16 @@ export function detectVoiceCapabilities(
 	else if (deepgramKey) sttProvider = "deepgram";
 
 	const voices: VoiceOption[] =
-		ttsProvider === "macos"
-			? MACOS_VOICES
-			: ttsProvider === "openai"
-				? OPENAI_VOICES
-				: [
-						{ id: "default-m", label: "Executive Male", provider: ttsProvider, gender: "male" },
-						{ id: "default-f", label: "Executive Female", provider: ttsProvider, gender: "female" },
-					];
+		ttsProvider === "kokoro"
+			? KOKORO_VOICES
+			: ttsProvider === "macos"
+				? MACOS_VOICES
+				: ttsProvider === "openai"
+					? OPENAI_VOICES
+					: [
+							{ id: "default-m", label: "Executive Male", provider: ttsProvider, gender: "male" },
+							{ id: "default-f", label: "Executive Female", provider: ttsProvider, gender: "female" },
+						];
 
 	return { ttsProvider, sttProvider, voices };
 }
@@ -181,7 +190,12 @@ export class VoiceEngine {
 		}
 
 		const caps = this.capabilities();
-		if (caps.ttsProvider === "browser") {
+		if (caps.ttsProvider === "browser" || caps.ttsProvider === "kokoro") {
+			// Kokoro runs in-browser on WebGPU/WASM; only serve macOS `say` as instant warm-up fallback when explicitly requested or available
+			if (caps.ttsProvider === "kokoro" && hasMacSay) {
+				// Let client fall through only when Kokoro is not ready yet
+				return { ok: false, fallback: "browser", reason: "kokoro_client_side" };
+			}
 			return { ok: false, fallback: "browser", reason: "no_server_tts" };
 		}
 

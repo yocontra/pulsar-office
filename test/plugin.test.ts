@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArtifactStore, sanitizeWorkBoard, serveConfinedMedia } from "../src/plugin/artifacts.ts";
 import plugin from "../src/plugin/index.ts";
-import { assignAgentVoiceProfile, hashString } from "../src/plugin/state.ts";
+import { assignAgentVoiceProfile, hashString, OfficeStateStore } from "../src/plugin/state.ts";
 import {
 	detectVoiceCapabilities,
 	sanitizeForSpeech,
 	VoiceEngine,
 } from "../src/plugin/voice.ts";
 import { isFiringPhrase, parseVoiceCommand } from "../src/shared/firing.ts";
+import { isKokoroVoice, KOKORO_VOICES, mapVoiceToKokoro } from "../src/shared/voices.ts";
 
 describe("pulsar-office plugin", () => {
 	it("exports valid Pulsar plugin manifest and office CLI command", () => {
@@ -38,11 +39,20 @@ describe("pulsar-office plugin", () => {
 		expect(openai.ttsProvider).toBe("openai");
 		expect(openai.sttProvider).toBe("openai");
 
-		const macOrBrowser = detectVoiceCapabilities({}, {});
+		const defaultCaps = detectVoiceCapabilities({}, {});
+		expect(defaultCaps.ttsProvider).toBe("kokoro");
+		expect(defaultCaps.voices.length).toBe(28);
+		expect(new Set(KOKORO_VOICES.map((v) => v.id)).size).toBe(28);
+		expect(isKokoroVoice("af_heart")).toBe(true);
+		expect(mapVoiceToKokoro("Daniel", "male")).toBe("bm_daniel");
+		expect(mapVoiceToKokoro("Samantha", "female")).toBe("af_heart");
+		expect(mapVoiceToKokoro("unknown-voice", "female", 0)).toBe("af_heart");
+
+		const macExplicit = detectVoiceCapabilities({ ttsProvider: "macos" }, {});
 		if (process.platform === "darwin") {
-			expect(macOrBrowser.ttsProvider).toBe("macos");
+			expect(macExplicit.ttsProvider).toBe("macos");
 		} else {
-			expect(macOrBrowser.ttsProvider).toBe("browser");
+			expect(macExplicit.ttsProvider).toBe("browser");
 		}
 	});
 
@@ -174,5 +184,70 @@ describe("pulsar-office plugin", () => {
 		const pAgain = assignAgentVoiceProfile("a1", pool, new Set());
 		expect(pAgain.voiceRate).toBe(profiles[0]!.voiceRate);
 		expect(pAgain.voicePitch).toBe(profiles[0]!.voicePitch);
+	});
+
+	it("binds requesting agentId in cached shared artifacts.json and scanned media URLs", async () => {
+		const { mkdir } = await import("node:fs/promises");
+		const store = new ArtifactStore();
+		const dir = await mkdtemp(join(tmpdir(), "pulsar-office-shared-cache-"));
+		try {
+			await writeFile(join(dir, "pic.png"), new Uint8Array([137, 80, 78, 71]));
+			// Scanned media cache hit
+			const s1 = await store.resolveForAgent("agent-alpha", dir, null);
+			const s2 = await store.resolveForAgent("agent-beta", dir, null);
+			expect(s1?.media[0]?.url).toContain("agentId=agent-alpha");
+			expect(s2?.media[0]?.url).toContain("agentId=agent-beta");
+			expect(s2?.media[0]?.url).not.toContain("agent-alpha");
+
+			// Shared artifacts.json fileCache hit
+			await mkdir(join(dir, ".pulsar-office"), { recursive: true });
+			await writeFile(
+				join(dir, ".pulsar-office", "artifacts.json"),
+				JSON.stringify({ summary: "shared", media: [{ title: "pic", kind: "image", url: "./pic.png" }] }),
+			);
+			const f1 = await store.resolveForAgent("agent-one", dir, null);
+			const f2 = await store.resolveForAgent("agent-two", dir, null);
+			expect(f1?.media[0]?.url).toContain("agentId=agent-one");
+			expect(f2?.media[0]?.url).toContain("agentId=agent-two");
+			expect(f2?.media[0]?.url).not.toContain("agent-one");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("guards saveLayout against null payloads and clears stale subagent details on empty array", async () => {
+		const fakeCtx = {
+			machine: "test",
+			machineId: "m1",
+			version: "0.1.0",
+			config: {},
+			storage: {
+				readJson: async () => ({ desks: {} }),
+				writeJson: async () => {},
+			},
+			http: { emit: () => {} },
+			pulsar: {
+				agents: {
+					list: () => [{ id: "a1", name: "Mark", harness: "claude", status: "busy", cwd: null, project: "P", branch: null, tags: [], activity: null, lastSeen: 0 }],
+					get: () => undefined,
+				},
+			},
+		};
+		const store = new OfficeStateStore(
+			fakeCtx as never,
+			new VoiceEngine({ ttsProvider: "browser" }, {}),
+			new ArtifactStore(),
+		);
+		const saved = await store.saveLayout(null as never);
+		expect(saved).toEqual({ desks: {} });
+
+		store.setSubagentCount("a1", 2, [{ id: "s1", role: "Researcher", label: "old", status: "running" }]);
+		let snap = await store.snapshot();
+		expect(snap.agents[0]?.subagents?.length).toBe(1);
+
+		store.setSubagentCount("a1", 2, []);
+		snap = await store.snapshot();
+		expect(snap.agents[0]?.subagentsRunning).toBe(2);
+		expect(snap.agents[0]?.subagents).toBeUndefined();
 	});
 });

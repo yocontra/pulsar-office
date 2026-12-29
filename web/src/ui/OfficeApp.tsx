@@ -10,7 +10,7 @@ import type {
 import { isFiringPhrase, parseVoiceCommand, WEAPON_LABELS, type WeaponKind } from "../../../src/shared/firing.ts";
 import { OfficeEngine, type EngineStats } from "../engine/OfficeEngine.ts";
 import type { FocusTarget } from "../engine/PlayerController.ts";
-import { VoiceController } from "../engine/VoiceController.ts";
+import { VoiceController, type NeuralTtsStatus } from "../engine/VoiceController.ts";
 import { OfficeBridge } from "../net/pulsar-bridge.ts";
 import { ConferenceOverlay } from "./ConferenceOverlay.tsx";
 import { FloorplanMap } from "./FloorplanMap.tsx";
@@ -92,6 +92,7 @@ export function OfficeApp() {
 	const [overviewActive, setOverviewActive] = useState(false);
 	const [muted, setMuted] = useState(false);
 	const [autoSpeakReplies, setAutoSpeakReplies] = useState(true);
+	const [neuralTts, setNeuralTts] = useState<NeuralTtsStatus>({ state: "idle" });
 	const [listening, setListening] = useState(false);
 	const [interimTranscript, setInterimTranscript] = useState("");
 	const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
@@ -204,6 +205,12 @@ export function OfficeApp() {
 		void bridgeRef.current?.endMeeting();
 	}, []);
 
+	const jumpTo = useCallback((fn: (engine: OfficeEngine) => void) => {
+		engineRef.current?.setOverviewMode(false);
+		setOverviewActive(false);
+		if (engineRef.current) fn(engineRef.current);
+	}, []);
+
 	const jumpToNextAlert = useCallback(() => {
 		const alerts = agentsRef.current.filter((a) => a.status === "needs-you" || a.needsYou !== null);
 		if (alerts.length === 0) {
@@ -212,11 +219,9 @@ export function OfficeApp() {
 		}
 		const target = alerts[alertCycleIdxRef.current % alerts.length]!;
 		alertCycleIdxRef.current += 1;
-		engineRef.current?.setOverviewMode(false);
-		setOverviewActive(false);
-		engineRef.current?.teleportToAgent(target.id);
+		jumpTo((e) => e.teleportToAgent(target.id));
 		flashToast(`JUMPED TO BLOCKER: ${target.name.toUpperCase()}`);
-	}, [flashToast]);
+	}, [flashToast, jumpTo]);
 
 	const toggleOverview = useCallback(() => {
 		const next = !engineRef.current?.isOverviewMode();
@@ -266,7 +271,10 @@ export function OfficeApp() {
 				setLoadPct(pct);
 				setLoadLabel(label);
 			},
-			onReady: () => setLoading(false),
+			onReady: () => {
+				setLoading(false);
+				voiceRef.current?.warmupNeuralTts();
+			},
 			onFocusChange: (t) => setFocus(t),
 			onRoomChange: (label, hasAlert, rId) => {
 				setRoomLabel(label);
@@ -319,6 +327,7 @@ export function OfficeApp() {
 				}
 				if (cmd.kind === "go-to") {
 					const t = cmd.target.toLowerCase();
+					setOverviewActive(false);
 					if (t.includes("conference")) engine.teleportToConferenceRoom();
 					else if (t.includes("boss") || t.includes("office")) engine.teleportToBossOffice();
 					else if (t.includes("weapon") || t.includes("armory")) engine.teleportToWeaponsRoom();
@@ -364,6 +373,7 @@ export function OfficeApp() {
 					engine.setMeetingSpeaker(aid, Boolean(meetingRef.current.interruptedByOperator && !aid));
 				}
 			},
+			onNeuralStatus: (st) => setNeuralTts(st),
 		});
 		voiceRef.current = voice;
 
@@ -378,6 +388,11 @@ export function OfficeApp() {
 				setBossFolders(snap.bossFolders);
 				setHandoffs(snap.handoffs ?? []);
 				voice.setSttProvider(snap.voice.sttProvider);
+				const isCloud =
+					snap.voice.ttsProvider === "cartesia" ||
+					snap.voice.ttsProvider === "elevenlabs" ||
+					snap.voice.ttsProvider === "openai";
+				voice.setServerCloudTts(isCloud);
 				engine.updateAgents(snap.agents, snap.bossFolders, snap.handoffs);
 				for (const a of snap.agents) {
 					const isAlert = a.status === "needs-you" || a.needsYou !== null;
@@ -435,7 +450,10 @@ export function OfficeApp() {
 		});
 		bridgeRef.current = bridge;
 
-		void engine.loadAssets().then(() => bridge.start());
+		let cancelled = false;
+		void engine.loadAssets().then(() => {
+			if (!cancelled) void bridge.start();
+		});
 
 		window.__PULSAR_OFFICE_DEBUG__ = {
 			setCamera: (pos, lookAt) => {
@@ -476,6 +494,7 @@ export function OfficeApp() {
 		};
 
 		return () => {
+			cancelled = true;
 			delete window.__PULSAR_OFFICE_DEBUG__;
 			clearPendingSever();
 			bridge.dispose();
@@ -524,6 +543,12 @@ export function OfficeApp() {
 				return;
 			}
 			if (typing) return;
+			if (e.code === "Tab" && (!modalOpen || mapOpen)) {
+				e.preventDefault();
+				setMapOpen((v) => !v);
+				return;
+			}
+			if (modalOpen) return;
 
 			if (e.code === "KeyG") {
 				e.preventDefault();
@@ -554,11 +579,6 @@ export function OfficeApp() {
 					engineRef.current.equipWeapon(null);
 					syncWeapons();
 				}
-				return;
-			}
-			if (e.code === "Tab") {
-				e.preventDefault();
-				setMapOpen((v) => !v);
 				return;
 			}
 			if (e.code === "KeyC") {
@@ -627,7 +647,7 @@ export function OfficeApp() {
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("mousedown", onMouseDown);
 		};
-	}, [callRoomMeeting, flashToast, jumpToNextAlert, modalOpen, overviewActive, scheduleUndoableSever, syncWeapons, toggleOverview]);
+	}, [callRoomMeeting, flashToast, jumpToNextAlert, mapOpen, modalOpen, overviewActive, scheduleUndoableSever, syncWeapons, toggleOverview]);
 
 	const focusedAgent =
 		(focus.kind === "agent" || focus.kind === "folder") && focus.agentId
@@ -700,6 +720,13 @@ export function OfficeApp() {
 					voiceTargetLabel={voiceTargetLabel}
 					muted={muted}
 					autoSpeakReplies={autoSpeakReplies}
+					ttsLabel={
+						neuralTts.state === "ready"
+							? `TTS·${neuralTts.backend === "webgpu" ? "GPU" : "WASM"}`
+							: neuralTts.state === "loading" && typeof neuralTts.pct === "number" && neuralTts.pct > 0
+								? `TTS ${neuralTts.pct}%`
+								: "TTS"
+					}
 					listening={listening}
 					interimTranscript={interimTranscript}
 					speakingAgentName={speakingAgent?.name ?? null}
@@ -733,11 +760,7 @@ export function OfficeApp() {
 					onInspectAgent={(a) => setInspectAgentId(a.id)}
 					onHireAtDesk={(deskKey, roomId) => setHireTarget({ deskKey, roomId })}
 					onKillAgent={handleKill}
-					onTeleportToAgent={(id) => {
-						engineRef.current?.setOverviewMode(false);
-						setOverviewActive(false);
-						engineRef.current?.teleportToAgent(id);
-					}}
+					onTeleportToAgent={(id) => jumpTo((e) => e.teleportToAgent(id))}
 					onTouchMove={(x, y) => engineRef.current?.player.setTouchMove(x, y)}
 					rooms={layout?.rooms ?? []}
 				/>
@@ -801,35 +824,27 @@ export function OfficeApp() {
 						z: engineRef.current?.player.pos.z ?? 0,
 					}}
 					onTeleportLobby={() => {
-						engineRef.current?.teleportToLobby();
-						setOverviewActive(false);
+						jumpTo((e) => e.teleportToLobby());
 						setMapOpen(false);
 					}}
 					onTeleportBoss={() => {
-						engineRef.current?.teleportToBossOffice();
-						setOverviewActive(false);
+						jumpTo((e) => e.teleportToBossOffice());
 						setMapOpen(false);
 					}}
 					onTeleportWeaponsRoom={() => {
-						engineRef.current?.teleportToWeaponsRoom();
-						setOverviewActive(false);
+						jumpTo((e) => e.teleportToWeaponsRoom());
 						setMapOpen(false);
 					}}
 					onTeleportConference={() => {
-						engineRef.current?.teleportToConferenceRoom();
-						setOverviewActive(false);
+						jumpTo((e) => e.teleportToConferenceRoom());
 						setMapOpen(false);
 					}}
 					onTeleportRoom={(rid) => {
-						engineRef.current?.setOverviewMode(false);
-						setOverviewActive(false);
-						engineRef.current?.teleportToRoom(rid);
+						jumpTo((e) => e.teleportToRoom(rid));
 						setMapOpen(false);
 					}}
 					onTeleportAgent={(aid) => {
-						engineRef.current?.setOverviewMode(false);
-						setOverviewActive(false);
-						engineRef.current?.teleportToAgent(aid);
+						jumpTo((e) => e.teleportToAgent(aid));
 						setMapOpen(false);
 					}}
 					onCallMeeting={(room) => {
@@ -845,23 +860,19 @@ export function OfficeApp() {
 					agents={agents}
 					rooms={layout.rooms}
 					bossFolders={bossFolders}
-					onJumpAgent={(aid) => {
-						engineRef.current?.setOverviewMode(false);
-						setOverviewActive(false);
-						engineRef.current?.teleportToAgent(aid);
-					}}
-					onJumpRoom={(rid) => {
-						engineRef.current?.setOverviewMode(false);
-						setOverviewActive(false);
-						engineRef.current?.teleportToRoom(rid);
-					}}
+					onJumpAgent={(aid) => jumpTo((e) => e.teleportToAgent(aid))}
+					onJumpRoom={(rid) => jumpTo((e) => e.teleportToRoom(rid))}
 					onJumpSpecial={(where) => {
 						if (where === "webui") setManagerWebUiOpen(true);
 						else if (where === "overview") toggleOverview();
-						else if (where === "lobby") engineRef.current?.teleportToLobby();
-						else if (where === "boss") engineRef.current?.teleportToBossOffice();
-						else if (where === "weapons") engineRef.current?.teleportToWeaponsRoom();
-						else if (where === "conference") engineRef.current?.teleportToConferenceRoom();
+						else {
+							jumpTo((e) => {
+								if (where === "lobby") e.teleportToLobby();
+								else if (where === "boss") e.teleportToBossOffice();
+								else if (where === "weapons") e.teleportToWeaponsRoom();
+								else if (where === "conference") e.teleportToConferenceRoom();
+							});
+						}
 					}}
 					onCallMeeting={(room) => callRoomMeeting(room.id)}
 					onOpenFolder={(aid) => setInspectAgentId(aid)}
@@ -876,11 +887,7 @@ export function OfficeApp() {
 					messages={messages}
 					projects={projectNames}
 					onSend={(req) => void bridgeRef.current?.talkBroadcast(req)}
-					onJumpAgent={(aid) => {
-						engineRef.current?.setOverviewMode(false);
-						setOverviewActive(false);
-						engineRef.current?.teleportToAgent(aid);
-					}}
+					onJumpAgent={(aid) => jumpTo((e) => e.teleportToAgent(aid))}
 					onClose={() => setIntercomOpen(false)}
 				/>
 			)}

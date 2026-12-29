@@ -171,6 +171,15 @@ try {
 			},
 		],
 		[
+			"13-subagent-huddle.jpg",
+			async () => {
+				await page.evaluate(() => {
+					(window as any).__PULSAR_OFFICE_DEBUG__.equipWeapon(null);
+					(window as any).__PULSAR_OFFICE_DEBUG__.teleportConference();
+				});
+			},
+		],
+		[
 			"07-agent-sprint.jpg",
 			async () => {
 				await page.evaluate(() => {
@@ -232,6 +241,35 @@ try {
 				);
 			},
 		],
+		[
+			"12-conference-room.jpg",
+			async () => {
+				await page.evaluate(() => {
+					(window as any).__PULSAR_OFFICE_DEBUG__.equipWeapon(null);
+					(window as any).__PULSAR_OFFICE_DEBUG__.openManagerWebUi(false);
+					(window as any).__PULSAR_OFFICE_DEBUG__.teleportConference();
+					(window as any).__PULSAR_OFFICE_DEBUG__.startMeeting("pulsar");
+				});
+				await Bun.sleep(900);
+			},
+		],
+		[
+			"14-command-palette.jpg",
+			async () => {
+				await page.evaluate(() => {
+					(window as any).__PULSAR_OFFICE_DEBUG__.openQuickJump(true);
+				});
+			},
+		],
+		[
+			"15-overview-cutaway.jpg",
+			async () => {
+				await page.evaluate(() => {
+					(window as any).__PULSAR_OFFICE_DEBUG__.openQuickJump(false);
+					(window as any).__PULSAR_OFFICE_DEBUG__.toggleOverview(true);
+				});
+			},
+		],
 	];
 
 	for (const [name, fn] of shots) {
@@ -241,6 +279,8 @@ try {
 		console.log("Saved screenshot:", name);
 	}
 	await page.evaluate(() => {
+		(window as any).__PULSAR_OFFICE_DEBUG__.toggleOverview(false);
+		(window as any).__PULSAR_OFFICE_DEBUG__.openQuickJump(false);
 		(window as any).__PULSAR_OFFICE_DEBUG__.openMap(false);
 		(window as any).__PULSAR_OFFICE_DEBUG__.openManagerWebUi(false);
 		(window as any).__PULSAR_OFFICE_DEBUG__.equipWeapon(null);

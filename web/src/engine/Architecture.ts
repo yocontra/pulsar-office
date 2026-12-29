@@ -719,33 +719,68 @@ export function buildArchitecture(
 	wbTex.colorSpace = THREE.SRGBColorSpace;
 	disposables.push(wbTex);
 
-	const drawConferenceBoard = (meeting: MeetingState | null) => {
-		wbCtx.fillStyle = "#081713";
+	const createEmissiveCanvasMat = (
+		tex: THREE.CanvasTexture,
+		emissiveIntensity: number,
+		roughness: number,
+	): THREE.MeshStandardMaterial => {
+		const mat = new THREE.MeshStandardMaterial({
+			map: tex,
+			emissiveMap: tex,
+			emissive: 0xffffff,
+			emissiveIntensity,
+			roughness,
+		});
+		disposables.push(mat);
+		return mat;
+	};
+
+	const drawConferenceHeader = (opts: {
+		bg: string;
+		border: string;
+		headerBg: string;
+		title: string;
+		titleFont: string;
+		titleColor: string;
+		rightText: string;
+		rightColor: string;
+	}) => {
+		wbCtx.fillStyle = opts.bg;
 		wbCtx.fillRect(0, 0, wbCanvas.width, wbCanvas.height);
-		wbCtx.strokeStyle = meeting?.interruptedByOperator ? "#ffbe5c" : meeting?.active ? "#5ef2c2" : "#2f7c66";
+		wbCtx.strokeStyle = opts.border;
 		wbCtx.lineWidth = 6;
 		wbCtx.strokeRect(10, 10, wbCanvas.width - 20, wbCanvas.height - 20);
-		wbCtx.fillStyle = "#0e2d26";
+		wbCtx.fillStyle = opts.headerBg;
 		wbCtx.fillRect(14, 14, wbCanvas.width - 28, 92);
-		wbCtx.fillStyle = "#dffaf0";
-		wbCtx.font = '700 38px "Helvetica Neue", Helvetica, Arial, sans-serif';
+		wbCtx.fillStyle = opts.titleColor;
+		wbCtx.font = opts.titleFont;
 		wbCtx.textAlign = "left";
 		wbCtx.textBaseline = "middle";
-		wbCtx.fillText(
-			meeting?.active ? `MEETING · ${meeting.projectName.toUpperCase()}` : "LUMON CONFERENCE ROOM · STANDBY",
-			40,
-			58,
-		);
+		wbCtx.fillText(opts.title, 40, 58);
 		wbCtx.textAlign = "right";
 		wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
-		wbCtx.fillStyle = meeting?.interruptedByOperator ? "#ffbe5c" : meeting?.active ? "#5ef2c2" : "#7cb8a6";
-		wbCtx.fillText(
-			meeting?.interruptedByOperator ? "OPERATOR INTERRUPTED" : meeting?.active ? `ROUND ${meeting.round}/${meeting.maxAutoRounds}` : "PRESS [M] IN ANY WING",
-			wbCanvas.width - 40,
-			58,
-		);
-
+		wbCtx.fillStyle = opts.rightColor;
+		wbCtx.fillText(opts.rightText, wbCanvas.width - 40, 58);
 		wbCtx.textAlign = "left";
+	};
+
+	const drawConferenceBoard = (meeting: MeetingState | null) => {
+		const accent = meeting?.interruptedByOperator ? "#ffbe5c" : meeting?.active ? "#5ef2c2" : undefined;
+		drawConferenceHeader({
+			bg: "#081713",
+			border: accent ?? "#2f7c66",
+			headerBg: "#0e2d26",
+			title: meeting?.active ? `MEETING · ${meeting.projectName.toUpperCase()}` : "LUMON CONFERENCE ROOM · STANDBY",
+			titleFont: '700 38px "Helvetica Neue", Helvetica, Arial, sans-serif',
+			titleColor: "#dffaf0",
+			rightText: meeting?.interruptedByOperator
+				? "OPERATOR INTERRUPTED"
+				: meeting?.active
+					? `ROUND ${meeting.round}/${meeting.maxAutoRounds}`
+					: "PRESS [M] IN ANY WING",
+			rightColor: accent ?? "#7cb8a6",
+		});
+
 		if (!meeting?.active) {
 			wbCtx.fillStyle = "#8bc8b6";
 			wbCtx.font = '500 28px "SF Mono", Menlo, monospace';
@@ -776,13 +811,7 @@ export function buildArchitecture(
 	group.add(wbFrame);
 	const wbScreen = new THREE.Mesh(
 		new THREE.PlaneGeometry(5.0, 2.42),
-		new THREE.MeshStandardMaterial({
-			map: wbTex,
-			emissiveMap: wbTex,
-			emissive: 0xffffff,
-			emissiveIntensity: 0.85,
-			roughness: 0.2,
-		}),
+		createEmissiveCanvasMat(wbTex, 0.9, 0.88),
 	);
 	wbScreen.position.z = 0.045;
 	wbFrame.add(wbScreen);
@@ -799,24 +828,17 @@ export function buildArchitecture(
 		project: string,
 		subagents: Array<{ role: string; label: string }>,
 	) => {
-		wbCtx.fillStyle = "#061519";
-		wbCtx.fillRect(0, 0, wbCanvas.width, wbCanvas.height);
-		wbCtx.strokeStyle = "#5ce1e6";
-		wbCtx.lineWidth = 6;
-		wbCtx.strokeRect(10, 10, wbCanvas.width - 20, wbCanvas.height - 20);
-		wbCtx.fillStyle = "#0d323a";
-		wbCtx.fillRect(14, 14, wbCanvas.width - 28, 92);
-		wbCtx.fillStyle = "#dffcff";
-		wbCtx.font = '700 36px "Helvetica Neue", Helvetica, Arial, sans-serif';
-		wbCtx.textAlign = "left";
-		wbCtx.textBaseline = "middle";
-		wbCtx.fillText(`SUBAGENT HUDDLE · ${leadName.toUpperCase()} (${project.toUpperCase()})`, 40, 58);
-		wbCtx.textAlign = "right";
-		wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
-		wbCtx.fillStyle = "#5ce1e6";
-		wbCtx.fillText(`${subagents.length} LAPTOP${subagents.length === 1 ? "" : "S"} ACTIVE`, wbCanvas.width - 40, 58);
+		drawConferenceHeader({
+			bg: "#061519",
+			border: "#5ce1e6",
+			headerBg: "#0d323a",
+			title: `SUBAGENT HUDDLE · ${leadName.toUpperCase()} (${project.toUpperCase()})`,
+			titleFont: '700 36px "Helvetica Neue", Helvetica, Arial, sans-serif',
+			titleColor: "#dffcff",
+			rightText: `${subagents.length} LAPTOP${subagents.length === 1 ? "" : "S"} ACTIVE`,
+			rightColor: "#5ce1e6",
+		});
 
-		wbCtx.textAlign = "left";
 		let y = 175;
 		subagents.slice(0, 5).forEach((s, idx) => {
 			wbCtx.fillStyle = "#5ce1e6";
@@ -839,15 +861,43 @@ export function buildArchitecture(
 	disposables.push(laptopAlumMat, laptopKeyMat);
 	let lastLaptopKey = "";
 
+	const disposeGroupMeshes = (obj: THREE.Object3D) => {
+		const seen = new Set<{ dispose: () => void }>();
+		obj.traverse((child) => {
+			if ((child as THREE.Mesh).isMesh) {
+				const m = child as THREE.Mesh;
+				if (m.geometry && !seen.has(m.geometry)) {
+					seen.add(m.geometry);
+					m.geometry.dispose();
+				}
+				const mats = Array.isArray(m.material) ? m.material : [m.material];
+				for (const mat of mats) {
+					if (!mat || mat === laptopAlumMat || mat === laptopKeyMat || seen.has(mat)) continue;
+					const map = (mat as THREE.MeshStandardMaterial).map;
+					if (map && !seen.has(map)) {
+						seen.add(map);
+						map.dispose();
+					}
+					seen.add(mat);
+					mat.dispose();
+				}
+			}
+		});
+	};
+
+	const clearDisposedChildren = (container: THREE.Object3D) => {
+		while (container.children.length > 0) {
+			const c = container.children[0]!;
+			container.remove(c);
+			disposeGroupMeshes(c);
+		}
+	};
+
 	const updateConferenceLaptops = (seats: Array<{ seatIndex: number; label: string; colorHex?: number }>) => {
 		const nextKey = seats.map((s) => `${s.seatIndex}:${s.label}`).join("|");
 		if (nextKey === lastLaptopKey) return;
 		lastLaptopKey = nextKey;
-		while (laptopGroup.children.length > 0) {
-			const c = laptopGroup.children[0]!;
-			laptopGroup.remove(c);
-			(c.userData.scrTex as THREE.Texture | undefined)?.dispose();
-		}
+		clearDisposedChildren(laptopGroup);
 		for (const item of seats) {
 			const slot = conf.seatSlots[item.seatIndex];
 			if (!slot) continue;
@@ -857,6 +907,7 @@ export function buildArchitecture(
 			const fz = Math.cos(slot.facingYaw);
 			const distTowardTable = item.seatIndex >= 6 ? 0.85 : 0.72;
 			lg.position.set(slot.pos.x + fx * distTowardTable, 0.778, slot.pos.z + fz * distTowardTable);
+			// Keyboard faces seated agent (+Z toward chair), glowing code screen faces seated agent's eyes!
 			lg.rotation.y = slot.facingYaw + Math.PI;
 
 			const base = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.016, 0.25), laptopAlumMat);
@@ -905,6 +956,17 @@ export function buildArchitecture(
 			);
 			scr.position.set(0, 0.115, 0.008);
 			lidPivot.add(scr);
+			// Subtle sapphire Lumon droplet logo on the rear aluminum lid (visible across the table!)
+			const logoMat = new THREE.MeshStandardMaterial({
+				color: 0x3b82f6,
+				emissive: 0x2563eb,
+				emissiveIntensity: 0.9,
+				roughness: 0.25,
+			});
+			const logo = new THREE.Mesh(new THREE.CircleGeometry(0.022, 16), logoMat);
+			logo.rotation.y = Math.PI;
+			logo.position.set(0, 0.115, -0.0075);
+			lidPivot.add(logo);
 			lg.add(lidPivot);
 			lg.userData = { scrTex };
 			laptopGroup.add(lg);
@@ -930,13 +992,15 @@ export function buildArchitecture(
 	const indBox = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.08), darkGapMat);
 	indBox.position.set(0, 2.74, -0.06);
 	elevGroup.add(indBox);
+	const indGlowMat = new THREE.MeshStandardMaterial({
+		color: 0x5ef2c2,
+		emissive: 0x5ef2c2,
+		emissiveIntensity: 2.1,
+	});
+	disposables.push(indGlowMat);
 	const indGlow = new THREE.Mesh(
 		new THREE.PlaneGeometry(0.28, 0.05),
-		new THREE.MeshStandardMaterial({
-			color: 0x5ef2c2,
-			emissive: 0x5ef2c2,
-			emissiveIntensity: 2.1,
-		}),
+		indGlowMat,
 	);
 	indGlow.position.set(0, 2.74, -0.105);
 	indGlow.rotation.y = Math.PI;
@@ -1022,6 +1086,7 @@ export function buildArchitecture(
 	actx.fillText("PULSAR SEVERED FLOOR · DIVISION 04", 512, 144);
 	const archTex = new THREE.CanvasTexture(archCanvas);
 	archTex.colorSpace = THREE.SRGBColorSpace;
+	const archSignFrontMat = createEmissiveCanvasMat(archTex, 0.75, 0.25);
 	const archSign = new THREE.Mesh(
 		new THREE.BoxGeometry(3.2, 0.56, 0.08),
 		[
@@ -1029,13 +1094,7 @@ export function buildArchitecture(
 			alumTrimMat,
 			alumTrimMat,
 			alumTrimMat,
-			new THREE.MeshStandardMaterial({
-				map: archTex,
-				emissiveMap: archTex,
-				emissive: 0xffffff,
-				emissiveIntensity: 0.75,
-				roughness: 0.25,
-			}),
+			archSignFrontMat,
 			alumTrimMat,
 		],
 	);
@@ -1062,13 +1121,7 @@ export function buildArchitecture(
 	group.add(fbFrame);
 	const fbScreen = new THREE.Mesh(
 		new THREE.PlaneGeometry(2.88, 1.56),
-		new THREE.MeshStandardMaterial({
-			map: fbTex,
-			emissiveMap: fbTex,
-			emissive: 0xffffff,
-			emissiveIntensity: 0.85,
-			roughness: 0.16,
-		}),
+		createEmissiveCanvasMat(fbTex, 0.85, 0.16),
 	);
 	fbScreen.position.set(0, 0, 0.05);
 	fbFrame.add(fbScreen);
@@ -1307,13 +1360,7 @@ export function buildArchitecture(
 	disposables.push(armTex);
 	const armSign = new THREE.Mesh(
 		new THREE.PlaneGeometry(3.2, 0.54),
-		new THREE.MeshStandardMaterial({
-			map: armTex,
-			emissiveMap: armTex,
-			emissive: 0xffffff,
-			emissiveIntensity: 0.9,
-			roughness: 0.25,
-		}),
+		createEmissiveCanvasMat(armTex, 0.9, 0.25),
 	);
 	armSign.position.set(weapons.minX + 0.19, 2.82, 0);
 	armSign.rotation.y = Math.PI / 2;
@@ -1359,6 +1406,7 @@ export function buildArchitecture(
 			emissiveIntensity: 0.72,
 			roughness: 0.28,
 		});
+		disposables.push(pMat);
 		weaponPlaqueMats.set(p.kind, pMat);
 		const plaque = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.135), pMat);
 		plaque.position.set(0.09, -0.13, 0);
@@ -1499,11 +1547,7 @@ export function buildArchitecture(
 	};
 
 	const updateBossFolders = (folders: BossFolderItem[]) => {
-		while (folderGroup.children.length > 0) {
-			const c = folderGroup.children[0]!;
-			folderGroup.remove(c);
-			(c.userData.fTex as THREE.Texture | undefined)?.dispose();
-		}
+		clearDisposedChildren(folderGroup);
 		folders.forEach((f) => {
 			if (f.pickedUp) return;
 			const slot = boss.folderSlots[f.slotIndex % boss.folderSlots.length]!;
@@ -1765,6 +1809,8 @@ export function buildArchitecture(
 	};
 
 	const dispose = () => {
+		clearDisposedChildren(laptopGroup);
+		clearDisposedChildren(folderGroup);
 		for (const d of disposables) d.dispose();
 		for (const dc of doors) {
 			dc.signTex.dispose();

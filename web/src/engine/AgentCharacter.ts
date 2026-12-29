@@ -76,6 +76,10 @@ interface AgentActor {
 	sitSlide: number;
 	sitFrom: THREE.Vector3;
 	meetingYaw?: number;
+	/** Unique stature scale computed by applyUniqueAppearance; preserved across spawnAnim. */
+	baseScale: THREE.Vector3;
+	/** Actor-owned GPU resources (cloned materials, lanyard, folder, fallback meshes) safe to dispose on release. */
+	disposables: Array<{ dispose: () => void }>;
 }
 
 export interface AgentCharacterSystem {
@@ -113,6 +117,13 @@ function normBone(name: string): string {
 
 function getBone(bones: Map<string, BoneRef>, name: string): BoneRef | undefined {
 	return bones.get(normBone(name));
+}
+
+function normalizeAngle(angle: number): number {
+	let a = angle;
+	while (a > Math.PI) a -= Math.PI * 2;
+	while (a < -Math.PI) a += Math.PI * 2;
+	return a;
 }
 
 /**
@@ -288,20 +299,24 @@ function drawStatusBadge(
 /**
  * Fallback procedural humanoid (only used if a GLB fails to load).
  */
-function buildFallbackActor(): THREE.Group {
+function buildFallbackActor(disposables: Array<{ dispose: () => void }>): THREE.Group {
 	const g = new THREE.Group();
 	const suit = new THREE.MeshStandardMaterial({ color: 0x1f282a, roughness: 0.85 });
 	const shirt = new THREE.MeshStandardMaterial({ color: 0xdfe4e2, roughness: 0.8 });
 	const skin = new THREE.MeshStandardMaterial({ color: 0xd4a98c, roughness: 0.65 });
-	const torso = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.52, 0.22), shirt);
+	const torsoGeo = new THREE.BoxGeometry(0.36, 0.52, 0.22);
+	const headGeo = new THREE.SphereGeometry(0.11, 20, 16);
+	const legsGeo = new THREE.BoxGeometry(0.32, 0.16, 0.44);
+	disposables.push(suit, shirt, skin, torsoGeo, headGeo, legsGeo);
+	const torso = new THREE.Mesh(torsoGeo, shirt);
 	torso.position.set(0, 0.78, 0);
 	torso.castShadow = true;
 	g.add(torso);
-	const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 16), skin);
+	const head = new THREE.Mesh(headGeo, skin);
 	head.position.set(0, 1.18, 0);
 	head.castShadow = true;
 	g.add(head);
-	const legs = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.44), suit);
+	const legs = new THREE.Mesh(legsGeo, suit);
 	legs.position.set(0, 0.48, 0.18);
 	g.add(legs);
 	return g;
@@ -343,6 +358,7 @@ function applyUniqueAppearance(
 	bones: Map<string, BoneRef>,
 	seed: number,
 	projectSeed: number,
+	disposables: Array<{ dispose: () => void }>,
 	isSubagent = false,
 ): void {
 	const suitTint = new THREE.Color(isSubagent ? 0x224a52 : SUIT_PALETTES[seed % SUIT_PALETTES.length]!);
@@ -356,6 +372,7 @@ function applyUniqueAppearance(
 		const clonedMats = origMats.map((mat) => {
 			if (!(mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) return mat;
 			const std = (mat as THREE.MeshStandardMaterial).clone();
+			disposables.push(std);
 			const ml = std.name.toLowerCase();
 			if (ml.includes("opacity")) {
 				// Preserve Rocketbox stacked hair card alpha ordering (prevents flat-lit grey strips)
@@ -377,25 +394,44 @@ function applyUniqueAppearance(
 		m.material = isArray ? clonedMats : clonedMats[0]!;
 	});
 
-	// Subtle stature differentiation
-	const hScale = isSubagent ? 0.96 : 0.96 + ((seed >>> 3) % 9) * 0.01;
-	const wScale = isSubagent ? 0.96 : 0.97 + ((seed >>> 7) % 7) * 0.01;
-	modelRoot.scale.set(wScale, hScale, wScale);
-
-	// Color-coded Lumon ID badge & lanyard attached via bone world offset in safe upright space
+	// Color-coded Lumon ID badge & lanyard attached to Bip01 Spine2 in upright model-space meters.
+	// Note: Rocketbox Bip01 Spine2 carries a 0.01 centimeter scale and rotated local axes
+	// (+X up, +Y forward, +Z left), so we transform from unscaled model space into bone local space
+	// BEFORE applying stature scaling on modelRoot.
 	const spine2 = getBone(bones, "Bip01 Spine2") ?? getBone(bones, "Bip01 Spine1");
 	if (spine2) {
+		modelRoot.updateMatrixWorld(true);
+		const spinePosInModel = new THREE.Vector3().setFromMatrixPosition(spine2.bone.matrixWorld);
+		modelRoot.worldToLocal(spinePosInModel);
+		const modelToBone = new THREE.Matrix4()
+			.copy(spine2.bone.matrixWorld)
+			.invert()
+			.multiply(modelRoot.matrixWorld);
+		const offsetMat = new THREE.Matrix4().makeTranslation(
+			spinePosInModel.x + 0.08,
+			spinePosInModel.y + 0.01,
+			spinePosInModel.z + 0.145,
+		);
+
 		const lanyard = new THREE.Group();
 		lanyard.name = "LumonLanyard";
 		const strapMat = new THREE.MeshStandardMaterial({ color: lanyardHex, roughness: 0.6 });
 		const badgeMat = new THREE.MeshStandardMaterial({ color: 0xf4f7f5, roughness: 0.42 });
-		const badge = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.075, 0.008), badgeMat);
-		badge.position.set(0.08, 0.0, 0.12);
-		const strip = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.016, 0.009), strapMat);
-		strip.position.set(0.08, 0.03, 0.122);
+		const badgeGeo = new THREE.BoxGeometry(0.055, 0.075, 0.008);
+		const stripGeo = new THREE.BoxGeometry(0.056, 0.016, 0.009);
+		disposables.push(strapMat, badgeMat, badgeGeo, stripGeo);
+		const badge = new THREE.Mesh(badgeGeo, badgeMat);
+		const strip = new THREE.Mesh(stripGeo, strapMat);
+		strip.position.set(0, 0.03, 0.002);
 		lanyard.add(badge, strip);
+		lanyard.applyMatrix4(modelToBone.multiply(offsetMat));
 		spine2.bone.add(lanyard);
 	}
+
+	// Subtle stature differentiation
+	const hScale = isSubagent ? 0.96 : 0.96 + ((seed >>> 3) % 9) * 0.01;
+	const wScale = isSubagent ? 0.96 : 0.97 + ((seed >>> 7) % 7) * 0.01;
+	modelRoot.scale.set(wScale, hScale, wScale);
 }
 
 export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem {
@@ -418,6 +454,22 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		"Bip01 R Forearm": "Bip01 R Hand",
 	};
 
+	const measureRestBoneDirs = (modelRoot: THREE.Object3D, bones: Map<string, BoneRef>): void => {
+		modelRoot.updateMatrixWorld(true);
+		const bp = new THREE.Vector3();
+		const cp = new THREE.Vector3();
+		for (const [bName, cName] of Object.entries(CHILD_HINT)) {
+			const bRef = getBone(bones, bName);
+			const cRef = getBone(bones, cName);
+			if (bRef && cRef) {
+				bRef.bone.getWorldPosition(bp);
+				cRef.bone.getWorldPosition(cp);
+				const dir = cp.sub(bp);
+				if (dir.lengthSq() > 1e-6) bRef.restDirModel = dir.normalize();
+			}
+		}
+	};
+
 	const createActor = (agent: OfficeAgent, slot: DeskSlot): AgentActor => {
 		const root = new THREE.Group();
 		root.name = `Agent_${agent.id}`;
@@ -431,6 +483,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 
 		let modelRoot: THREE.Object3D;
 		const bones = new Map<string, BoneRef>();
+		const disposables: Array<{ dispose: () => void }> = [];
 
 		if (refinerGltf) {
 			modelRoot = SkeletonUtils.clone(refinerGltf.scene);
@@ -457,25 +510,15 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 				bones,
 				agent.appearanceSeed ?? seededHash(agent.id),
 				seededHash(agent.project),
+				disposables,
 				false,
 			);
 			// Measure exact rest-pose limb directions directly from live skeleton hierarchy
-			modelRoot.updateMatrixWorld(true);
-			const bp = new THREE.Vector3();
-			const cp = new THREE.Vector3();
-			for (const [bName, cName] of Object.entries(CHILD_HINT)) {
-				const bRef = getBone(bones, bName);
-				const cRef = getBone(bones, cName);
-				if (bRef && cRef) {
-					bRef.bone.getWorldPosition(bp);
-					cRef.bone.getWorldPosition(cp);
-					const dir = cp.sub(bp);
-					if (dir.lengthSq() > 1e-6) bRef.restDirModel = dir.normalize();
-				}
-			}
+			measureRestBoneDirs(modelRoot, bones);
 		} else {
-			modelRoot = buildFallbackActor();
+			modelRoot = buildFallbackActor(disposables);
 		}
+		const baseScale = modelRoot.scale.clone();
 
 		root.add(modelRoot);
 
@@ -522,21 +565,19 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 
 		// Physical 3D Lumon Manila Work Folder carried by the agent to/from the Boss's Office!
 		const folderMesh = new THREE.Group();
-		const fCover = new THREE.Mesh(
-			new THREE.BoxGeometry(0.28, 0.028, 0.22),
-			new THREE.MeshStandardMaterial({ color: 0xebd7aa, roughness: 0.68 }),
-		);
-		const fPaper = new THREE.Mesh(
-			new THREE.BoxGeometry(0.26, 0.018, 0.20),
-			new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 }),
-		);
-		const fStripe = new THREE.Mesh(
-			new THREE.BoxGeometry(0.055, 0.032, 0.225),
-			new THREE.MeshStandardMaterial({
-				color: agent.workBoard?.category === "perf" ? 0x2ec492 : agent.workBoard?.category === "gameplay" ? 0xffbe5c : 0x4ea8de,
-				roughness: 0.45,
-			}),
-		);
+		const fCoverGeo = new THREE.BoxGeometry(0.28, 0.028, 0.22);
+		const fCoverMat = new THREE.MeshStandardMaterial({ color: 0xebd7aa, roughness: 0.68 });
+		const fPaperGeo = new THREE.BoxGeometry(0.26, 0.018, 0.20);
+		const fPaperMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
+		const fStripeGeo = new THREE.BoxGeometry(0.055, 0.032, 0.225);
+		const fStripeMat = new THREE.MeshStandardMaterial({
+			color: agent.workBoard?.category === "perf" ? 0x2ec492 : agent.workBoard?.category === "gameplay" ? 0xffbe5c : 0x4ea8de,
+			roughness: 0.45,
+		});
+		disposables.push(fCoverGeo, fCoverMat, fPaperGeo, fPaperMat, fStripeGeo, fStripeMat);
+		const fCover = new THREE.Mesh(fCoverGeo, fCoverMat);
+		const fPaper = new THREE.Mesh(fPaperGeo, fPaperMat);
+		const fStripe = new THREE.Mesh(fStripeGeo, fStripeMat);
 		fStripe.position.x = -0.11;
 		folderMesh.add(fCover, fPaper, fStripe);
 		folderMesh.position.set(0.20, 1.02, 0.26);
@@ -579,6 +620,8 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			waving: false,
 			sitSlide: 0,
 			sitFrom: new THREE.Vector3(),
+			baseScale,
+			disposables,
 		};
 	};
 
@@ -628,6 +671,8 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		}
 		actor.badgeTex.dispose();
 		actor.badgeSprite.material.dispose();
+		for (const d of actor.disposables) d.dispose();
+		actor.disposables.length = 0;
 	};
 
 	const syncAgents: AgentCharacterSystem["syncAgents"] = (agents, desksByAgent) => {
@@ -656,7 +701,12 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 	const startDeliverToBoss: AgentCharacterSystem["startDeliverToBoss"] = (agentId, layout, slotIndex) => {
 		const actor = actors.get(agentId);
 		if (!actor) return;
-		if (actor.locomotion === "walking-to-boss" || actor.locomotion === "at-boss-desk") return;
+		if (
+			actor.locomotion === "walking-to-boss" ||
+			actor.locomotion === "at-boss-desk" ||
+			actor.locomotion === "in-meeting" ||
+			actor.locomotion === "subagent-huddle"
+		) return;
 		actor.folderSlotIndex = slotIndex;
 		actor.path = buildAgentWalkPath(
 			layout,
@@ -672,7 +722,12 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 	const startSprintBackToDesk: AgentCharacterSystem["startSprintBackToDesk"] = (agentId, layout) => {
 		const actor = actors.get(agentId);
 		if (!actor) return;
-		if (actor.locomotion === "seated" || actor.locomotion === "sprinting-back") return;
+		if (
+			actor.locomotion === "seated" ||
+			actor.locomotion === "sprinting-back" ||
+			actor.locomotion === "in-meeting" ||
+			actor.locomotion === "subagent-huddle"
+		) return;
 		actor.path = buildAgentWalkPath(
 			layout,
 			{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
@@ -945,9 +1000,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 						actor.root.position.x += (dxp / distW) * remaining;
 						actor.root.position.z += (dzp / distW) * remaining;
 						const moveYaw = Math.atan2(dxp, dzp);
-						let dy = moveYaw - actor.currentYaw;
-						while (dy > Math.PI) dy -= Math.PI * 2;
-						while (dy < -Math.PI) dy += Math.PI * 2;
+						const dy = normalizeAngle(moveYaw - actor.currentYaw);
 						actor.currentYaw += dy * Math.min(1, dt * (sprinting ? 14 : 9));
 						actor.root.rotation.y = actor.currentYaw;
 						remaining = 0;
@@ -981,19 +1034,26 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 				actor.root.position.z = actor.slot.seatPos.z + (actor.sitFrom.z - actor.slot.seatPos.z) * k;
 			}
 
-			// Spawn materialization pop-in
+			// Spawn materialization pop-in (preserving unique stature scale)
 			if (actor.spawnAnim < 1) {
 				actor.spawnAnim = Math.min(1, actor.spawnAnim + dt * 3.0);
 				const s = 0.85 + 0.15 * actor.spawnAnim;
-				actor.modelRoot.scale.set(s, s, s);
+				actor.modelRoot.scale.set(actor.baseScale.x * s, actor.baseScale.y * s, actor.baseScale.z * s);
 			}
 
 			const dx = playerPos.x - actor.root.position.x;
 			const dz = playerPos.z - actor.root.position.z;
 			const dist = Math.hypot(dx, dz);
 			const playerAngle = Math.atan2(dx, dz);
+			const speakerActor =
+				isInMeeting && !meetingLookAtPlayer && meetingSpeakerId && meetingSpeakerId !== actor.agentId
+					? actors.get(meetingSpeakerId) ?? null
+					: null;
+			const speakerDx = speakerActor ? speakerActor.root.position.x - actor.root.position.x : 0;
+			const speakerDz = speakerActor ? speakerActor.root.position.z - actor.root.position.z : 0;
+			const speakerAngle = speakerActor ? Math.atan2(speakerDx, speakerDz) : 0;
 			const wantsLook = isInMeeting
-				? meetingLookAtPlayer || Boolean(meetingSpeakerId && meetingSpeakerId !== actor.agentId)
+				? meetingLookAtPlayer || Boolean(speakerActor)
 				: isAtBoss
 					? dist < 8.5
 					: (isAlert && dist < 8.0) || talkAmp > 0.04 || dist < 2.9;
@@ -1007,28 +1067,16 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 						? Math.PI / 2
 						: actor.slot.facingYaw;
 				if (isInMeeting && meetingLookAtPlayer) {
-					let diff = playerAngle - targetYaw;
-					while (diff > Math.PI) diff -= Math.PI * 2;
-					while (diff < -Math.PI) diff += Math.PI * 2;
+					const diff = normalizeAngle(playerAngle - targetYaw);
 					targetYaw += Math.max(-0.7, Math.min(0.7, diff));
-				} else if (isInMeeting && meetingSpeakerId && meetingSpeakerId !== actor.agentId) {
-					const sp = actors.get(meetingSpeakerId);
-					if (sp) {
-						const sa = Math.atan2(sp.root.position.x - actor.root.position.x, sp.root.position.z - actor.root.position.z);
-						let diff = sa - targetYaw;
-						while (diff > Math.PI) diff -= Math.PI * 2;
-						while (diff < -Math.PI) diff += Math.PI * 2;
-						targetYaw += Math.max(-0.6, Math.min(0.6, diff));
-					}
+				} else if (speakerActor) {
+					const diff = normalizeAngle(speakerAngle - targetYaw);
+					targetYaw += Math.max(-0.6, Math.min(0.6, diff));
 				} else if (talkAmp > 0.05 || (isAlert && dist < 4.5) || (isAtBoss && dist < 3.8)) {
-					let diff = playerAngle - targetYaw;
-					while (diff > Math.PI) diff -= Math.PI * 2;
-					while (diff < -Math.PI) diff += Math.PI * 2;
+					const diff = normalizeAngle(playerAngle - targetYaw);
 					targetYaw += Math.max(-0.55, Math.min(0.55, diff));
 				}
-				let dYaw = targetYaw - actor.currentYaw;
-				while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-				while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+				const dYaw = normalizeAngle(targetYaw - actor.currentYaw);
 				actor.currentYaw += dYaw * Math.min(1, dt * (actor.sitSlide > 0 ? 12 : 4.5));
 				actor.root.rotation.y = actor.currentYaw;
 			}
@@ -1043,7 +1091,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 								? "StandAtBossDesk"
 								: actor.waving
 									? "SeatedAlertWave"
-									: isBusy
+									: isBusy || isInMeeting
 										? "SeatedTyping"
 										: "SeatedIdle";
 				const firstFrame = actor.currentClip === null;
@@ -1052,10 +1100,15 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 				// Look-at target in model space (+yaw = toward the character's left, +pitch = down)
 				let lookYawTarget = 0;
 				let lookPitchTarget = 0;
+				const lookAngle = speakerActor ? speakerAngle : playerAngle;
+				const lookDist = speakerActor ? Math.hypot(speakerDx, speakerDz) : dist;
+				const lookEyeY = speakerActor
+					? speakerActor.headPos.y
+					: playerPos.y > 0.6
+						? playerPos.y
+						: 1.62;
 				if (wantsLook && !isMoving) {
-					let diff = playerAngle - actor.currentYaw;
-					while (diff > Math.PI) diff -= Math.PI * 2;
-					while (diff < -Math.PI) diff += Math.PI * 2;
+					const diff = normalizeAngle(lookAngle - actor.currentYaw);
 					lookYawTarget = Math.max(-0.68, Math.min(0.68, diff));
 				}
 
@@ -1075,8 +1128,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 					const head = getBone(actor.bones, "Bip01 Head");
 					if (wantsLook && !isMoving && head) {
 						head.bone.getWorldPosition(tmpVec);
-						const eyeY = playerPos.y > 0.6 ? playerPos.y : 1.62;
-						lookPitchTarget = Math.max(-0.42, Math.min(0.3, Math.atan2(tmpVec.y + 0.08 - eyeY, Math.max(0.4, dist))));
+						lookPitchTarget = Math.max(-0.42, Math.min(0.3, Math.atan2(tmpVec.y + 0.08 - lookEyeY, Math.max(0.4, lookDist))));
 					}
 					actor.lookYaw += (lookYawTarget - actor.lookYaw) * lookBlend;
 					actor.lookPitch += (lookPitchTarget - actor.lookPitch) * lookBlend;
@@ -1149,8 +1201,13 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			actor.badgeSprite.visible = fade > 0.05 && (isAlert || isMoving || dist < 10.5);
 		}
 
-		// Pose active Subagent NPCs seated and typing rapidly on their Conference Room laptops
+		// Pose active Subagent NPCs seated and typing on their Conference Room laptops
 		for (const sub of subagentActors) {
+			if (sub.mixer) {
+				sub.modelRoot.position.set(0, 0, 0);
+				sub.mixer.update(dt);
+				continue;
+			}
 			if (sub.bones.size === 0) continue;
 			const lThigh = getBone(sub.bones, "Bip01 L Thigh");
 			const rThigh = getBone(sub.bones, "Bip01 R Thigh");
@@ -1202,19 +1259,46 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 	let meetingSpeakerId: string | null = null;
 	let meetingLookAtPlayer = false;
 
+	const applySeatedPlacement = (actor: AgentActor) => {
+		actor.sitSlide = 0;
+		actor.folderMesh.visible = false;
+		if (actor.mixer && (actor.actions.SeatedTyping || actor.actions.SeatedIdle)) {
+			actor.modelRoot.position.set(0, 0, 0);
+			playClip(actor, actor.locomotion === "in-meeting" || actor.locomotion === "subagent-huddle" ? "SeatedTyping" : "SeatedIdle", 0);
+		} else {
+			actor.modelRoot.position.copy(FALLBACK_SEAT_OFFSET);
+		}
+	};
+
+	const seatActorAtSlot = (
+		actor: AgentActor,
+		locomotion: "in-meeting" | "subagent-huddle",
+		slot: { pos: Vec3; facingYaw: number },
+	) => {
+		actor.locomotion = locomotion;
+		actor.meetingYaw = slot.facingYaw;
+		actor.root.position.set(slot.pos.x, 0, slot.pos.z);
+		actor.currentYaw = slot.facingYaw;
+		actor.root.rotation.y = slot.facingYaw;
+		applySeatedPlacement(actor);
+	};
+
+	const resetActorToDesk = (actor: AgentActor) => {
+		actor.locomotion = "seated";
+		actor.meetingYaw = undefined;
+		actor.root.position.set(actor.slot.seatPos.x, 0, actor.slot.seatPos.z);
+		actor.currentYaw = actor.slot.facingYaw;
+		actor.root.rotation.y = actor.slot.facingYaw;
+		applySeatedPlacement(actor);
+	};
+
 	const moveToConferenceSeats = (agentIds: string[], layout: FloorLayout) => {
 		const slots = layout.conferenceRoom.seatSlots;
 		agentIds.forEach((id, idx) => {
 			const actor = actors.get(id);
 			const s = slots[idx % Math.max(1, slots.length - 1)];
 			if (!actor || !s) return;
-			actor.locomotion = "in-meeting";
-			actor.folderMesh.visible = false;
-			actor.root.position.set(s.pos.x, 0, s.pos.z);
-			actor.modelRoot.position.set(0, -0.37, 0.04);
-			actor.meetingYaw = s.facingYaw;
-			actor.currentYaw = s.facingYaw;
-			actor.root.rotation.y = s.facingYaw;
+			seatActorAtSlot(actor, "in-meeting", s);
 		});
 	};
 
@@ -1224,11 +1308,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		for (const id of agentIds) {
 			const actor = actors.get(id);
 			if (!actor || actor.locomotion !== "in-meeting") continue;
-			actor.locomotion = "seated";
-			actor.root.position.set(actor.slot.seatPos.x, 0, actor.slot.seatPos.z);
-			actor.modelRoot.position.set(0, -0.37, 0.04);
-			actor.currentYaw = actor.slot.facingYaw;
-			actor.root.rotation.y = actor.slot.facingYaw;
+			resetActorToDesk(actor);
 		}
 	};
 
@@ -1243,9 +1323,25 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 	group.add(subagentGroup);
 	let huddleKey = "";
 	let currentHuddleLeadId: string | null = null;
-	const subagentActors: Array<{ root: THREE.Group; modelRoot: THREE.Object3D; bones: Map<string, BoneRef>; phase: number }> = [];
+	const subagentActors: Array<{
+		root: THREE.Group;
+		modelRoot: THREE.Object3D;
+		bones: Map<string, BoneRef>;
+		phase: number;
+		mixer: THREE.AnimationMixer | null;
+		disposables: Array<{ dispose: () => void }>;
+	}> = [];
 
 	const clearSubagentNpcs = () => {
+		for (const sub of subagentActors) {
+			if (sub.mixer) {
+				sub.mixer.stopAllAction();
+				sub.mixer.uncacheRoot(sub.modelRoot);
+			}
+			for (const d of sub.disposables) d.dispose();
+			sub.disposables.length = 0;
+			subagentGroup.remove(sub.root);
+		}
 		while (subagentGroup.children.length > 0) {
 			subagentGroup.remove(subagentGroup.children[0]!);
 		}
@@ -1256,13 +1352,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		if (meetingActive || !leadAgent || leadAgent.subagentsRunning <= 0) {
 			if (currentHuddleLeadId) {
 				const prev = actors.get(currentHuddleLeadId);
-				if (prev && prev.locomotion === "subagent-huddle") {
-					prev.locomotion = "seated";
-					prev.root.position.set(prev.slot.seatPos.x, 0, prev.slot.seatPos.z);
-					prev.modelRoot.position.set(0, -0.37, 0.04);
-					prev.currentYaw = prev.slot.facingYaw;
-					prev.root.rotation.y = prev.slot.facingYaw;
-				}
+				if (prev && prev.locomotion === "subagent-huddle") resetActorToDesk(prev);
 				currentHuddleLeadId = null;
 			}
 			if (huddleKey !== "") {
@@ -1288,13 +1378,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		// Move previous lead back if changed
 		if (currentHuddleLeadId && currentHuddleLeadId !== leadAgent.id) {
 			const prev = actors.get(currentHuddleLeadId);
-			if (prev && prev.locomotion === "subagent-huddle") {
-				prev.locomotion = "seated";
-				prev.root.position.set(prev.slot.seatPos.x, 0, prev.slot.seatPos.z);
-				prev.modelRoot.position.set(0, -0.37, 0.04);
-				prev.currentYaw = prev.slot.facingYaw;
-				prev.root.rotation.y = prev.slot.facingYaw;
-			}
+			if (prev && prev.locomotion === "subagent-huddle") resetActorToDesk(prev);
 		}
 
 		huddleKey = nextKey;
@@ -1304,13 +1388,14 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		// Seat lead agent at North head seat of Conference Room table (slot 6)
 		const leadActor = actors.get(leadAgent.id);
 		const headSlot = layout.conferenceRoom.seatSlots[6]!;
-		if (leadActor && headSlot && leadActor.locomotion !== "walking-to-boss" && leadActor.locomotion !== "sprinting-back") {
-			leadActor.locomotion = "subagent-huddle";
-			leadActor.meetingYaw = headSlot.facingYaw;
-			leadActor.root.position.set(headSlot.pos.x, 0, headSlot.pos.z);
-			leadActor.modelRoot.position.set(0, -0.37, 0.04);
-			leadActor.currentYaw = headSlot.facingYaw;
-			leadActor.root.rotation.y = headSlot.facingYaw;
+		if (
+			leadActor &&
+			headSlot &&
+			leadActor.locomotion !== "walking-to-boss" &&
+			leadActor.locomotion !== "sprinting-back" &&
+			leadActor.locomotion !== "in-meeting"
+		) {
+			seatActorAtSlot(leadActor, "subagent-huddle", headSlot);
 		}
 
 		// Spawn Subagent NPCs seated around the table on laptops!
@@ -1326,7 +1411,9 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			root.position.set(s.pos.x, 0, s.pos.z);
 			root.rotation.y = s.facingYaw;
 			const bones = new Map<string, BoneRef>();
+			const subDisposables: Array<{ dispose: () => void }> = [];
 			let modelRoot: THREE.Object3D;
+			let subMixer: THREE.AnimationMixer | null = null;
 			if (gltf) {
 				modelRoot = SkeletonUtils.clone(gltf.scene);
 				modelRoot.traverse((obj) => {
@@ -1344,23 +1431,23 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 						});
 					}
 				});
-				applyUniqueAppearance(modelRoot, bones, seededHash(`${leadAgent.id}-sub-${i}`), seededHash(leadAgent.project), true);
-				modelRoot.updateMatrixWorld(true);
-				const bp = new THREE.Vector3();
-				const cp = new THREE.Vector3();
-				for (const [bName, cName] of Object.entries(CHILD_HINT)) {
-					const bRef = getBone(bones, bName);
-					const cRef = getBone(bones, cName);
-					if (bRef && cRef) {
-						bRef.bone.getWorldPosition(bp);
-						cRef.bone.getWorldPosition(cp);
-						const dir = cp.sub(bp);
-						if (dir.lengthSq() > 1e-6) bRef.restDirModel = dir.normalize();
-					}
+				applyUniqueAppearance(modelRoot, bones, seededHash(`${leadAgent.id}-sub-${i}`), seededHash(leadAgent.project), subDisposables, true);
+				measureRestBoneDirs(modelRoot, bones);
+				const typingClip = gltf.animations.length > 0
+					? THREE.AnimationClip.findByName(gltf.animations, "SeatedTyping")
+					: null;
+				if (typingClip) {
+					subMixer = new THREE.AnimationMixer(modelRoot);
+					const action = subMixer.clipAction(typingClip);
+					action.setLoop(THREE.LoopRepeat, Infinity);
+					action.time = ((i * 0.37) % 1) * typingClip.duration;
+					action.play();
+					modelRoot.position.set(0, 0, 0);
+				} else {
+					modelRoot.position.copy(FALLBACK_SEAT_OFFSET);
 				}
-				modelRoot.position.set(0, -0.37, 0.04);
 			} else {
-				modelRoot = buildFallbackActor();
+				modelRoot = buildFallbackActor(subDisposables);
 			}
 			root.add(modelRoot);
 
@@ -1381,13 +1468,15 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			bctx.fillText(`SUB · ${roleLabel.toUpperCase().slice(0, 18)}`, 192, 48);
 			const bTex = new THREE.CanvasTexture(bc);
 			bTex.colorSpace = THREE.SRGBColorSpace;
-			const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: bTex, transparent: true, depthTest: true }));
+			const spMat = new THREE.SpriteMaterial({ map: bTex, transparent: true, depthTest: true });
+			subDisposables.push(bTex, spMat);
+			const sp = new THREE.Sprite(spMat);
 			sp.scale.set(0.5, 0.125, 1);
 			sp.position.set(0, 1.44, 0);
 			root.add(sp);
 
 			subagentGroup.add(root);
-			subagentActors.push({ root, modelRoot, bones, phase: i * 1.4 });
+			subagentActors.push({ root, modelRoot, bones, phase: i * 1.4, mixer: subMixer, disposables: subDisposables });
 			laptopSeats.push({ seatIndex: i, label: roleLabel, colorHex: 0x5ce1e6 });
 		}
 		return laptopSeats;

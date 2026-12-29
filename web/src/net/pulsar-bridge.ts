@@ -68,6 +68,7 @@ export class OfficeBridge {
 	}
 
 	async start(): Promise<void> {
+		if (this.disposed) return;
 		if (this.mode === "demo") {
 			this.startDemo();
 			return;
@@ -131,7 +132,7 @@ export class OfficeBridge {
 
 	/** Poll transcripts for ALL agents concurrently (limit 4 in-flight at a time). */
 	private async pollTranscripts(agents: OfficeAgent[]): Promise<void> {
-		let enriched = false;
+		const derivedBoards = new Map<string, AgentWorkBoard>();
 		const queue = [...agents];
 		const worker = async () => {
 			while (queue.length > 0 && !this.disposed) {
@@ -140,6 +141,7 @@ export class OfficeBridge {
 					const res = await this.client.json<{
 						items?: Array<{ text?: string; title?: string; kind?: string; role?: string }>;
 					}>(`/api/v1/agents/${encodeURIComponent(a.id)}/transcript?limit=16`);
+					if (this.disposed) return;
 					const lines = (res.items ?? [])
 						.map((it) => {
 							const prefix = it.role === "user" ? "> " : it.kind === "tool" ? "[tool] " : "";
@@ -148,20 +150,26 @@ export class OfficeBridge {
 						.filter(Boolean);
 					if (lines.length > 0) {
 						this.callbacks.onTranscript(a.id, lines);
-						if (!a.workBoard && this.lastSnapshot) {
+						if (!a.workBoard) {
 							const derived = extractMetricsFromTranscript(a, lines);
-							if (derived) {
-								a.workBoard = derived;
-								enriched = true;
-							}
+							if (derived) derivedBoards.set(a.id, derived);
 						}
 					}
 				} catch {}
 			}
 		};
 		await Promise.all([worker(), worker(), worker(), worker()]);
-		if (enriched && this.lastSnapshot) {
-			this.callbacks.onSnapshot({ ...this.lastSnapshot, agents: [...this.lastSnapshot.agents] });
+		if (this.disposed || derivedBoards.size === 0 || !this.lastSnapshot) return;
+		let enriched = false;
+		const nextAgents = this.lastSnapshot.agents.map((agent) => {
+			const derived = derivedBoards.get(agent.id);
+			if (!derived || agent.workBoard) return agent;
+			enriched = true;
+			return { ...agent, workBoard: derived };
+		});
+		if (enriched) {
+			this.lastSnapshot = { ...this.lastSnapshot, agents: nextAgents };
+			this.callbacks.onSnapshot(this.lastSnapshot);
 		}
 	}
 

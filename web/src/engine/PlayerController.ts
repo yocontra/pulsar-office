@@ -33,6 +33,7 @@ export class PlayerController {
 	private stepCooldown = 0;
 	private leanTarget: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
 	private savedPose: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
+	private exitLeanTimer: ReturnType<typeof setTimeout> | null = null;
 	private enabled = true;
 	private touchMoveVec = new THREE.Vector2(0, 0);
 
@@ -78,7 +79,15 @@ export class PlayerController {
 		return Math.hypot(this.velocity.x, this.velocity.z);
 	}
 
+	private clearExitLeanTimer(): void {
+		if (this.exitLeanTimer !== null) {
+			clearTimeout(this.exitLeanTimer);
+			this.exitLeanTimer = null;
+		}
+	}
+
 	teleport(x: number, z: number, yaw: number, pitch = -0.02): void {
+		this.clearExitLeanTimer();
 		this.leanTarget = null;
 		this.savedPose = null;
 		this.pos.set(x, PLAYER_EYE_HEIGHT, z);
@@ -88,6 +97,7 @@ export class PlayerController {
 	}
 
 	setExactCamera(pos: THREE.Vector3, lookAt: THREE.Vector3): void {
+		this.clearExitLeanTimer();
 		this.leanTarget = null;
 		this.savedPose = null;
 		this.pos.copy(pos);
@@ -99,6 +109,7 @@ export class PlayerController {
 	}
 
 	leanToTerminal(termPos: THREE.Vector3, facingYaw: number): void {
+		this.clearExitLeanTimer();
 		if (!this.savedPose) {
 			this.savedPose = {
 				pos: this.pos.clone(),
@@ -121,11 +132,13 @@ export class PlayerController {
 	}
 
 	exitLean(): void {
+		this.clearExitLeanTimer();
 		if (this.savedPose) {
 			this.leanTarget = this.savedPose;
 			this.savedPose = null;
 			// Schedule snap-free clear once close
-			setTimeout(() => {
+			this.exitLeanTimer = setTimeout(() => {
+				this.exitLeanTimer = null;
 				if (!this.savedPose) this.leanTarget = null;
 			}, 450);
 		} else {
@@ -424,6 +437,7 @@ export class PlayerController {
 	}
 
 	dispose(): void {
+		this.clearExitLeanTimer();
 		window.removeEventListener("keydown", this.onKeyDown);
 		window.removeEventListener("keyup", this.onKeyUp);
 		window.removeEventListener("mousemove", this.onMouseMove);

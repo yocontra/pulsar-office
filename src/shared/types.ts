@@ -152,12 +152,12 @@ export interface OfficeLayoutData {
 export interface VoiceOption {
 	id: string;
 	label: string;
-	provider: "cartesia" | "elevenlabs" | "openai" | "macos" | "browser";
+	provider: "kokoro" | "cartesia" | "elevenlabs" | "openai" | "macos" | "browser";
 	gender?: "male" | "female";
 }
 
 export interface VoiceCapabilities {
-	ttsProvider: "cartesia" | "elevenlabs" | "openai" | "macos" | "browser";
+	ttsProvider: "kokoro" | "cartesia" | "elevenlabs" | "openai" | "macos" | "browser";
 	sttProvider: "groq" | "openai" | "deepgram" | "browser";
 	voices: VoiceOption[];
 }
@@ -202,7 +202,7 @@ export interface TtsRequest {
 }
 
 export interface OfficePluginConfig {
-	ttsProvider?: "auto" | "cartesia" | "elevenlabs" | "openai" | "macos" | "browser";
+	ttsProvider?: "auto" | "kokoro" | "cartesia" | "elevenlabs" | "openai" | "macos" | "browser";
 	cartesiaApiKey?: string;
 	elevenLabsApiKey?: string;
 	openaiApiKey?: string;

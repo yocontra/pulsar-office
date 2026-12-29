@@ -1,15 +1,22 @@
 import type { Vec3 } from "./FloorLayout.ts";
 import type { SpatialAudio } from "./SpatialAudio.ts";
+import { mapVoiceToKokoro } from "../../../src/shared/voices.ts";
 
 interface SpeechRecognitionLike {
 	continuous: boolean;
 	interimResults: boolean;
 	lang: string;
-	onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+	onresult: ((ev: { resultIndex?: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
 	onerror: ((ev: { error?: string }) => void) | null;
 	onend: (() => void) | null;
 	start(): void;
 	stop(): void;
+}
+
+export interface NeuralTtsStatus {
+	state: "idle" | "loading" | "ready" | "error";
+	backend?: "webgpu" | "wasm";
+	pct?: number;
 }
 
 export interface VoiceCallbacks {
@@ -17,6 +24,7 @@ export interface VoiceCallbacks {
 	onInterimTranscript: (text: string) => void;
 	onFinalTranscript: (text: string) => void;
 	onSpeakingChange: (agentId: string | null, subtitle: string) => void;
+	onNeuralStatus?: (status: NeuralTtsStatus) => void;
 	onBargeIn?: () => void;
 	onQueueDrained?: () => void;
 }
@@ -35,20 +43,31 @@ export class VoiceController {
 	private callbacks: VoiceCallbacks;
 	private rec: SpeechRecognitionLike | null = null;
 	private mediaRec: MediaRecorder | null = null;
-	private mediaStream: MediaStream | null = null;
+	private sttStream: MediaStream | null = null;
+	private bargeInStream: MediaStream | null = null;
 	private vadCtx: AudioContext | null = null;
 	private vadRaf = 0;
 	private bargeInActive = false;
 	private bargeInRec: SpeechRecognitionLike | null = null;
+	private bargeInRestartTimer: ReturnType<typeof setTimeout> | null = null;
 	private bargeInSpeakingSince = 0;
 	private bargeInTriggered = false;
 	private listening = false;
+	private disposed = false;
 	private speakSeq = 0;
 	private ttsAvailable = true;
 	private sttProvider: "groq" | "openai" | "deepgram" | "browser" = "browser";
 	private speakQueue: Array<{ agentId: string; voiceId: string; pos: Vec3; text: string; rate?: number; pitch?: number }> = [];
 	private speaking = false;
 	private baseUrl = "";
+	private kokoroWorker: Worker | null = null;
+	private kokoroState: NeuralTtsStatus = { state: "idle" };
+	private kokoroReqSeq = 0;
+	private kokoroPending = new Map<
+		number,
+		(res: { pcm: Float32Array; sampleRate: number } | null) => void
+	>();
+	private useServerCloudTts = false;
 
 	constructor(audio: SpatialAudio, callbacks: VoiceCallbacks, isDemo = false) {
 		this.audio = audio;
@@ -58,6 +77,99 @@ export class VoiceController {
 
 	setServerTtsEnabled(enabled: boolean): void {
 		this.ttsAvailable = enabled;
+	}
+
+	setServerCloudTts(enabled: boolean): void {
+		this.useServerCloudTts = enabled;
+	}
+
+	/**
+	 * Lazily start the in-browser Kokoro-82M neural TTS worker (WebGPU -> WASM q8 fallback).
+	 * Skipped automatically under headless Playwright (`navigator.webdriver`) or `?notts=1` so captures stay instant.
+	 */
+	warmupNeuralTts(): void {
+		if (this.disposed || this.kokoroWorker) return;
+		if (typeof Worker === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		if (params.get("notts") === "1" || navigator.webdriver) return;
+		try {
+			const base = import.meta.env.BASE_URL || "./";
+			const resolvedBase = new URL(base.endsWith("/") ? base : `${base}/`, window.location.href).href;
+			const worker = new Worker(new URL("./kokoro.worker.ts", import.meta.url), {
+				type: "module",
+			});
+			this.kokoroWorker = worker;
+			this.kokoroState = { state: "loading", pct: 0 };
+			this.callbacks.onNeuralStatus?.(this.kokoroState);
+			worker.onmessage = (ev: MessageEvent) => {
+				const d = ev.data as {
+					type?: string;
+					state?: NeuralTtsStatus["state"];
+					backend?: "webgpu" | "wasm";
+					pct?: number;
+					id?: number;
+					pcm?: Float32Array;
+					sampleRate?: number;
+				};
+				if (d?.type === "status" && d.state) {
+					this.kokoroState = { state: d.state, backend: d.backend, pct: d.pct };
+					this.callbacks.onNeuralStatus?.(this.kokoroState);
+				} else if (d?.type === "audio" && typeof d.id === "number" && d.pcm && d.sampleRate) {
+					const cb = this.kokoroPending.get(d.id);
+					if (cb) {
+						this.kokoroPending.delete(d.id);
+						cb({ pcm: d.pcm, sampleRate: d.sampleRate });
+					}
+				} else if (d?.type === "audio-error" && typeof d.id === "number") {
+					const cb = this.kokoroPending.get(d.id);
+					if (cb) {
+						this.kokoroPending.delete(d.id);
+						cb(null);
+					}
+				}
+			};
+			worker.onerror = () => {
+				this.kokoroState = { state: "error" };
+				this.callbacks.onNeuralStatus?.(this.kokoroState);
+				for (const cb of this.kokoroPending.values()) cb(null);
+				this.kokoroPending.clear();
+			};
+			worker.postMessage({ type: "init", ortBaseUrl: `${resolvedBase}ort/` });
+		} catch {
+			this.kokoroState = { state: "error" };
+			this.callbacks.onNeuralStatus?.(this.kokoroState);
+		}
+	}
+
+	private generateKokoroPcm(
+		text: string,
+		voiceId: string,
+		speed = 1.0,
+	): Promise<{ pcm: Float32Array; sampleRate: number } | null> {
+		if (!this.kokoroWorker || this.kokoroState.state !== "ready") {
+			return Promise.resolve(null);
+		}
+		const id = ++this.kokoroReqSeq;
+		const kokoroVoice = mapVoiceToKokoro(
+			voiceId,
+			voiceId.startsWith("af_") || voiceId.startsWith("bf_") ? "female" : "male",
+		);
+		return new Promise((resolve) => {
+			const timer = window.setTimeout(() => {
+				if (this.kokoroPending.delete(id)) resolve(null);
+			}, 25_000);
+			this.kokoroPending.set(id, (res) => {
+				clearTimeout(timer);
+				resolve(res);
+			});
+			this.kokoroWorker!.postMessage({
+				type: "generate",
+				id,
+				text,
+				voice: kokoroVoice,
+				speed: Math.max(0.85, Math.min(1.25, speed)),
+			});
+		});
 	}
 
 	setSttProvider(provider: "groq" | "openai" | "deepgram" | "browser"): void {
@@ -95,11 +207,15 @@ export class VoiceController {
 	private async startServerSttCapture(): Promise<void> {
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+			if (this.disposed) {
+				stream.getTracks().forEach((t) => t.stop());
+				return;
+			}
 			const chunks: Blob[] = [];
 			const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
 			const mr = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
 			this.mediaRec = mr;
-			this.mediaStream = stream;
+			this.sttStream = stream;
 			this.listening = true;
 			this.callbacks.onListeningChange(true);
 			this.callbacks.onInterimTranscript("Recording audio...");
@@ -109,9 +225,10 @@ export class VoiceController {
 			};
 			mr.onstop = async () => {
 				stream.getTracks().forEach((t) => t.stop());
-				this.mediaStream = null;
-				this.mediaRec = null;
+				if (this.sttStream === stream) this.sttStream = null;
+				if (this.mediaRec === mr) this.mediaRec = null;
 				this.listening = false;
+				if (this.disposed) return;
 				this.callbacks.onListeningChange(false);
 				const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
 				if (blob.size < 256) {
@@ -125,6 +242,7 @@ export class VoiceController {
 						headers: { "Content-Type": blob.type, "X-Pulsar": "1" },
 						body: blob,
 					});
+					if (this.disposed) return;
 					if (res.ok) {
 						const data = (await res.json()) as { text?: string };
 						if (data.text?.trim()) {
@@ -136,13 +254,15 @@ export class VoiceController {
 				} catch {
 					this.sttProvider = "browser";
 				} finally {
-					this.callbacks.onInterimTranscript("");
+					if (!this.disposed) this.callbacks.onInterimTranscript("");
 				}
 			};
 			mr.start();
 		} catch {
-			// Fall back cleanly to Web Speech API
-			this.startBrowserSpeechRecognition(false);
+			if (!this.disposed) {
+				// Fall back cleanly to Web Speech API
+				this.startBrowserSpeechRecognition(false);
+			}
 		}
 	}
 
@@ -159,41 +279,65 @@ export class VoiceController {
 		rec.lang = "en-US";
 
 		let latestFinal = "";
+		let emittedFinalIdx = -1;
+		let fatalError = false;
 		rec.onresult = (ev) => {
+			if (this.disposed) return;
 			let interim = "";
-			let final = "";
+			let finalAll = "";
+			let newFinal = "";
+			const startIdx = typeof ev.resultIndex === "number" ? ev.resultIndex : 0;
 			for (let i = 0; i < ev.results.length; i++) {
 				const r = ev.results[i]!;
-				if (r.isFinal) final += r[0].transcript;
-				else interim += r[0].transcript;
+				if (r.isFinal) {
+					finalAll += r[0].transcript;
+					if (continuous && i >= startIdx && i > emittedFinalIdx) {
+						newFinal += r[0].transcript;
+						emittedFinalIdx = i;
+					}
+				} else {
+					interim += r[0].transcript;
+				}
 			}
-			const combined = (final + " " + interim).trim();
+			const combined = continuous ? (newFinal + " " + interim).trim() : (finalAll + " " + interim).trim();
 			if (this.speaking && combined.length >= 2) {
 				this.stopSpeaking();
 				this.callbacks.onBargeIn?.();
 			}
-			if (final) latestFinal = final.trim();
+			if (finalAll) latestFinal = finalAll.trim();
 			this.callbacks.onInterimTranscript(combined);
-			if (continuous && final.trim()) {
-				const chunk = final.trim();
-				latestFinal = "";
-				this.callbacks.onFinalTranscript(chunk);
+			if (continuous && newFinal.trim()) {
+				this.callbacks.onFinalTranscript(newFinal.trim());
 			}
 		};
-		rec.onerror = () => {
+		rec.onerror = (ev) => {
+			const code = ev?.error ?? "";
+			if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
+				fatalError = true;
+			}
 			if (!continuous) {
 				this.listening = false;
-				this.callbacks.onListeningChange(false);
+				if (!this.disposed) this.callbacks.onListeningChange(false);
 			}
 		};
 		rec.onend = () => {
-			if (continuous && this.bargeInActive) {
-				try {
-					rec.start();
-				} catch {}
+			if (continuous) {
+				emittedFinalIdx = -1;
+				if (this.bargeInActive && !fatalError && !this.disposed && this.bargeInRec === rec) {
+					if (this.bargeInRestartTimer) clearTimeout(this.bargeInRestartTimer);
+					this.bargeInRestartTimer = setTimeout(() => {
+						this.bargeInRestartTimer = null;
+						if (this.bargeInActive && !this.disposed && this.bargeInRec === rec) {
+							try {
+								rec.start();
+							} catch {}
+						}
+					}, 250);
+				}
 				return;
 			}
 			this.listening = false;
+			if (this.disposed) return;
 			this.callbacks.onListeningChange(false);
 			if (latestFinal) {
 				this.callbacks.onFinalTranscript(latestFinal);
@@ -241,11 +385,11 @@ export class VoiceController {
 				const stream = await navigator.mediaDevices.getUserMedia({
 					audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 				});
-				if (!this.bargeInActive) {
+				if (!this.bargeInActive || this.disposed) {
 					stream.getTracks().forEach((t) => t.stop());
 					return false;
 				}
-				this.mediaStream = stream;
+				this.bargeInStream = stream;
 				const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 				const ctx = new Ctor();
 				this.vadCtx = ctx;
@@ -288,14 +432,18 @@ export class VoiceController {
 		this.bargeInActive = false;
 		this.bargeInTriggered = false;
 		this.bargeInSpeakingSince = 0;
+		if (this.bargeInRestartTimer) {
+			clearTimeout(this.bargeInRestartTimer);
+			this.bargeInRestartTimer = null;
+		}
 		cancelAnimationFrame(this.vadRaf);
 		try {
 			this.bargeInRec?.stop();
 		} catch {}
 		this.bargeInRec = null;
-		if (this.mediaStream) {
-			this.mediaStream.getTracks().forEach((t) => t.stop());
-			this.mediaStream = null;
+		if (this.bargeInStream) {
+			this.bargeInStream.getTracks().forEach((t) => t.stop());
+			this.bargeInStream = null;
 		}
 		if (this.vadCtx) {
 			void this.vadCtx.close();
@@ -401,23 +549,46 @@ export class VoiceController {
 		});
 	}
 
+	private async synthItem(
+		item: { text: string; voiceId: string; rate?: number },
+	): Promise<{ kind: "pcm"; pcm: Float32Array; sampleRate: number } | { kind: "bytes"; bytes: ArrayBuffer } | null> {
+		// 1. Prefer explicitly configured cloud neural TTS (Cartesia / ElevenLabs / OpenAI)
+		if (this.useServerCloudTts && this.ttsAvailable) {
+			const bytes = await this.fetchTts(item.text, item.voiceId, item.rate);
+			if (bytes && bytes.byteLength > 100) return { kind: "bytes", bytes };
+		}
+		// 2. Primary zero-config natural neural TTS: Kokoro-82M WebGPU/WASM in-browser!
+		if (this.kokoroState.state === "ready") {
+			const neural = await this.generateKokoroPcm(item.text, item.voiceId, item.rate ?? 1.0);
+			if (neural) return { kind: "pcm", pcm: neural.pcm, sampleRate: neural.sampleRate };
+		}
+		// 3. Fallback while Kokoro downloads or if unavailable
+		if (this.ttsAvailable) {
+			const bytes = await this.fetchTts(item.text, item.voiceId, item.rate);
+			if (bytes && bytes.byteLength > 100) return { kind: "bytes", bytes };
+		}
+		return null;
+	}
+
 	private async drainQueue(seq: number): Promise<void> {
 		this.speaking = true;
-		let prefetched: Promise<ArrayBuffer | null> | null = null;
+		let prefetched: ReturnType<VoiceController["synthItem"]> | null = null;
 
 		while (this.speakQueue.length > 0 && seq === this.speakSeq) {
 			const item = this.speakQueue.shift()!;
-			const curPromise = prefetched ?? this.fetchTts(item.text, item.voiceId, item.rate);
-			// Pipeline next sentence fetch while current one plays!
+			const curPromise = prefetched ?? this.synthItem(item);
+			// Pipeline next sentence synthesis while current one plays!
 			const next = this.speakQueue[0];
-			prefetched = next ? this.fetchTts(next.text, next.voiceId, next.rate) : null;
+			prefetched = next ? this.synthItem(next) : null;
 
 			this.callbacks.onSpeakingChange(item.agentId, item.text);
-			const buf = await curPromise;
+			const result = await curPromise;
 			if (seq !== this.speakSeq) break;
 
-			if (buf && buf.byteLength > 100) {
-				await this.audio.playVoiceBuffer(item.agentId, item.pos, buf, item.pitch ?? 1.0);
+			if (result?.kind === "pcm") {
+				await this.audio.playPcmBuffer(item.agentId, item.pos, result.pcm, result.sampleRate, item.pitch ?? 1.0);
+			} else if (result?.kind === "bytes") {
+				await this.audio.playVoiceBuffer(item.agentId, item.pos, result.bytes, item.pitch ?? 1.0);
 			} else {
 				await this.speakBrowserFallback(item.text, item.voiceId, item.rate ?? 1.02, item.pitch ?? 1.0);
 			}
@@ -431,8 +602,19 @@ export class VoiceController {
 	}
 
 	dispose(): void {
+		this.disposed = true;
+		if (this.kokoroWorker) {
+			this.kokoroWorker.terminate();
+			this.kokoroWorker = null;
+		}
+		for (const cb of this.kokoroPending.values()) cb(null);
+		this.kokoroPending.clear();
 		this.stopBargeInMonitor();
 		this.stopListening();
+		if (this.sttStream) {
+			this.sttStream.getTracks().forEach((t) => t.stop());
+			this.sttStream = null;
+		}
 		this.stopSpeaking();
 	}
 }

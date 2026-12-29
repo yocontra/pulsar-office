@@ -158,7 +158,7 @@ export function inferCategory(text: string): WorkCategory {
 export class ArtifactStore {
 	private readonly pushed = new Map<string, AgentWorkBoard>();
 	private readonly fileCache = new Map<string, { mtimeMs: number; board: AgentWorkBoard | null }>();
-	private readonly scanCache = new Map<string, { at: number; items: WorkMediaItem[] }>();
+	private readonly scanCache = new Map<string, { at: number; items: Array<WorkMediaItem & { rel?: string; mtimeMs?: number }> }>();
 
 	setPushed(agentId: string, raw: unknown): AgentWorkBoard | null {
 		const clean = sanitizeWorkBoard(agentId, raw);
@@ -169,6 +169,10 @@ export class ArtifactStore {
 
 	getPushed(agentId: string): AgentWorkBoard | undefined {
 		return this.pushed.get(agentId);
+	}
+
+	private buildMediaUrl(agentId: string, relPath: string, version: number): string {
+		return `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(relPath.replace(/^\.\//, ""))}&v=${Math.round(version)}`;
 	}
 
 	async resolveForAgent(
@@ -191,46 +195,55 @@ export class ArtifactStore {
 			try {
 				const st = await stat(jsonFile);
 				const cached = this.fileCache.get(jsonFile);
-				let board: AgentWorkBoard | null = null;
+				let rawBoard: AgentWorkBoard | null = null;
 				if (cached && cached.mtimeMs === st.mtimeMs) {
-					board = cached.board ? { ...cached.board, agentId } : null;
+					rawBoard = cached.board;
 				} else {
 					const raw = JSON.parse(await readFile(jsonFile, "utf8"));
-					board = sanitizeWorkBoard(agentId, raw);
-					if (board) {
-						const v = encodeURIComponent(String(Math.round(st.mtimeMs)));
-						// Rewrite relative local media paths to our secure media route with cache-buster
-						board.media = board.media.map((m) =>
-							m.url.startsWith("/") || /^https?:\/\//i.test(m.url)
-								? m
-								: {
-										...m,
-										url: `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(m.url.replace(/^\.\//, ""))}&v=${v}`,
-									},
-						);
-					}
-					this.fileCache.set(jsonFile, { mtimeMs: st.mtimeMs, board });
+					rawBoard = sanitizeWorkBoard(agentId, raw);
+					this.fileCache.set(jsonFile, { mtimeMs: st.mtimeMs, board: rawBoard });
 				}
-				if (board) return board;
+				if (rawBoard) {
+					// Rewrite relative media URLs per requesting agent so shared artifacts.json
+					// never leaks or pins the first agent's agentId into another agent's URLs.
+					const media = rawBoard.media.map((m) =>
+						m.url.startsWith("/") || /^https?:\/\//i.test(m.url)
+							? m
+							: {
+									...m,
+									url: this.buildMediaUrl(agentId, m.url, st.mtimeMs),
+								},
+					);
+					return { ...rawBoard, agentId, media };
+				}
 			} catch {}
 		}
 
-		// 2. Scan recent visual artifacts in agent cwd (cached for 15s)
+		// 2. Scan recent visual artifacts in agent cwd (cached for 15s, URL agentId bound per caller)
 		const now = Date.now();
 		const sc = this.scanCache.get(cwd);
-		let items: WorkMediaItem[];
+		let rawItems: Array<WorkMediaItem & { rel?: string; mtimeMs?: number }>;
 		if (sc && now - sc.at < 15_000) {
-			items = sc.items;
+			rawItems = sc.items;
 		} else {
-			items = await scanRecentMedia(agentId, cwd, now);
-			this.scanCache.set(cwd, { at: now, items });
+			rawItems = await scanRecentMedia(cwd, now);
+			this.scanCache.set(cwd, { at: now, items: rawItems });
 		}
-		if (items.length === 0) return undefined;
+		if (rawItems.length === 0) return undefined;
+
+		const items: WorkMediaItem[] = rawItems.slice(0, 6).map((f) => ({
+			id: f.id,
+			title: f.title,
+			kind: f.kind,
+			url: f.rel ? this.buildMediaUrl(agentId, f.rel, f.mtimeMs ?? now) : f.url,
+			...(f.caption ? { caption: f.caption } : {}),
+			...(f.updatedAt !== undefined ? { updatedAt: f.updatedAt } : {}),
+		}));
 
 		return {
 			agentId,
 			updatedAt: items[0]?.updatedAt ?? now,
-			summary: activity || `${items.length} recent visual artifact${items.length === 1 ? "" : "s"} in workspace`,
+			summary: activity || `${rawItems.length} recent visual artifact${rawItems.length === 1 ? "" : "s"} in workspace`,
 			category: items.some((i) => i.kind === "video")
 				? "gameplay"
 				: items.some((i) => i.kind === "model")
@@ -238,16 +251,15 @@ export class ArtifactStore {
 					: inferCategory(activity ?? ""),
 			metrics: [],
 			charts: [],
-			media: items.slice(0, 6),
+			media: items,
 		};
 	}
 }
 
 async function scanRecentMedia(
-	agentId: string,
 	cwd: string,
 	now: number,
-): Promise<WorkMediaItem[]> {
+): Promise<Array<WorkMediaItem & { rel: string; mtimeMs: number }>> {
 	const found: Array<{ rel: string; name: string; kind: WorkMediaItem["kind"]; mtimeMs: number }> = [];
 	const walk = async (dir: string, depth: number) => {
 		if (depth > MAX_DEPTH || found.length >= MAX_SCAN_FILES) return;
@@ -286,7 +298,9 @@ async function scanRecentMedia(
 		id: `scan-${i}`,
 		title: f.name,
 		kind: f.kind,
-		url: `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(f.rel)}&v=${Math.round(f.mtimeMs)}`,
+		url: "",
+		rel: f.rel,
+		mtimeMs: f.mtimeMs,
 		caption: f.rel,
 		updatedAt: f.mtimeMs,
 	}));
