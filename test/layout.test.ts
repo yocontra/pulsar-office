@@ -6,6 +6,7 @@ import {
 	buildMessageTubeSpline,
 	findRoomContaining,
 	isInsideBossOffice,
+	isInsideCoffeeRoom,
 	isInsideConferenceRoom,
 	isInsideWeaponsRoom,
 	isOccludedByWall,
@@ -125,5 +126,24 @@ describe("FloorLayout", () => {
 		expect(isInsideConferenceRoom(layout, c.center.x, c.center.z)).toBe(true);
 		expect(isInsideConferenceRoom(layout, 0, 0)).toBe(false);
 		expect(layout.bounds.minZ).toBeLessThanOrEqual(c.minZ);
+	});
+
+	it("builds Coffee Room off East corridor with 6 social slots, wall occlusion, and walk paths", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "PULSAR", "idle")]);
+		const cf = layout.coffeeRoom;
+		expect(cf.socialSlots.length).toBe(6);
+		expect(cf.maxZ).toBeLessThan(layout.bossOffice.minZ);
+		expect(cf.minZ).toBeGreaterThan(layout.rooms[0]!.maxZ);
+		expect(isInsideCoffeeRoom(layout, cf.center.x, cf.center.z)).toBe(true);
+		expect(isInsideCoffeeRoom(layout, 0, 0)).toBe(false);
+		expect(isOccludedByWall(layout, cf.center.x, cf.center.z, 0, 0)).toBe(true);
+		expect(isOccludedByWall(layout, cf.center.x, cf.center.z, cf.tables[0]!.x, cf.tables[0]!.z)).toBe(false);
+		const desk = layout.desksByAgent.get("a1")!;
+		const toCoffee = buildAgentWalkPath(layout, desk.standPos, cf.socialSlots[0]!.pos);
+		expect(toCoffee.length).toBeGreaterThanOrEqual(4);
+		expect(toCoffee[toCoffee.length - 1]!.x).toBeCloseTo(cf.socialSlots[0]!.pos.x, 1);
+		const back = buildAgentWalkPath(layout, cf.socialSlots[0]!.pos, desk.standPos);
+		expect(back.length).toBeGreaterThanOrEqual(4);
+		expect(back[back.length - 1]!.x).toBeCloseTo(desk.standPos.x, 1);
 	});
 });

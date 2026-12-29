@@ -37,6 +37,7 @@ declare global {
 			teleportBoss(): void;
 			teleportWeaponsRoom(): void;
 			teleportConference(): void;
+			teleportCoffee(): void;
 			teleportRoom(roomId: string): void;
 			teleportAgent(agentId: string): void;
 			getLayout(): ReturnType<OfficeEngine["getFloorLayout"]>;
@@ -70,6 +71,7 @@ export function OfficeApp() {
 	const meetingRef = useRef<MeetingState | null>(null);
 	const prevMeetingParticipantsRef = useRef<string[]>([]);
 	const autoSpeakRef = useRef(true);
+	const activeConversationRef = useRef<{ agentId: string; until: number } | null>(null);
 	const alertCycleIdxRef = useRef(0);
 	const seenAlertsRef = useRef(new Set<string>());
 	const severTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -127,16 +129,47 @@ export function OfficeApp() {
 		}, 2600);
 	}, []);
 
-	const speakAgentText = useCallback((agentId: string, text: string, interrupt = true) => {
-		const agent = agentsRef.current.find((a) => a.id === agentId);
-		const pos = engineRef.current?.getAgentHeadPos(agentId);
-		if (!agent || !pos || !voiceRef.current) return;
-		void voiceRef.current.speakAsAgent(agentId, agent.voiceId, pos, text, {
-			interrupt,
-			rate: agent.voiceRate,
-			pitch: agent.voicePitch,
-		});
-	}, []);
+	const speakAgentText = useCallback(
+		(
+			agentId: string,
+			text: string,
+			interrupt = true,
+			kind: "direct" | "reply" | "chatter" | "alert" | "meeting" = "direct",
+		) => {
+			const engine = engineRef.current;
+			const agent = agentsRef.current.find((a) => a.id === agentId);
+			const voice = voiceRef.current;
+			if (!engine || !agent || !voice) return;
+			const ear = engine.getAgentEarshot(agentId);
+			if (!ear.pos) return;
+
+			if (kind === "direct") {
+				if (inspectAgentIdRef.current !== agentId && ear.dist > 9.5) return;
+			} else if (kind === "meeting") {
+				const cf = engine.getFloorLayout()?.conferenceRoom;
+				const nearConf = cf
+					? Math.hypot(engine.player.pos.x - cf.center.x, engine.player.pos.z - cf.center.z) <= 10.5
+					: false;
+				if (!nearConf && ear.dist > 10.5) return;
+			} else if (kind === "reply") {
+				const active = activeConversationRef.current;
+				const inActiveConvo = active && active.agentId === agentId && Date.now() < active.until;
+				if (!(inActiveConvo && ear.dist <= 10) && !(ear.dist <= 6.0 && !ear.occluded)) return;
+			} else if (kind === "chatter") {
+				if (ear.dist > 6.5 || ear.occluded) return;
+			} else if (kind === "alert") {
+				if (ear.dist > 9.0 || ear.occluded) return;
+			}
+
+			if (kind === "chatter") engine.setCoffeeSpeaker(agentId);
+			void voice.speakAsAgent(agentId, agent.voiceId, ear.pos, text, {
+				interrupt,
+				rate: agent.voiceRate,
+				pitch: agent.voicePitch,
+			});
+		},
+		[],
+	);
 
 	const syncWeapons = useCallback(() => {
 		const st = engineRef.current?.getWeaponState();
@@ -229,14 +262,34 @@ export function OfficeApp() {
 		setOverviewActive(next);
 	}, []);
 
-	const resolveVoiceTarget = useCallback((): { id: string; label: string } | null => {
+	const resolveVoiceTarget = useCallback((): { id: string; label: string; dist: number | null } | null => {
+		const engine = engineRef.current;
 		if (inspectAgentIdRef.current) {
 			const a = agentsRef.current.find((it) => it.id === inspectAgentIdRef.current);
-			if (a) return { id: a.id, label: a.name.toUpperCase() };
+			if (a) {
+				const d = engine?.getAgentEarshot(a.id).dist ?? null;
+				return { id: a.id, label: a.name.toUpperCase(), dist: Number.isFinite(d) ? d : null };
+			}
 		}
 		if ((focusRef.current.kind === "agent" || focusRef.current.kind === "folder") && focusRef.current.agentId) {
 			const a = agentsRef.current.find((it) => it.id === focusRef.current.agentId);
-			if (a) return { id: a.id, label: a.name.toUpperCase() };
+			if (a) {
+				const ear = engine?.getAgentEarshot(a.id);
+				if (!ear || ear.dist <= 4.0) {
+					return { id: a.id, label: a.name.toUpperCase(), dist: ear && Number.isFinite(ear.dist) ? ear.dist : null };
+				}
+			}
+		}
+		if (engine) {
+			let best: { id: string; label: string; dist: number } | null = null;
+			for (const a of agentsRef.current) {
+				const ear = engine.getAgentEarshot(a.id);
+				if (ear.occluded || ear.dist > 2.6) continue;
+				if (!best || ear.dist < best.dist) {
+					best = { id: a.id, label: a.name.toUpperCase(), dist: ear.dist };
+				}
+			}
+			if (best) return best;
 		}
 		return null;
 	}, []);
@@ -245,10 +298,11 @@ export function OfficeApp() {
 		(targetId: string, text: string) => {
 			const bridge = bridgeRef.current;
 			if (!bridge) return;
+			activeConversationRef.current = { agentId: targetId, until: Date.now() + 30_000 };
 			if (isFiringPhrase(text)) {
 				const target = agentsRef.current.find((a) => a.id === targetId);
 				if (target) {
-					speakAgentText(targetId, "Understood, manager. Packing up my desk now.", true);
+					speakAgentText(targetId, "Understood, manager. Packing up my desk now.", true, "direct");
 					scheduleUndoableSever(target, `FIRING ${target.name.toUpperCase()} — UNDO WITHIN 5s`);
 					return;
 				}
@@ -282,12 +336,36 @@ export function OfficeApp() {
 				setCurrentRoomId(rId);
 			},
 			onPointerLockChange: (locked) => setPointerLocked(locked),
+			onCoffeeChatter: (speakerId, line) => {
+				if (!engine.audio.isMuted && engine.audio.isReady && autoSpeakRef.current) {
+					speakAgentText(speakerId, line, false, "chatter");
+				}
+			},
 		});
 		engineRef.current = engine;
 
 		const voice = new VoiceController(engine.audio, {
 			onListeningChange: (l) => setListening(l),
 			onInterimTranscript: (t) => setInterimTranscript(t),
+			canStillHear: (agentId) => {
+				if (meetingRef.current?.active) {
+					const cf = engine.getFloorLayout()?.conferenceRoom;
+					if (cf && Math.hypot(engine.player.pos.x - cf.center.x, engine.player.pos.z - cf.center.z) <= 10.5) {
+						return true;
+					}
+				}
+				if (inspectAgentIdRef.current === agentId) return true;
+				const active = activeConversationRef.current;
+				const ear = engine.getAgentEarshot(agentId);
+				if (active && active.agentId === agentId && Date.now() < active.until && ear.dist <= 10) return true;
+				return ear.dist <= 8.5 && !ear.occluded;
+			},
+			getDistanceScale: (agentId) => {
+				const ear = engine.getAgentEarshot(agentId);
+				if (ear.dist >= 8.5) return 0;
+				const linear = Math.max(0, 1 - Math.max(0, ear.dist - 1.0) / 7.5);
+				return ear.occluded ? linear * 0.2 : linear;
+			},
 			onBargeIn: () => {
 				if (meetingRef.current?.active) {
 					engine.setMeetingSpeaker(null, true);
@@ -329,6 +407,7 @@ export function OfficeApp() {
 					const t = cmd.target.toLowerCase();
 					setOverviewActive(false);
 					if (t.includes("conference")) engine.teleportToConferenceRoom();
+					else if (t.includes("coffee") || t.includes("break") || t.includes("lounge")) engine.teleportToCoffeeRoom();
 					else if (t.includes("boss") || t.includes("office")) engine.teleportToBossOffice();
 					else if (t.includes("weapon") || t.includes("armory")) engine.teleportToWeaponsRoom();
 					else if (t.includes("lobby") || t.includes("reception")) engine.teleportToLobby();
@@ -346,22 +425,35 @@ export function OfficeApp() {
 					}
 					return;
 				}
-				// Active Conference Room Meeting receives spoken input directly (interrupting agents!)
+				// Active Conference Room Meeting receives spoken input only when within earshot of the boardroom
 				if (meetingRef.current?.active) {
+					const cf = engine.getFloorLayout()?.conferenceRoom;
+					const nearConf = cf
+						? Math.hypot(engine.player.pos.x - cf.center.x, engine.player.pos.z - cf.center.z) <= 10
+						: true;
+					if (!nearConf) {
+						flashToast("WALK TO CONFERENCE ROOM TO SPEAK (10m)");
+						return;
+					}
 					void bridgeRef.current?.sendMeetingSpeech(text, true);
 					return;
 				}
 				if (cmd.kind === "addressed") {
 					const a = agentsRef.current.find((it) => it.name.toLowerCase().includes(cmd.name.toLowerCase()));
 					if (a) {
+						const ear = engine.getAgentEarshot(a.id);
+						if (inspectAgentIdRef.current !== a.id && (ear.dist > 6.5 || ear.occluded)) {
+							flashToast(`${a.name.toUpperCase()} CAN'T HEAR YOU (${Math.round(ear.dist)}m) — WALK CLOSER OR USE [C] INTERCOM`);
+							return;
+						}
 						handleTalkOrFire(a.id, cmd.body);
 						return;
 					}
 				}
-				// Strict explicit target — never silently route to agents[0]!
+				// Strict explicit target within earshot — never silently route across the office!
 				const target = resolveVoiceTarget();
 				if (!target) {
-					flashToast("LOOK AT AN AGENT OR SAY 'NAME, MESSAGE'");
+					flashToast("OUT OF EARSHOT — WALK CLOSER OR USE [C] INTERCOM");
 					return;
 				}
 				handleTalkOrFire(target.id, text);
@@ -369,6 +461,7 @@ export function OfficeApp() {
 			onSpeakingChange: (aid, sub) => {
 				setSpeakingAgentId(aid);
 				setSpeakingSubtitle(sub);
+				if (!aid) engine.setCoffeeSpeaker(null);
 				if (meetingRef.current?.active) {
 					engine.setMeetingSpeaker(aid, Boolean(meetingRef.current.interruptedByOperator && !aid));
 				}
@@ -398,19 +491,15 @@ export function OfficeApp() {
 					const isAlert = a.status === "needs-you" || a.needsYou !== null;
 					if (isAlert && !seenAlertsRef.current.has(a.id)) {
 						seenAlertsRef.current.add(a.id);
-						const pos = engine.getAgentHeadPos(a.id);
-						if (pos) {
-							engine.audio.playAlertChime(pos, true);
-							const callout = a.needsYou?.reason === "approval"
-								? `${a.name} here — I need your approval in ${a.project}.`
-								: `${a.name} here — quick question for you.`;
-							if (!engine.audio.isMuted && engine.audio.isReady && autoSpeakRef.current) {
-								void voice.speakAsAgent(a.id, a.voiceId, pos, callout, {
-									interrupt: false,
-									rate: a.voiceRate,
-									pitch: a.voicePitch,
-								});
-							}
+						const ear = engine.getAgentEarshot(a.id);
+						if (ear.pos && ear.dist <= 14) {
+							engine.audio.playAlertChime(ear.pos, true);
+						}
+						const callout = a.needsYou?.reason === "approval"
+							? `${a.name} here — I need your approval in ${a.project}.`
+							: `${a.name} here — quick question for you.`;
+						if (!engine.audio.isMuted && engine.audio.isReady && autoSpeakRef.current && ear.dist <= 9.0 && !ear.occluded) {
+							speakAgentText(a.id, callout, false, "alert");
 						}
 					} else if (!isAlert && seenAlertsRef.current.has(a.id)) {
 						seenAlertsRef.current.delete(a.id);
@@ -427,7 +516,7 @@ export function OfficeApp() {
 				forceTranscriptTick((n) => (n + 1) % 10000);
 			},
 			onAgentReply: (agentId, text) => {
-				if (autoSpeakRef.current) speakAgentText(agentId, text, true);
+				if (autoSpeakRef.current) speakAgentText(agentId, text, true, "reply");
 			},
 			onMeetingUpdate: (m) => {
 				if (m?.active) {
@@ -436,7 +525,7 @@ export function OfficeApp() {
 					engine.setConferenceMeeting(m);
 					const last = m.messages[m.messages.length - 1];
 					if (last && last.speakerId !== "operator" && m.speakingAgentId === last.speakerId) {
-						speakAgentText(last.speakerId, last.body, true);
+						speakAgentText(last.speakerId, last.body, true, "meeting");
 					}
 				} else {
 					const prevIds = prevMeetingParticipantsRef.current;
@@ -465,6 +554,7 @@ export function OfficeApp() {
 			teleportBoss: () => engine.teleportToBossOffice(),
 			teleportWeaponsRoom: () => engine.teleportToWeaponsRoom(),
 			teleportConference: () => engine.teleportToConferenceRoom(),
+			teleportCoffee: () => engine.teleportToCoffeeRoom(),
 			teleportRoom: (id) => engine.teleportToRoom(id),
 			teleportAgent: (id) => engine.teleportToAgent(id),
 			getLayout: () => engine.getFloorLayout(),
@@ -663,9 +753,12 @@ export function OfficeApp() {
 	const layout = engineRef.current?.getFloorLayout() ?? null;
 	const projectNames = [...new Set(agents.map((a) => a.project))];
 
+	const voiceTarget = resolveVoiceTarget();
 	const voiceTargetLabel = meeting?.active
 		? `CONFERENCE (${meeting.projectName.toUpperCase()})`
-		: resolveVoiceTarget()?.label ?? "NO TARGET";
+		: voiceTarget
+			? `${voiceTarget.label}${voiceTarget.dist !== null ? ` (${voiceTarget.dist.toFixed(1)}m)` : ""}`
+			: "OUT OF EARSHOT — WALK CLOSER";
 
 	const handleToggleMute = () => {
 		const next = !muted;
@@ -839,6 +932,10 @@ export function OfficeApp() {
 						jumpTo((e) => e.teleportToConferenceRoom());
 						setMapOpen(false);
 					}}
+					onTeleportCoffee={() => {
+						jumpTo((e) => e.teleportToCoffeeRoom());
+						setMapOpen(false);
+					}}
 					onTeleportRoom={(rid) => {
 						jumpTo((e) => e.teleportToRoom(rid));
 						setMapOpen(false);
@@ -871,6 +968,7 @@ export function OfficeApp() {
 								else if (where === "boss") e.teleportToBossOffice();
 								else if (where === "weapons") e.teleportToWeaponsRoom();
 								else if (where === "conference") e.teleportToConferenceRoom();
+								else if (where === "coffee") e.teleportToCoffeeRoom();
 							});
 						}
 					}}

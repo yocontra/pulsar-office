@@ -27,6 +27,8 @@ export interface VoiceCallbacks {
 	onNeuralStatus?: (status: NeuralTtsStatus) => void;
 	onBargeIn?: () => void;
 	onQueueDrained?: () => void;
+	canStillHear?: (agentId: string) => boolean;
+	getDistanceScale?: (agentId: string) => number;
 }
 
 /**
@@ -529,9 +531,9 @@ export class VoiceController {
 		}
 	}
 
-	private speakBrowserFallback(text: string, voiceId: string, rate = 1.0, pitch = 1.0): Promise<void> {
+	private speakBrowserFallback(text: string, voiceId: string, rate = 1.0, pitch = 1.0, volumeScale = 1.0): Promise<void> {
 		return new Promise((resolve) => {
-			if (typeof speechSynthesis === "undefined") {
+			if (typeof speechSynthesis === "undefined" || volumeScale <= 0.05) {
 				resolve();
 				return;
 			}
@@ -543,7 +545,7 @@ export class VoiceController {
 			if (match) u.voice = match;
 			u.rate = Math.max(0.85, Math.min(1.25, rate));
 			u.pitch = Math.max(0.85, Math.min(1.2, pitch));
-			u.volume = 0.55;
+			u.volume = Math.max(0, Math.min(1, 0.55 * volumeScale));
 			u.onend = () => resolve();
 			u.onerror = () => resolve();
 			speechSynthesis.speak(u);
@@ -577,6 +579,10 @@ export class VoiceController {
 
 		while (this.speakQueue.length > 0 && seq === this.speakSeq) {
 			const item = this.speakQueue.shift()!;
+			if (this.callbacks.canStillHear && !this.callbacks.canStillHear(item.agentId)) {
+				prefetched = null;
+				continue;
+			}
 			const curPromise = prefetched ?? this.synthItem(item);
 			// Pipeline next sentence synthesis while current one plays!
 			const next = this.speakQueue[0];
@@ -585,13 +591,17 @@ export class VoiceController {
 			this.callbacks.onSpeakingChange(item.agentId, item.text);
 			const result = await curPromise;
 			if (seq !== this.speakSeq) break;
+			if (this.callbacks.canStillHear && !this.callbacks.canStillHear(item.agentId)) {
+				continue;
+			}
 
 			if (result?.kind === "pcm") {
 				await this.audio.playPcmBuffer(item.agentId, item.pos, result.pcm, result.sampleRate, item.pitch ?? 1.0);
 			} else if (result?.kind === "bytes") {
 				await this.audio.playVoiceBuffer(item.agentId, item.pos, result.bytes, item.pitch ?? 1.0);
 			} else {
-				await this.speakBrowserFallback(item.text, item.voiceId, item.rate ?? 1.02, item.pitch ?? 1.0);
+				const scale = this.callbacks.getDistanceScale?.(item.agentId) ?? 1;
+				await this.speakBrowserFallback(item.text, item.voiceId, item.rate ?? 1.02, item.pitch ?? 1.0, scale);
 			}
 		}
 

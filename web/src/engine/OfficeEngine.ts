@@ -19,10 +19,12 @@ import {
 	buildFloorLayout,
 	findRoomContaining,
 	isInsideBossOffice,
+	isInsideCoffeeRoom,
 	isInsideConferenceRoom,
 	isInsideWeaponsRoom,
 	isOccludedByWall,
 	type FloorLayout,
+	type Vec3,
 } from "./FloorLayout.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
@@ -36,6 +38,7 @@ export interface EngineCallbacks {
 	onFocusChange: (target: FocusTarget) => void;
 	onRoomChange: (roomLabel: string, hasAlert: boolean, roomId: string | null) => void;
 	onPointerLockChange: (locked: boolean) => void;
+	onCoffeeChatter?: (speakerId: string, line: string) => void;
 }
 
 export interface EngineStats {
@@ -101,6 +104,12 @@ export class OfficeEngine {
 	private readonly callbacks: EngineCallbacks;
 	private resizeObserver: ResizeObserver;
 	private shadowUpdateTimer = 0;
+	private bossDeskArrivedAt = new Map<string, number>();
+	private coffeeBanterTimer = 6;
+	private coffeeBanterIdx = 0;
+	private coffeeReplyTimer = 0;
+	private pendingCoffeeReply: { agentId: string; line: string } | null = null;
+	private coffeeSocialTimer = 0;
 
 	constructor(container: HTMLElement, callbacks: EngineCallbacks) {
 		this.container = container;
@@ -406,6 +415,15 @@ export class OfficeEngine {
 			distance: 18,
 			decay: 1.25,
 		});
+		this.fillAnchors.push({
+			x: layout.coffeeRoom.center.x,
+			y: layout.coffeeRoom.ceilingY - 0.3,
+			z: layout.coffeeRoom.center.z,
+			color: 0xfff8ea,
+			intensity: 13.5,
+			distance: 15,
+			decay: 1.3,
+		});
 		const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
 		const corrLights = Math.max(2, Math.ceil(corrLen / 6.5));
 		for (let i = 0; i < corrLights; i++) {
@@ -542,6 +560,73 @@ export class OfficeEngine {
 			new THREE.Vector3(c.vantagePos.x, 1.68, c.vantagePos.z),
 			new THREE.Vector3(c.vantageLookAt.x, c.vantageLookAt.y, c.vantageLookAt.z),
 		);
+	}
+
+	teleportToCoffeeRoom(): void {
+		if (!this.layout) return;
+		this.setOverviewMode(false);
+		const cf = this.layout.coffeeRoom;
+		this.player.setExactCamera(
+			new THREE.Vector3(cf.vantagePos.x, 1.68, cf.vantagePos.z),
+			new THREE.Vector3(cf.vantageLookAt.x, cf.vantageLookAt.y, cf.vantageLookAt.z),
+		);
+	}
+
+	setCoffeeSpeaker(speakerId: string | null): void {
+		this.characters?.setCoffeeSpeaker(speakerId);
+	}
+
+	/** Exact live 3D earshot calculation against the agent's current head position and walls. */
+	getAgentEarshot(agentId: string): { dist: number; occluded: boolean; pos: Vec3 | null } {
+		const pos = this.getAgentHeadPos(agentId);
+		if (!pos || !this.layout) return { dist: Infinity, occluded: true, pos: null };
+		const dist = Math.hypot(
+			pos.x - this.player.pos.x,
+			pos.y - this.player.pos.y,
+			pos.z - this.player.pos.z,
+		);
+		const occluded = isOccludedByWall(this.layout, this.player.pos.x, this.player.pos.z, pos.x, pos.z);
+		return { dist, occluded, pos };
+	}
+
+	private assignIdleAgentsToCoffee(): void {
+		if (!this.layout || !this.characters || this.meetingActive) return;
+		const usedSlots = new Set<number>();
+		for (const a of this.agentsById.values()) {
+			const actor = this.characters.getActor(a.id);
+			if (actor && (actor.locomotion === "walking-to-coffee" || actor.locomotion === "coffee-social")) {
+				if (actor.coffeeSlotIndex >= 0) usedSlots.add(actor.coffeeSlotIndex);
+			}
+		}
+		const now = performance.now();
+		for (const a of this.agentsById.values()) {
+			if (a.status !== "idle" || a.subagentsRunning > 0 || a.needsYou !== null) {
+				this.bossDeskArrivedAt.delete(a.id);
+				continue;
+			}
+			const actor = this.characters.getActor(a.id);
+			if (!actor) continue;
+			if (
+				actor.locomotion === "walking-to-coffee" ||
+				actor.locomotion === "coffee-social" ||
+				actor.locomotion === "in-meeting" ||
+				actor.locomotion === "subagent-huddle" ||
+				actor.locomotion === "walking-to-boss"
+			) continue;
+			if (actor.locomotion === "at-boss-desk") {
+				const arrived = this.bossDeskArrivedAt.get(a.id) ?? now;
+				if (!this.bossDeskArrivedAt.has(a.id)) this.bossDeskArrivedAt.set(a.id, arrived);
+				if (now - arrived < 8000) continue;
+			}
+			if (usedSlots.size >= this.layout.coffeeRoom.socialSlots.length) break;
+			let slotIdx = 0;
+			while (usedSlots.has(slotIdx) && slotIdx < this.layout.coffeeRoom.socialSlots.length) slotIdx++;
+			if (slotIdx < this.layout.coffeeRoom.socialSlots.length) {
+				usedSlots.add(slotIdx);
+				this.bossDeskArrivedAt.delete(a.id);
+				this.characters.startGoToCoffee(a.id, this.layout, slotIdx);
+			}
+		}
 	}
 
 	setConferenceMeeting(meeting: MeetingState | null, prevParticipantIds: string[] = []): void {
@@ -784,6 +869,7 @@ export class OfficeEngine {
 				(agentId, slotIndex) => {
 					const agent = this.agentsById.get(agentId);
 					if (agent && this.layout) {
+						this.bossDeskArrivedAt.set(agentId, performance.now());
 						this.bossFolders = this.bossFolders.filter((f) => f.agentId !== agentId);
 						this.bossFolders.push({
 							agentId,
@@ -819,14 +905,63 @@ export class OfficeEngine {
 				this.assignPooledFillLights();
 			}
 
-			// Update per-agent wall occlusion for realistic muffled room sound
-			for (const [id, slot] of this.layout.desksByAgent) {
+			// Periodically route idle agents to the Coffee Room & schedule proximity-only banter
+			this.coffeeSocialTimer += dt;
+			if (this.coffeeSocialTimer > 2.0) {
+				this.coffeeSocialTimer = 0;
+				this.assignIdleAgentsToCoffee();
+			}
+			if (!this.meetingActive && this.callbacks.onCoffeeChatter) {
+				const cf = this.layout.coffeeRoom;
+				const playerDistCoffee = Math.hypot(this.player.pos.x - cf.center.x, this.player.pos.z - cf.center.z);
+				const nearCoffee = isInsideCoffeeRoom(this.layout, this.player.pos.x, this.player.pos.z) || playerDistCoffee <= 6.5;
+				if (this.pendingCoffeeReply) {
+					this.coffeeReplyTimer -= dt;
+					if (this.coffeeReplyTimer <= 0) {
+						const rep = this.pendingCoffeeReply;
+						this.pendingCoffeeReply = null;
+						if (nearCoffee) this.callbacks.onCoffeeChatter(rep.agentId, rep.line);
+					}
+				} else {
+					this.coffeeBanterTimer -= dt;
+					if (this.coffeeBanterTimer <= 0) {
+						this.coffeeBanterTimer = 9 + Math.random() * 5;
+						if (nearCoffee) {
+							const social = this.characters?.getCoffeeSocialAgents() ?? [];
+							if (social.length >= 2) {
+								const pairs: Array<[string, string]> = [
+									["Please try to enjoy each espresso sip equally.", "The melon bar is mysterious and important."],
+									["Did you hear the pneumatic tube? Another handoff.", "Better than a waffle party without butter."],
+									["My typecheck passed on the first try today.", "Quiet. You'll jinx the CI runner."],
+									["That hallway feels longer every sprint.", "At least they took all the doors off."],
+								];
+								const speaker = social[this.coffeeBanterIdx % social.length]!;
+								const peer = social.find((s) => s.agentId !== speaker.agentId && s.tableIndex === speaker.tableIndex)
+									?? social.find((s) => s.agentId !== speaker.agentId);
+								const [line1, line2] = pairs[this.coffeeBanterIdx % pairs.length]!;
+								this.coffeeBanterIdx++;
+								this.callbacks.onCoffeeChatter(speaker.agentId, line1);
+								if (peer) {
+									this.pendingCoffeeReply = { agentId: peer.agentId, line: line2 };
+									this.coffeeReplyTimer = 2.6;
+								}
+							}
+						}
+					}
+				}
+			}
+
+			// Update per-agent LIVE 3D audio position and strict wall occlusion
+			for (const id of this.agentsById.keys()) {
+				const head = this.getAgentHeadPos(id);
+				if (!head) continue;
+				this.audio.updateAgentPosition(id, head);
 				const occ = isOccludedByWall(
 					this.layout,
 					this.player.pos.x,
 					this.player.pos.z,
-					slot.seatPos.x,
-					slot.seatPos.z,
+					head.x,
+					head.z,
 				);
 				this.audio.setOcclusion(id, occ);
 			}
@@ -844,6 +979,7 @@ export class OfficeEngine {
 			const inBoss = isInsideBossOffice(this.layout, this.player.pos.x, this.player.pos.z);
 			const inWeapons = isInsideWeaponsRoom(this.layout, this.player.pos.x, this.player.pos.z);
 			const inConf = isInsideConferenceRoom(this.layout, this.player.pos.x, this.player.pos.z);
+			const inCoffee = isInsideCoffeeRoom(this.layout, this.player.pos.x, this.player.pos.z);
 			const room = findRoomContaining(this.layout, this.player.pos.x, this.player.pos.z);
 			const label = this.overviewActive
 				? "FLOOR OVERVIEW (CUTAWAY)"
@@ -853,12 +989,14 @@ export class OfficeEngine {
 						? "WEAPONS ROOM"
 						: inConf
 							? "CONFERENCE ROOM"
-							: room
-								? `${room.displayName} WING`
-								: this.player.pos.z > this.layout.lobby.minZ
-									? "RECEPTION LOBBY"
-									: "SEVERED CORRIDOR";
-			const rKey = `${this.overviewActive ? "ov" : inBoss ? "boss" : inWeapons ? "weapons" : inConf ? "conf" : room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
+							: inCoffee
+								? "COFFEE ROOM"
+								: room
+									? `${room.displayName} WING`
+									: this.player.pos.z > this.layout.lobby.minZ
+										? "RECEPTION LOBBY"
+										: "SEVERED CORRIDOR";
+			const rKey = `${this.overviewActive ? "ov" : inBoss ? "boss" : inWeapons ? "weapons" : inConf ? "conf" : inCoffee ? "coffee" : room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
 			if (rKey !== this.lastRoomKey) {
 				this.lastRoomKey = rKey;
 				this.callbacks.onRoomChange(label, Boolean(room?.hasAlert), room?.id ?? null);

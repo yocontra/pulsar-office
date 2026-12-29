@@ -138,8 +138,8 @@ export class SpatialAudio {
 			const panner = this.ctx.createPanner();
 			panner.panningModel = "HRTF";
 			panner.distanceModel = "linear";
-			panner.refDistance = 1.2;
-			panner.maxDistance = 24;
+			panner.refDistance = 1.0;
+			panner.maxDistance = 8.5;
 			panner.rolloffFactor = 1.0;
 
 			const filter = this.ctx.createBiquadFilter();
@@ -177,11 +177,21 @@ export class SpatialAudio {
 		return ch;
 	}
 
+	updateAgentPosition(agentId: string, pos: Vec3): void {
+		const ch = this.channels.get(agentId);
+		if (!ch || !this.ctx) return;
+		ch.position = pos;
+		const t = this.ctx.currentTime;
+		ch.panner.positionX.setValueAtTime(pos.x, t);
+		ch.panner.positionY.setValueAtTime(pos.y, t);
+		ch.panner.positionZ.setValueAtTime(pos.z, t);
+	}
+
 	setOcclusion(agentId: string, occluded: boolean): void {
 		const ch = this.channels.get(agentId);
 		if (!ch || !this.ctx) return;
-		const targetFreq = occluded ? 920 : 18000;
-		const targetGain = occluded ? 0.42 : 1.0;
+		const targetFreq = occluded ? 520 : 18000;
+		const targetGain = occluded ? 0.14 : 1.0;
 		ch.filter.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.08);
 		ch.gain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.08);
 	}
@@ -189,7 +199,7 @@ export class SpatialAudio {
 	/** Heavy vintage Data General Dasher D2 mechanical keystroke synthesized spatially. */
 	playKeystroke(agentId: string, pos: Vec3, distanceToPlayer: number): void {
 		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
-		if (distanceToPlayer > 14 || this.activeSources.size > 8) return;
+		if (distanceToPlayer > 7.5 || this.activeSources.size > 8) return;
 		const ch = this.ensureChannel(agentId, pos);
 		if (!ch) return;
 		const now = this.ctx.currentTime;
@@ -328,8 +338,8 @@ export class SpatialAudio {
 		const panner = this.ctx.createPanner();
 		panner.panningModel = "HRTF";
 		panner.distanceModel = "linear";
-		panner.refDistance = 1.2;
-		panner.maxDistance = 24;
+		panner.refDistance = 1.0;
+		panner.maxDistance = 14;
 		panner.rolloffFactor = 1.0;
 		panner.positionX.value = pos.x;
 		panner.positionY.value = pos.y;
@@ -378,8 +388,8 @@ export class SpatialAudio {
 		const p = this.ctx.createPanner();
 		p.panningModel = "HRTF";
 		p.distanceModel = "linear";
-		p.refDistance = 1.2;
-		p.maxDistance = 24;
+		p.refDistance = 1.0;
+		p.maxDistance = 12;
 		p.rolloffFactor = 1.0;
 		p.positionX.value = pos.x;
 		p.positionY.value = pos.y;

@@ -155,6 +155,22 @@ export interface ConferenceRoomSpec {
 	vantageLookAt: Vec3;
 }
 
+export interface CoffeeRoomSpec {
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	ceilingY: number;
+	center: Vec3;
+	door: DoorSpec;
+	counterPos: Vec3;
+	tables: Vec3[];
+	coolerPos: Vec3;
+	socialSlots: Array<{ pos: Vec3; facingYaw: number; tableIndex: number }>;
+	vantagePos: Vec3;
+	vantageLookAt: Vec3;
+}
+
 export interface FloorLayout {
 	lobby: {
 		minX: number;
@@ -172,6 +188,7 @@ export interface FloorLayout {
 	bossOffice: BossOfficeSpec;
 	weaponsRoom: WeaponsRoomSpec;
 	conferenceRoom: ConferenceRoomSpec;
+	coffeeRoom: CoffeeRoomSpec;
 	corridor: {
 		minX: number;
 		maxX: number;
@@ -266,14 +283,15 @@ export function buildFloorLayout(
 	const walls: WallSegment[] = [];
 
 	const numRows = Math.ceil(entries.length / 2);
-	const corrEndZ = corrStartZ - numRows * roomSpacingZ - 3.6;
+	const coffeeOffsetZ = 8.2; // Leaves clean room for the Coffee Room off East corridor north of Lobby
+	const corrEndZ = corrStartZ - coffeeOffsetZ - numRows * roomSpacingZ - 3.6;
 
 	// Build each project room paired West / East along main clinical white corridor
 	for (let i = 0; i < entries.length; i++) {
 		const [id, bucket] = entries[i]!;
 		const row = Math.floor(i / 2);
 		const side: "west" | "east" = i % 2 === 0 ? "west" : "east";
-		const roomCenterZ = corrStartZ - 8.2 - row * roomSpacingZ;
+		const roomCenterZ = corrStartZ - 16.4 - row * roomSpacingZ;
 
 		// Expand room width when project has >4 agents (additional diamond clusters)
 		const numClusters = Math.max(1, Math.ceil((bucket.agents.length + 1) / 4));
@@ -488,14 +506,117 @@ export function buildFloorLayout(
 		});
 	}
 
-	// Build corridor continuous side-wall segments between room doors
+	// --- Severance Coffee Room / Break Lounge off East side of corridor north of Lobby ---
+	const coffeeMinX = corrHalfX + WALL_THICKNESS;
+	const coffeeMaxX = coffeeMinX + 8.6;
+	const coffeeMaxZ = corrStartZ - 0.8; // -5.8 (clear of Boss's Office north wall -4.82)
+	const coffeeMinZ = coffeeMaxZ - 8.2; // -14.0 (clear of Room 0 maxZ -15.7)
+	const coffeeCenterZ = (coffeeMinZ + coffeeMaxZ) * 0.5;
+	const coffeeCeilingY = 3.25;
+	const coffeeDoorHalf = DOOR_WIDTH * 0.5;
+	const coffeeWallX = corrHalfX + WALL_THICKNESS / 2;
+	// Outer Coffee Room walls (East, North, South)
+	addWall(walls, colliders, coffeeMaxX + WALL_THICKNESS / 2, coffeeCenterZ, WALL_THICKNESS, coffeeCeilingY, coffeeMaxZ - coffeeMinZ + WALL_THICKNESS * 2, "room");
+	addWall(walls, colliders, (coffeeMinX + coffeeMaxX) * 0.5, coffeeMinZ - WALL_THICKNESS / 2, coffeeMaxX - coffeeMinX, coffeeCeilingY, WALL_THICKNESS, "room");
+	addWall(walls, colliders, (coffeeMinX + coffeeMaxX) * 0.5, coffeeMaxZ + WALL_THICKNESS / 2, coffeeMaxX - coffeeMinX, coffeeCeilingY, WALL_THICKNESS, "room");
+	// Corridor-facing West wall split around open 1.8m portal + lintel
+	const coffeeNorthSeg = coffeeCenterZ - coffeeDoorHalf - coffeeMinZ;
+	if (coffeeNorthSeg > 0.1) {
+		addWall(walls, colliders, coffeeWallX, coffeeMinZ + coffeeNorthSeg * 0.5, WALL_THICKNESS, coffeeCeilingY, coffeeNorthSeg, "room");
+	}
+	const coffeeSouthSeg = coffeeMaxZ - (coffeeCenterZ + coffeeDoorHalf);
+	if (coffeeSouthSeg > 0.1) {
+		addWall(walls, colliders, coffeeWallX, coffeeCenterZ + coffeeDoorHalf + coffeeSouthSeg * 0.5, WALL_THICKNESS, coffeeCeilingY, coffeeSouthSeg, "room");
+	}
+	walls.push({
+		cx: coffeeWallX,
+		cz: coffeeCenterZ,
+		width: WALL_THICKNESS,
+		height: coffeeCeilingY - DOOR_HEIGHT,
+		depth: DOOR_WIDTH + 0.04,
+		kind: "room",
+	});
+	// Counter, two bistro tables, and corner water cooler colliders
+	const coffeeCounterPos = { x: coffeeMaxX - 0.58, y: 0, z: coffeeCenterZ };
+	colliders.push({
+		minX: coffeeMaxX - 1.05,
+		maxX: coffeeMaxX - 0.1,
+		minZ: coffeeCenterZ - 2.6,
+		maxZ: coffeeCenterZ + 2.6,
+		label: "coffee-counter",
+	});
+	const coffeeTableA = { x: coffeeMinX + 3.0, y: 0, z: coffeeCenterZ - 1.7 };
+	const coffeeTableB = { x: coffeeMinX + 3.0, y: 0, z: coffeeCenterZ + 1.7 };
+	for (const tbl of [coffeeTableA, coffeeTableB]) {
+		colliders.push({
+			minX: tbl.x - 0.56,
+			maxX: tbl.x + 0.56,
+			minZ: tbl.z - 0.56,
+			maxZ: tbl.z + 0.56,
+			label: "coffee-table",
+		});
+	}
+	const coffeeCoolerPos = { x: coffeeMinX + 0.72, y: 0, z: coffeeMinZ + 0.72 };
+	colliders.push({
+		minX: coffeeCoolerPos.x - 0.38,
+		maxX: coffeeCoolerPos.x + 0.38,
+		minZ: coffeeCoolerPos.z - 0.38,
+		maxZ: coffeeCoolerPos.z + 0.38,
+		label: "water-cooler",
+	});
+	const slotRadius = 1.05;
+	const mkSlot = (tbl: Vec3, tableIndex: number, ang: number) => ({
+		pos: { x: tbl.x + Math.sin(ang) * slotRadius, y: 0, z: tbl.z + Math.cos(ang) * slotRadius },
+		facingYaw: ang + Math.PI,
+		tableIndex,
+	});
+	const coffeeSocialSlots = [
+		mkSlot(coffeeTableA, 0, Math.PI * 0.25),
+		mkSlot(coffeeTableA, 0, -Math.PI * 0.55),
+		mkSlot(coffeeTableA, 0, Math.PI * 0.92),
+		mkSlot(coffeeTableB, 1, Math.PI * 0.75),
+		mkSlot(coffeeTableB, 1, -Math.PI * 0.45),
+		mkSlot(coffeeTableB, 1, Math.PI * 0.08),
+	];
+	const coffeeRoom: CoffeeRoomSpec = {
+		minX: coffeeMinX,
+		maxX: coffeeMaxX,
+		minZ: coffeeMinZ,
+		maxZ: coffeeMaxZ,
+		ceilingY: coffeeCeilingY,
+		center: { x: (coffeeMinX + coffeeMaxX) * 0.5, y: 0, z: coffeeCenterZ },
+		door: {
+			roomId: "coffee-room",
+			project: "COFFEE ROOM",
+			pos: { x: corrHalfX, y: 0, z: coffeeCenterZ },
+			normalX: -1,
+			normalZ: 0,
+			yaw: -Math.PI / 2,
+			width: DOOR_WIDTH,
+			height: DOOR_HEIGHT,
+			signPos: { x: corrHalfX - 0.06, y: 2.58, z: coffeeCenterZ },
+			approachPos: { x: corrHalfX - 1.4, y: 0, z: coffeeCenterZ },
+		},
+		counterPos: coffeeCounterPos,
+		tables: [coffeeTableA, coffeeTableB],
+		coolerPos: coffeeCoolerPos,
+		socialSlots: coffeeSocialSlots,
+		vantagePos: { x: coffeeMinX + 1.0, y: 0, z: coffeeMaxZ - 1.15 },
+		vantageLookAt: { x: coffeeMaxX - 1.6, y: 1.05, z: coffeeCenterZ - 0.6 },
+	};
+
+	// Build corridor continuous side-wall segments between room portals (including East Coffee Room opening)
 	for (const side of ["west", "east"] as const) {
-		const sideRooms = rooms
+		const openings = rooms
 			.filter((r) => r.side === side)
-			.sort((a, b) => b.maxZ - a.maxZ); // nearest lobby first (larger Z)
+			.map((r) => ({ minZ: r.minZ, maxZ: r.maxZ }));
+		if (side === "east") {
+			openings.push({ minZ: coffeeMinZ, maxZ: coffeeMaxZ });
+		}
+		openings.sort((a, b) => b.maxZ - a.maxZ); // nearest lobby first (larger Z)
 		const wx = side === "west" ? -corrHalfX - WALL_THICKNESS / 2 : corrHalfX + WALL_THICKNESS / 2;
 		let cursorZ = corrStartZ;
-		for (const r of sideRooms) {
+		for (const r of openings) {
 			const gapLen = cursorZ - r.maxZ;
 			if (gapLen > 0.05) {
 				addWall(walls, colliders, wx, r.maxZ + gapLen * 0.5, WALL_THICKNESS, CORRIDOR_CEILING_Y, gapLen, "corridor");
@@ -744,7 +865,7 @@ export function buildFloorLayout(
 
 	// Overall world bounds
 	let minX = weaponsMinX;
-	let maxX = bossMaxX;
+	let maxX = Math.max(bossMaxX, coffeeMaxX);
 	for (const r of rooms) {
 		minX = Math.min(minX, r.minX);
 		maxX = Math.max(maxX, r.maxX);
@@ -772,6 +893,7 @@ export function buildFloorLayout(
 		bossOffice,
 		weaponsRoom,
 		conferenceRoom,
+		coffeeRoom,
 		corridor: {
 			minX: -corrHalfX,
 			maxX: corrHalfX,
@@ -902,17 +1024,26 @@ export function isOccludedByWall(
 	x2: number,
 	z2: number,
 ): boolean {
-	const r1 = findRoomContaining(layout, x1, z1);
-	const r2 = findRoomContaining(layout, x2, z2);
-	if (r1 && r2) return r1.id !== r2.id;
-	// If inside corridor and agent is in corridor, unobstructed
-	if (!r1 && !r2) return false;
+	const zoneOf = (x: number, z: number): { id: string; door: DoorSpec } | null => {
+		const r = findRoomContaining(layout, x, z);
+		if (r) return { id: r.id, door: r.door };
+		if (isInsideCoffeeRoom(layout, x, z)) return { id: "coffee-room", door: layout.coffeeRoom.door };
+		if (isInsideBossOffice(layout, x, z)) return { id: "boss-office", door: layout.bossOffice.door };
+		if (isInsideWeaponsRoom(layout, x, z)) return { id: "weapons-room", door: layout.weaponsRoom.door };
+		if (isInsideConferenceRoom(layout, x, z)) return { id: "conference-room", door: layout.conferenceRoom.door };
+		return null;
+	};
+	const zA = zoneOf(x1, z1);
+	const zB = zoneOf(x2, z2);
+	if (zA && zB) return zA.id !== zB.id;
+	// If both are in corridor/lobby, unobstructed
+	if (!zA && !zB) return false;
 	// One is inside a room and the other is in the corridor/lobby: check doorway alignment
-	const room = r1 ?? r2;
-	if (!room) return false;
-	const otherX = r1 ? x2 : x1;
-	const otherZ = r1 ? z2 : z1;
-	const distToDoor = Math.hypot(otherX - room.door.pos.x, otherZ - room.door.pos.z);
+	const zone = zA ?? zB;
+	if (!zone) return false;
+	const otherX = zA ? x2 : x1;
+	const otherZ = zA ? z2 : z1;
+	const distToDoor = Math.hypot(otherX - zone.door.pos.x, otherZ - zone.door.pos.z);
 	return distToDoor > 2.4;
 }
 
@@ -931,10 +1062,15 @@ export function isInsideConferenceRoom(layout: FloorLayout, x: number, z: number
 	return x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ;
 }
 
+export function isInsideCoffeeRoom(layout: FloorLayout, x: number, z: number): boolean {
+	const c = layout.coffeeRoom;
+	return x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ;
+}
+
 /**
- * Pure deterministic waypoint pathfinder between a project desk and the Boss's Office desk.
- * Routes cleanly around diamond desk clusters, straight through doorways, down the corridor
- * spine, across the lobby north of the reception desk, and into the Boss's Office.
+ * Pure deterministic waypoint pathfinder between project desks, Boss's Office, and Coffee Room.
+ * Routes cleanly around diamond desk clusters, straight through open portals, down the corridor
+ * spine, and across the lobby north of the reception desk.
  */
 export function buildAgentWalkPath(
 	layout: FloorLayout,
@@ -953,6 +1089,10 @@ export function buildAgentWalkPath(
 	const toRoom = findRoomContaining(layout, toPos.x, toPos.z);
 	const fromBoss = isInsideBossOffice(layout, fromPos.x, fromPos.z);
 	const toBoss = isInsideBossOffice(layout, toPos.x, toPos.z);
+	const fromCoffee = isInsideCoffeeRoom(layout, fromPos.x, fromPos.z);
+	const toCoffee = isInsideCoffeeRoom(layout, toPos.x, toPos.z);
+	const coffeeEntryX = layout.coffeeRoom.minX + 0.85;
+	const coffeeDoorZ = layout.coffeeRoom.door.pos.z;
 
 	push(fromPos.x, fromPos.z);
 
@@ -966,6 +1106,9 @@ export function buildAgentWalkPath(
 		}
 		push(inDoorX, fromRoom.door.pos.z);
 		push(0, fromRoom.door.pos.z);
+	} else if (fromCoffee) {
+		push(coffeeEntryX, coffeeDoorZ);
+		push(0, coffeeDoorZ);
 	} else if (fromBoss) {
 		push(layout.bossOffice.door.pos.x + 0.85, 0);
 		push(layout.bossOffice.door.pos.x - 1.1, 0);
@@ -980,6 +1123,13 @@ export function buildAgentWalkPath(
 		push(2.85, 0);
 		push(layout.bossOffice.door.pos.x - 0.8, 0);
 		push(layout.bossOffice.door.pos.x + 0.85, 0);
+	} else if (toCoffee) {
+		if (fromBoss) {
+			push(2.6, layout.lobby.minZ + 0.65);
+			push(0, layout.lobby.minZ + 0.45);
+		}
+		push(0, coffeeDoorZ);
+		push(coffeeEntryX, coffeeDoorZ);
 	} else if (toRoom) {
 		if (fromBoss) {
 			push(2.6, layout.lobby.minZ + 0.65);

@@ -17,7 +17,7 @@ interface QuickJumpModalProps {
 	bossFolders: BossFolderItem[];
 	onJumpAgent: (agentId: string) => void;
 	onJumpRoom: (roomId: string) => void;
-	onJumpSpecial: (where: "lobby" | "boss" | "weapons" | "conference" | "overview" | "webui") => void;
+	onJumpSpecial: (where: "lobby" | "boss" | "weapons" | "conference" | "coffee" | "overview" | "webui") => void;
 	onCallMeeting: (room: RoomSpec) => void;
 	onOpenFolder: (agentId: string) => void;
 	onDismissFolder: (agentId: string) => void;
@@ -44,6 +44,7 @@ export function QuickJumpModal({
 			{ id: "act-webui", label: "Open Pulsar Web UI (/p/web/)", sub: "Full dashboard modal from anywhere", badge: "WEB UI", run: () => onJumpSpecial("webui") },
 			{ id: "act-overview", label: "Toggle Floor Overview (Cutaway)", sub: "Isometric roof-off view [O]", badge: "CAMERA", run: () => onJumpSpecial("overview") },
 			{ id: "room-conf", label: "Conference Room", sub: "Project meetings & live voice barge-in", badge: "ROOM", run: () => onJumpSpecial("conference") },
+			{ id: "room-coffee", label: "Coffee Room", sub: "Break lounge, melon bar & idle socializing", badge: "LOUNGE", run: () => onJumpSpecial("coffee") },
 			{ id: "room-boss", label: "Boss's Office", sub: "Manager terminal & delivered folders", badge: "ROOM", run: () => onJumpSpecial("boss") },
 			{ id: "room-weapons", label: "Weapons Room", sub: "Bat, Saw, Lumon Sidearm", badge: "ARMORY", run: () => onJumpSpecial("weapons") },
 			{ id: "room-lobby", label: "Reception Lobby", sub: "Fleet Board & elevator", badge: "ROOM", run: () => onJumpSpecial("lobby") },

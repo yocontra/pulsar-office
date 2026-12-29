@@ -653,12 +653,234 @@ export function buildArchitecture(
 		2,
 		2,
 	);
+	// Coffee Room / Break Lounge ceiling (included before ceilingBarInst batch!)
+	const coffee = layout.coffeeRoom;
+	buildCeilingGrid(
+		coffee.minX,
+		coffee.maxX,
+		coffee.minZ,
+		coffee.maxZ,
+		coffee.ceilingY,
+		lightPanelMat,
+		1.6,
+		1.6,
+		2,
+		2,
+	);
 	if (ceilingBarMatrices.length > 0) {
 		const barInst = new THREE.InstancedMesh(boxGeo, alumTrimMat, ceilingBarMatrices.length);
 		ceilingBarMatrices.forEach((m, i) => barInst.setMatrixAt(i, m));
 		barInst.instanceMatrix.needsUpdate = true;
 		ceilingGroup.add(barInst);
 	}
+
+	// --- Coffee Room / Break Lounge Architecture (terrazzo floor, espresso & melon bar, bistro tables, water cooler) ---
+	const coffeeFloorMat = new THREE.MeshStandardMaterial({
+		color: 0xd8e2dc,
+		roughness: 0.48,
+		metalness: 0.04,
+	});
+	const coffeeCreamMat = new THREE.MeshStandardMaterial({
+		color: 0xf1eee6,
+		roughness: 0.28,
+		metalness: 0.04,
+	});
+	const coffeeWalnutMat = new THREE.MeshStandardMaterial({
+		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
+		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
+		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
+		roughness: 0.44,
+		metalness: 0.04,
+	});
+	const coffeeChromeMat = new THREE.MeshStandardMaterial({
+		color: 0xd8dde0,
+		roughness: 0.14,
+		metalness: 0.92,
+	});
+	const coffeeMugMat = new THREE.MeshStandardMaterial({
+		color: 0xf2f7f4,
+		roughness: 0.22,
+		metalness: 0.02,
+	});
+	const melonMat = new THREE.MeshStandardMaterial({
+		color: 0x3ec27a,
+		roughness: 0.32,
+		metalness: 0.0,
+	});
+	const coffeeLedMat = new THREE.MeshStandardMaterial({
+		color: 0x1bf2a8,
+		emissive: 0x1bf2a8,
+		emissiveIntensity: 2.2,
+		roughness: 0.2,
+	});
+	const jugMat = new THREE.MeshPhysicalMaterial({
+		color: 0x5eb8e8,
+		roughness: 0.08,
+		metalness: 0.06,
+		clearcoat: 1.0,
+		clearcoatRoughness: 0.05,
+		side: THREE.FrontSide,
+		envMapIntensity: 2.2,
+	});
+	disposables.push(coffeeFloorMat, coffeeCreamMat, coffeeWalnutMat, coffeeChromeMat, coffeeMugMat, melonMat, coffeeLedMat, jugMat);
+
+	const coffeeFloor = new THREE.Mesh(
+		new THREE.PlaneGeometry(coffee.maxX - coffee.minX + 0.3, coffee.maxZ - coffee.minZ + 0.3),
+		coffeeFloorMat,
+	);
+	coffeeFloor.rotation.x = -Math.PI / 2;
+	coffeeFloor.position.set(coffee.center.x, 0.002, coffee.center.z);
+	coffeeFloor.receiveShadow = true;
+	group.add(coffeeFloor);
+
+	// Espresso & Melon Bar counter along east wall
+	const counterBase = new THREE.Mesh(boxGeo, coffeeWalnutMat);
+	counterBase.scale.set(0.76, 0.9, 5.0);
+	counterBase.position.set(coffee.counterPos.x, 0.45, coffee.counterPos.z);
+	counterBase.castShadow = true;
+	counterBase.receiveShadow = true;
+	group.add(counterBase);
+	const counterTop = new THREE.Mesh(boxGeo, coffeeCreamMat);
+	counterTop.scale.set(0.86, 0.055, 5.14);
+	counterTop.position.set(coffee.counterPos.x - 0.02, 0.927, coffee.counterPos.z);
+	counterTop.castShadow = true;
+	counterTop.receiveShadow = true;
+	group.add(counterTop);
+
+	// Vintage brushed-chrome espresso machine on counter
+	const espZ = coffee.counterPos.z - 0.85;
+	const espX = coffee.counterPos.x;
+	const espBody = new THREE.Mesh(boxGeo, coffeeChromeMat);
+	espBody.scale.set(0.38, 0.42, 0.56);
+	espBody.position.set(espX + 0.06, 1.165, espZ);
+	espBody.castShadow = true;
+	group.add(espBody);
+	const espDrip = new THREE.Mesh(boxGeo, baseboardMat);
+	espDrip.scale.set(0.18, 0.04, 0.52);
+	espDrip.position.set(espX - 0.14, 0.975, espZ);
+	group.add(espDrip);
+	const espLed = new THREE.Mesh(boxGeo, coffeeLedMat);
+	espLed.scale.set(0.02, 0.025, 0.05);
+	espLed.position.set(espX - 0.135, 1.29, espZ - 0.18);
+	group.add(espLed);
+
+	// Severance Melon Bar serving platter + instanced emerald melon cubes
+	const platterGeo = new THREE.CylinderGeometry(0.28, 0.24, 0.025, 24);
+	const cubeGeo = new THREE.BoxGeometry(0.052, 0.048, 0.052);
+	disposables.push(platterGeo, cubeGeo);
+	const platter = new THREE.Mesh(platterGeo, coffeeCreamMat);
+	platter.position.set(coffee.counterPos.x - 0.04, 0.968, coffee.counterPos.z + 1.15);
+	platter.receiveShadow = true;
+	group.add(platter);
+	const melonInst = new THREE.InstancedMesh(cubeGeo, melonMat, 9);
+	const mDummy = new THREE.Object3D();
+	for (let i = 0; i < 9; i++) {
+		const ang = (i / 8) * Math.PI * 2;
+		const rad = i === 8 ? 0 : 0.135;
+		mDummy.position.set(
+			coffee.counterPos.x - 0.04 + Math.cos(ang) * rad,
+			1.005,
+			coffee.counterPos.z + 1.15 + Math.sin(ang) * rad,
+		);
+		mDummy.rotation.set(0, ang, 0);
+		mDummy.scale.setScalar(1);
+		mDummy.updateMatrix();
+		melonInst.setMatrixAt(i, mDummy.matrix);
+	}
+	melonInst.instanceMatrix.needsUpdate = true;
+	group.add(melonInst);
+
+	// Floating walnut wall shelf behind espresso counter + instanced ceramic mugs (shelf + tables)
+	const shelf = new THREE.Mesh(boxGeo, coffeeWalnutMat);
+	shelf.scale.set(0.24, 0.036, 3.6);
+	shelf.position.set(coffee.maxX - 0.13, 1.72, coffee.counterPos.z);
+	group.add(shelf);
+
+	const mugGeo = new THREE.CylinderGeometry(0.042, 0.038, 0.095, 14);
+	disposables.push(mugGeo);
+	const mugMatrices: THREE.Matrix4[] = [];
+	const pushMug = (mx: number, my: number, mz: number) => {
+		mDummy.position.set(mx, my, mz);
+		mDummy.rotation.set(0, 0, 0);
+		mDummy.scale.setScalar(1);
+		mDummy.updateMatrix();
+		mugMatrices.push(mDummy.matrix.clone());
+	};
+	for (let i = 0; i < 6; i++) {
+		pushMug(coffee.maxX - 0.15, 1.786, coffee.counterPos.z - 1.3 + i * 0.52);
+	}
+
+	// Framed wall sign above Coffee Room counter
+	const crCanvas = document.createElement("canvas");
+	crCanvas.width = 768;
+	crCanvas.height = 192;
+	const crCtx = crCanvas.getContext("2d")!;
+	crCtx.fillStyle = "#0a221d";
+	crCtx.fillRect(0, 0, 768, 192);
+	crCtx.strokeStyle = "#b89448";
+	crCtx.lineWidth = 6;
+	crCtx.strokeRect(10, 10, 748, 172);
+	crCtx.fillStyle = "#f2f7f4";
+	crCtx.font = '700 42px "SF Pro Display", Helvetica, Arial, sans-serif';
+	crCtx.textAlign = "center";
+	crCtx.fillText("LUMON REFRESHMENTS", 384, 86);
+	crCtx.fillStyle = "#9fe6cb";
+	crCtx.font = '500 22px "SF Mono", Menlo, monospace';
+	crCtx.fillText("ENJOY EACH SIP EQUALLY", 384, 134);
+	const crTex = new THREE.CanvasTexture(crCanvas);
+	crTex.colorSpace = THREE.SRGBColorSpace;
+	disposables.push(crTex);
+	const crMat = new THREE.MeshStandardMaterial({
+		map: crTex,
+		emissiveMap: crTex,
+		emissive: 0xffffff,
+		emissiveIntensity: 0.35,
+		roughness: 0.4,
+	});
+	disposables.push(crMat);
+	const crSign = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.65), crMat);
+	crSign.position.set(coffee.maxX - 0.03, 2.28, coffee.counterPos.z);
+	crSign.rotation.y = -Math.PI / 2;
+	group.add(crSign);
+
+	// Two mid-century round walnut bistro tables with chrome pedestals & ceramic mugs
+	const bTopGeo = new THREE.CylinderGeometry(0.52, 0.50, 0.042, 28);
+	const bPoleGeo = new THREE.CylinderGeometry(0.036, 0.042, 0.72, 16);
+	const bBaseGeo = new THREE.CylinderGeometry(0.28, 0.31, 0.028, 22);
+	disposables.push(bTopGeo, bPoleGeo, bBaseGeo);
+	for (const tbl of coffee.tables) {
+		const top = new THREE.Mesh(bTopGeo, coffeeWalnutMat);
+		top.position.set(tbl.x, 0.76, tbl.z);
+		top.castShadow = true;
+		top.receiveShadow = true;
+		group.add(top);
+		const pole = new THREE.Mesh(bPoleGeo, coffeeChromeMat);
+		pole.position.set(tbl.x, 0.38, tbl.z);
+		group.add(pole);
+		const base = new THREE.Mesh(bBaseGeo, coffeeChromeMat);
+		base.position.set(tbl.x, 0.014, tbl.z);
+		group.add(base);
+		pushMug(tbl.x + 0.16, 0.828, tbl.z - 0.12);
+		pushMug(tbl.x - 0.18, 0.828, tbl.z + 0.14);
+	}
+	if (mugMatrices.length > 0) {
+		const mugInst = new THREE.InstancedMesh(mugGeo, coffeeMugMat, mugMatrices.length);
+		mugMatrices.forEach((m, i) => mugInst.setMatrixAt(i, m));
+		mugInst.instanceMatrix.needsUpdate = true;
+		group.add(mugInst);
+	}
+
+	// Corner water cooler (white cabinet + glossy azure jug)
+	const coolerBody = new THREE.Mesh(boxGeo, coffeeCreamMat);
+	coolerBody.scale.set(0.36, 0.96, 0.36);
+	coolerBody.position.set(coffee.coolerPos.x, 0.48, coffee.coolerPos.z);
+	coolerBody.castShadow = true;
+	group.add(coolerBody);
+	const jugGeo = new THREE.CylinderGeometry(0.145, 0.145, 0.44, 18);
+	disposables.push(jugGeo);
+	const jug = new THREE.Mesh(jugGeo, jugMat);
+	jug.position.set(coffee.coolerPos.x, 1.18, coffee.coolerPos.z);
+	group.add(jug);
 	const confFloor = new THREE.Mesh(
 		new THREE.PlaneGeometry(conf.maxX - conf.minX + 0.3, conf.maxZ - conf.minZ + 0.3),
 		bossCarpetMat,
@@ -1607,11 +1829,12 @@ export function buildArchitecture(
 	const portalJambGeo = new THREE.BoxGeometry(0.06, 2.36, portalDepth);
 	disposables.push(portalJambGeo);
 
-	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" | "conference" }> = [
+	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" | "conference" | "coffee" }> = [
 		...layout.rooms.map((r) => ({ spec: r.door })),
 		{ spec: boss.door, special: "boss" },
 		{ spec: weapons.door, special: "weapons" },
 		{ spec: conf.door, special: "conference" },
+		{ spec: coffee.door, special: "coffee" },
 	];
 
 	for (const { spec: d, special } of allDoors) {
@@ -1652,7 +1875,9 @@ export function buildArchitecture(
 					? "WEAPONS ROOM"
 					: special === "conference"
 						? "CONFERENCE ROOM"
-						: room!.displayName,
+						: special === "coffee"
+							? "COFFEE ROOM"
+							: room!.displayName,
 			agentCount,
 			alertCount,
 			special === "boss"
@@ -1661,9 +1886,11 @@ export function buildArchitecture(
 					? "SEVERANCE ARMORY · BAT · SAW · SIDEARM"
 					: special === "conference"
 						? "PROJECT MEETINGS · LIVE BARGE-IN VOICE"
-						: undefined,
-			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : special === "conference" ? "BOARDROOM" : undefined,
-			special === "boss" ? "brass" : special === "weapons" ? "amber" : "default",
+						: special === "coffee"
+							? "BREAK LOUNGE · IDLE SOCIAL & MELON BAR"
+							: undefined,
+			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : special === "conference" ? "BOARDROOM" : special === "coffee" ? "LOUNGE" : undefined,
+			special === "boss" ? "brass" : special === "weapons" || special === "coffee" ? "amber" : "default",
 		);
 		const sTex = new THREE.CanvasTexture(sCanvas);
 		sTex.colorSpace = THREE.SRGBColorSpace;
@@ -1752,7 +1979,8 @@ export function buildArchitecture(
 			const isSpecial =
 				dc.spec.roomId === "boss-office" ||
 				dc.spec.roomId === "weapons-room" ||
-				dc.spec.roomId === "conference-room";
+				dc.spec.roomId === "conference-room" ||
+				dc.spec.roomId === "coffee-room";
 			const room = isSpecial ? undefined : roomMap.get(dc.spec.roomId);
 			const agentCount = room?.agentCount ?? 0;
 			const alertCount = room?.alertCount ?? 0;

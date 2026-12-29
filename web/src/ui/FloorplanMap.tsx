@@ -11,6 +11,7 @@ interface FloorplanMapProps {
 	onTeleportBoss: () => void;
 	onTeleportWeaponsRoom: () => void;
 	onTeleportConference: () => void;
+	onTeleportCoffee: () => void;
 	onTeleportRoom: (roomId: string) => void;
 	onTeleportAgent: (agentId: string) => void;
 	onCallMeeting: (room: RoomSpec) => void;
@@ -27,6 +28,7 @@ export function FloorplanMap({
 	onTeleportBoss,
 	onTeleportWeaponsRoom,
 	onTeleportConference,
+	onTeleportCoffee,
 	onTeleportRoom,
 	onTeleportAgent,
 	onCallMeeting,
@@ -86,6 +88,30 @@ export function FloorplanMap({
 								fontWeight={700}
 							>
 								CONFERENCE ROOM
+							</text>
+						</g>
+
+						{/* Coffee Room / Break Lounge off East corridor */}
+						<g className="floorplan-room" onClick={onTeleportCoffee}>
+							<rect
+								x={toX(layout.coffeeRoom.minX)}
+								y={toY(layout.coffeeRoom.minZ)}
+								width={layout.coffeeRoom.maxX - layout.coffeeRoom.minX}
+								height={layout.coffeeRoom.maxZ - layout.coffeeRoom.minZ}
+								fill="#2a2417"
+								stroke="#e2ba6e"
+								strokeWidth={0.18}
+							/>
+							<text
+								x={toX(layout.coffeeRoom.center.x)}
+								y={toY(layout.coffeeRoom.center.z + 0.25)}
+								textAnchor="middle"
+								fill="#f7e5bc"
+								fontSize={0.85}
+								fontFamily="SF Mono, monospace"
+								fontWeight={700}
+							>
+								COFFEE ROOM
 							</text>
 						</g>
 
