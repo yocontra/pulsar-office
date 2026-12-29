@@ -223,7 +223,7 @@ export class SpatialAudio {
 	}
 
 	/** Play spatialized TTS AudioBuffer from an agent's exact 3D desk location. */
-	async playVoiceBuffer(agentId: string, pos: Vec3, audioBytes: ArrayBuffer): Promise<void> {
+	async playVoiceBuffer(agentId: string, pos: Vec3, audioBytes: ArrayBuffer, pitchRate = 1.0): Promise<void> {
 		this.unlock();
 		if (!this.ctx || !this.master) return;
 		this.stopCurrentVoice();
@@ -233,6 +233,7 @@ export class SpatialAudio {
 		const decoded = await this.ctx.decodeAudioData(audioBytes.slice(0));
 		const src = this.ctx.createBufferSource();
 		src.buffer = decoded;
+		src.playbackRate.value = Math.max(0.92, Math.min(1.08, pitchRate));
 		src.connect(ch.analyser);
 
 		// Slight ducking of ambient hum during voice

@@ -9,7 +9,7 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 
-export type ActorLocomotion = "seated" | "walking-to-boss" | "at-boss-desk" | "sprinting-back" | "in-meeting";
+export type ActorLocomotion = "seated" | "walking-to-boss" | "at-boss-desk" | "sprinting-back" | "in-meeting" | "subagent-huddle";
 
 interface BoneRef {
 	bone: THREE.Bone;
@@ -61,6 +61,7 @@ export interface AgentCharacterSystem {
 	moveToConferenceSeats(agentIds: string[], layout: FloorLayout): void;
 	returnFromConference(agentIds: string[]): void;
 	setMeetingSpeaker(speakerId: string | null, lookAtPlayer: boolean): void;
+	syncSubagentHuddle(leadAgent: OfficeAgent | null, layout: FloorLayout, meetingActive: boolean): Array<{ seatIndex: number; label: string; colorHex?: number }>;
 	update(
 		dt: number,
 		elapsed: number,
@@ -256,6 +257,120 @@ function buildFallbackActor(): THREE.Group {
 	return g;
 }
 
+const SUIT_PALETTES = [
+	0x3f474d, // Charcoal
+	0x2c3c54, // Midnight navy
+	0x592c34, // Burgundy wool
+	0x2b4538, // Forest tweed
+	0x4d3c2e, // Espresso brown
+	0x24464c, // Petrol teal
+	0x43354b, // Plum slate
+	0x6e5f4b, // Warm camel
+	0x464a4f, // Graphite
+	0x2f3352, // Deep indigo
+];
+
+const LANYARD_COLORS = [0x5ef2c2, 0x74b9ff, 0xffbe5c, 0xff6b81, 0xa29bfe, 0x55efc4];
+
+function seededHash(s: string): number {
+	let h = 2166136261;
+	for (let i = 0; i < s.length; i++) {
+		h ^= s.charCodeAt(i);
+		h = Math.imul(h, 16777619);
+	}
+	return h >>> 0;
+}
+
+/**
+ * Give every agent a unique executive look:
+ *  - Cloned clothing materials (never mutates shared GLTF mats) tinted with one of 10 corporate suit palettes
+ *  - Subtle stature variation (height 0.96..1.04)
+ *  - Deterministic brass/tortoise eyeglasses (~45% of agents) attached to Bip01 Head
+ *  - Project-coded Lumon lanyard & white ID badge attached to Bip01 Spine2
+ */
+function applyUniqueAppearance(
+	modelRoot: THREE.Object3D,
+	bones: Map<string, BoneRef>,
+	seed: number,
+	projectSeed: number,
+	isSubagent = false,
+): void {
+	const suitTint = new THREE.Color(isSubagent ? 0x224a52 : SUIT_PALETTES[seed % SUIT_PALETTES.length]!);
+	const lanyardHex = isSubagent ? 0x5ce1e6 : LANYARD_COLORS[projectSeed % LANYARD_COLORS.length]!;
+
+	modelRoot.traverse((obj) => {
+		if (!(obj as THREE.Mesh).isMesh) return;
+		const m = obj as THREE.Mesh;
+		const isArray = Array.isArray(m.material);
+		const origMats = isArray ? (m.material as THREE.Material[]) : [m.material as THREE.Material];
+		const clonedMats = origMats.map((mat) => {
+			if (!(mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) return mat;
+			const std = (mat as THREE.MeshStandardMaterial).clone();
+			const ml = std.name.toLowerCase();
+			if (ml.includes("opacity") || ml.includes("hair")) {
+				std.alphaTest = 0.42;
+				std.transparent = false;
+				std.side = THREE.DoubleSide;
+				std.roughness = 0.72;
+			} else if (ml.includes("glasses")) {
+				std.transparent = true;
+				std.opacity = 0.35;
+				std.roughness = 0.08;
+			} else if (ml.includes("head") || ml.includes("skin") || ml.includes("face") || ml.includes("eye")) {
+				std.roughness = 0.54;
+				std.metalness = 0.0;
+			} else {
+				std.roughness = 0.78;
+				std.metalness = 0.04;
+				std.envMapIntensity = 0.65;
+				std.color.lerp(suitTint, isSubagent ? 0.58 : 0.42).multiplyScalar(1.16);
+			}
+			return std;
+		});
+		m.material = isArray ? clonedMats : clonedMats[0]!;
+	});
+
+	// Subtle stature differentiation
+	const hScale = isSubagent ? 0.96 : 0.96 + ((seed >>> 3) % 9) * 0.01;
+	const wScale = isSubagent ? 0.96 : 0.97 + ((seed >>> 7) % 7) * 0.01;
+	modelRoot.scale.set(wScale, hScale, wScale);
+
+	// Optional brass/tortoise eyeglasses (~45% of agents)
+	const headBone = getBone(bones, "Bip01 Head");
+	if (headBone && ((seed >>> 13) % 100) < 45) {
+		const frameColor = seed % 2 === 0 ? 0xb89448 : 0x3b2618;
+		const frameMat = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.28, metalness: 0.78 });
+		const glasses = new THREE.Group();
+		glasses.name = "UniqueGlasses";
+		for (const side of [-0.032, 0.032]) {
+			const rim = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.0028, 6, 16), frameMat);
+			rim.position.set(side, 0, 0);
+			glasses.add(rim);
+		}
+		const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.003, 0.003), frameMat);
+		glasses.add(bridge);
+		glasses.position.set(0.095, 0.0, 0.098);
+		// Position cleanly in local Bip01 space by measuring approximate forward eye offset
+		glasses.position.set(0.08, 0.0, 0.0);
+		headBone.bone.add(glasses);
+	}
+
+	// Color-coded Lumon lanyard & white ID badge on chest
+	const spine2 = getBone(bones, "Bip01 Spine2") ?? getBone(bones, "Bip01 Spine1");
+	if (spine2) {
+		const lanyard = new THREE.Group();
+		lanyard.name = "LumonLanyard";
+		const strapMat = new THREE.MeshStandardMaterial({ color: lanyardHex, roughness: 0.65 });
+		const badgeMat = new THREE.MeshStandardMaterial({ color: 0xf4f7f5, roughness: 0.45 });
+		const badge = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.08, 0.008), badgeMat);
+		badge.position.set(0, -0.02, 0.125);
+		const strip = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.016, 0.009), strapMat);
+		strip.position.set(0, 0.012, 0.126);
+		lanyard.add(badge, strip);
+		spine2.bone.add(lanyard);
+	}
+}
+
 export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem {
 	const group = new THREE.Group();
 	group.name = "LumonAgents";
@@ -300,32 +415,6 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 					m.receiveShadow = true;
 					// Prevent frustum-culling disappearance on skinned characters when seated
 					m.frustumCulled = false;
-					const mats = Array.isArray(m.material) ? m.material : [m.material];
-					for (const mat of mats) {
-						if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-							const std = mat as THREE.MeshStandardMaterial;
-							const ml = std.name.toLowerCase();
-							if (ml.includes("opacity")) {
-								std.alphaTest = 0.42;
-								std.transparent = false;
-								std.side = THREE.DoubleSide;
-								std.roughness = 0.72;
-							} else if (ml.includes("glasses")) {
-								std.transparent = true;
-								std.opacity = 0.35;
-								std.roughness = 0.08;
-							} else if (ml.includes("head")) {
-								std.roughness = 0.58;
-								std.metalness = 0.0;
-							} else {
-								std.roughness = 0.74;
-								std.metalness = 0.04;
-								std.envMapIntensity = 0.75;
-								// Lift crushed blacks in dark wool suits so jacket folds & lapels read clearly
-								std.color.multiplyScalar(1.22);
-							}
-						}
-					}
 				}
 				if ((obj as THREE.Bone).isBone) {
 					bones.set(normBone(obj.name), {
@@ -336,6 +425,13 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 					});
 				}
 			});
+			applyUniqueAppearance(
+				modelRoot,
+				bones,
+				agent.appearanceSeed ?? seededHash(agent.id),
+				seededHash(agent.project),
+				false,
+			);
 			// Measure exact rest-pose limb directions directly from live skeleton hierarchy
 			modelRoot.updateMatrixWorld(true);
 			const bp = new THREE.Vector3();
@@ -543,7 +639,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			// Handle locomotion movement along waypoint path (walk to Boss's Office or SPRINT back!)
 			const isMoving = actor.locomotion === "walking-to-boss" || actor.locomotion === "sprinting-back";
 			const isAtBoss = actor.locomotion === "at-boss-desk";
-			const isInMeeting = actor.locomotion === "in-meeting";
+			const isInMeeting = actor.locomotion === "in-meeting" || actor.locomotion === "subagent-huddle";
 			if (isMoving) {
 				const sprinting = actor.locomotion === "sprinting-back";
 				const speed = sprinting ? 4.6 : 1.95;
@@ -841,6 +937,55 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			actor.badgeSprite.material.opacity = fade;
 			actor.badgeSprite.visible = fade > 0.05 && (isAlert || isMoving || dist < 10.5);
 		}
+
+		// Pose active Subagent NPCs seated and typing rapidly on their Conference Room laptops
+		for (const sub of subagentActors) {
+			if (sub.bones.size === 0) continue;
+			const lThigh = getBone(sub.bones, "Bip01 L Thigh");
+			const rThigh = getBone(sub.bones, "Bip01 R Thigh");
+			const lCalf = getBone(sub.bones, "Bip01 L Calf");
+			const rCalf = getBone(sub.bones, "Bip01 R Calf");
+			const spine1 = getBone(sub.bones, "Bip01 Spine1");
+			const lUpper = getBone(sub.bones, "Bip01 L UpperArm");
+			const rUpper = getBone(sub.bones, "Bip01 R UpperArm");
+			const lFore = getBone(sub.bones, "Bip01 L Forearm");
+			const rFore = getBone(sub.bones, "Bip01 R Forearm");
+			if (lThigh) {
+				tmpDir.set(0.06, 0.02, 0.99).normalize();
+				aimBoneInModelSpace(lThigh, sub.modelRoot, tmpDir, 1.0);
+			}
+			if (rThigh) {
+				tmpDir.set(-0.06, 0.02, 0.99).normalize();
+				aimBoneInModelSpace(rThigh, sub.modelRoot, tmpDir, 1.0);
+			}
+			if (lCalf) {
+				tmpDir.set(0.02, -0.99, 0.08).normalize();
+				aimBoneInModelSpace(lCalf, sub.modelRoot, tmpDir, 1.0);
+			}
+			if (rCalf) {
+				tmpDir.set(-0.02, -0.99, 0.08).normalize();
+				aimBoneInModelSpace(rCalf, sub.modelRoot, tmpDir, 1.0);
+			}
+			applyModelSpaceEulerOffset(spine1, sub.modelRoot, 0.08 + Math.sin(elapsed * 2.1 + sub.phase) * 0.015, 0, 0);
+			const lTap = Math.sin(elapsed * 11.5 + sub.phase) * 0.06;
+			const rTap = Math.sin(elapsed * 12.8 + sub.phase + 1.9) * 0.06;
+			if (lUpper) {
+				tmpDir.set(0.18, -0.82, 0.54).normalize();
+				aimBoneInModelSpace(lUpper, sub.modelRoot, tmpDir, 1.0);
+			}
+			if (rUpper) {
+				tmpDir.set(-0.18, -0.82, 0.54).normalize();
+				aimBoneInModelSpace(rUpper, sub.modelRoot, tmpDir, 1.0);
+			}
+			if (lFore) {
+				tmpDir.set(-0.22, -0.20 + lTap, 0.95).normalize();
+				aimBoneInModelSpace(lFore, sub.modelRoot, tmpDir, 1.0);
+			}
+			if (rFore) {
+				tmpDir.set(0.22, -0.20 + rTap, 0.95).normalize();
+				aimBoneInModelSpace(rFore, sub.modelRoot, tmpDir, 1.0);
+			}
+		}
 	};
 
 	let meetingSpeakerId: string | null = null;
@@ -881,7 +1026,164 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		meetingLookAtPlayer = lookAtPlayer;
 	};
 
+	// --- Subagent Laptop Huddle NPCs seated in Conference Room with their lead agent ---
+	const subagentGroup = new THREE.Group();
+	subagentGroup.name = "ConferenceSubagents";
+	group.add(subagentGroup);
+	let huddleKey = "";
+	let currentHuddleLeadId: string | null = null;
+	const subagentActors: Array<{ root: THREE.Group; modelRoot: THREE.Object3D; bones: Map<string, BoneRef>; phase: number }> = [];
+
+	const clearSubagentNpcs = () => {
+		while (subagentGroup.children.length > 0) {
+			subagentGroup.remove(subagentGroup.children[0]!);
+		}
+		subagentActors.length = 0;
+	};
+
+	const syncSubagentHuddle: AgentCharacterSystem["syncSubagentHuddle"] = (leadAgent, layout, meetingActive) => {
+		if (meetingActive || !leadAgent || leadAgent.subagentsRunning <= 0) {
+			if (currentHuddleLeadId) {
+				const prev = actors.get(currentHuddleLeadId);
+				if (prev && prev.locomotion === "subagent-huddle") {
+					prev.locomotion = "seated";
+					prev.root.position.set(prev.slot.seatPos.x, 0, prev.slot.seatPos.z);
+					prev.modelRoot.position.set(0, -0.37, 0.04);
+					prev.currentYaw = prev.slot.facingYaw;
+					prev.root.rotation.y = prev.slot.facingYaw;
+				}
+				currentHuddleLeadId = null;
+			}
+			if (huddleKey !== "") {
+				huddleKey = "";
+				clearSubagentNpcs();
+			}
+			return [];
+		}
+
+		const count = Math.min(5, leadAgent.subagentsRunning);
+		const nextKey = `${leadAgent.id}:${count}`;
+		if (nextKey === huddleKey) {
+			return [
+				{ seatIndex: 6, label: `${leadAgent.name} (LEAD)`, colorHex: 0x5ef2c2 },
+				...Array.from({ length: count }, (_, i) => ({
+					seatIndex: i,
+					label: leadAgent.subagents?.[i]?.role ?? `SUBAGENT ${i + 1}`,
+					colorHex: 0x5ce1e6,
+				})),
+			];
+		}
+
+		// Move previous lead back if changed
+		if (currentHuddleLeadId && currentHuddleLeadId !== leadAgent.id) {
+			const prev = actors.get(currentHuddleLeadId);
+			if (prev && prev.locomotion === "subagent-huddle") {
+				prev.locomotion = "seated";
+				prev.root.position.set(prev.slot.seatPos.x, 0, prev.slot.seatPos.z);
+				prev.modelRoot.position.set(0, -0.37, 0.04);
+				prev.currentYaw = prev.slot.facingYaw;
+				prev.root.rotation.y = prev.slot.facingYaw;
+			}
+		}
+
+		huddleKey = nextKey;
+		currentHuddleLeadId = leadAgent.id;
+		clearSubagentNpcs();
+
+		// Seat lead agent at North head seat of Conference Room table (slot 6)
+		const leadActor = actors.get(leadAgent.id);
+		const headSlot = layout.conferenceRoom.seatSlots[6]!;
+		if (leadActor && headSlot && leadActor.locomotion !== "walking-to-boss" && leadActor.locomotion !== "sprinting-back") {
+			leadActor.locomotion = "subagent-huddle";
+			leadActor.meetingYaw = headSlot.facingYaw;
+			leadActor.root.position.set(headSlot.pos.x, 0, headSlot.pos.z);
+			leadActor.modelRoot.position.set(0, -0.37, 0.04);
+			leadActor.currentYaw = headSlot.facingYaw;
+			leadActor.root.rotation.y = headSlot.facingYaw;
+		}
+
+		// Spawn Subagent NPCs seated around the table on laptops!
+		const laptopSeats: Array<{ seatIndex: number; label: string; colorHex?: number }> = [
+			{ seatIndex: 6, label: `${leadAgent.name} (LEAD)`, colorHex: 0x5ef2c2 },
+		];
+		for (let i = 0; i < count; i++) {
+			const s = layout.conferenceRoom.seatSlots[i]!;
+			const subInfo = leadAgent.subagents?.[i];
+			const roleLabel = subInfo?.role ?? `Subagent ${i + 1}`;
+			const gltf = assets.models.refiners[(i + leadAgent.avatarIndex + 1) % Math.max(1, assets.models.refiners.length)];
+			const root = new THREE.Group();
+			root.position.set(s.pos.x, 0, s.pos.z);
+			root.rotation.y = s.facingYaw;
+			const bones = new Map<string, BoneRef>();
+			let modelRoot: THREE.Object3D;
+			if (gltf) {
+				modelRoot = SkeletonUtils.clone(gltf.scene);
+				modelRoot.traverse((obj) => {
+					if ((obj as THREE.Mesh).isMesh) {
+						(obj as THREE.Mesh).castShadow = true;
+						(obj as THREE.Mesh).receiveShadow = true;
+						(obj as THREE.Mesh).frustumCulled = false;
+					}
+					if ((obj as THREE.Bone).isBone) {
+						bones.set(normBone(obj.name), {
+							bone: obj as THREE.Bone,
+							restQuat: obj.quaternion.clone(),
+							restPos: obj.position.clone(),
+							restDirModel: null,
+						});
+					}
+				});
+				applyUniqueAppearance(modelRoot, bones, seededHash(`${leadAgent.id}-sub-${i}`), seededHash(leadAgent.project), true);
+				modelRoot.updateMatrixWorld(true);
+				const bp = new THREE.Vector3();
+				const cp = new THREE.Vector3();
+				for (const [bName, cName] of Object.entries(CHILD_HINT)) {
+					const bRef = getBone(bones, bName);
+					const cRef = getBone(bones, cName);
+					if (bRef && cRef) {
+						bRef.bone.getWorldPosition(bp);
+						cRef.bone.getWorldPosition(cp);
+						const dir = cp.sub(bp);
+						if (dir.lengthSq() > 1e-6) bRef.restDirModel = dir.normalize();
+					}
+				}
+				modelRoot.position.set(0, -0.37, 0.04);
+			} else {
+				modelRoot = buildFallbackActor();
+			}
+			root.add(modelRoot);
+
+			// Compact cyan SUBAGENT floating badge
+			const bc = document.createElement("canvas");
+			bc.width = 384;
+			bc.height = 96;
+			const bctx = bc.getContext("2d")!;
+			bctx.fillStyle = "rgba(6, 32, 38, 0.9)";
+			bctx.fillRect(16, 12, 352, 72);
+			bctx.strokeStyle = "#5ce1e6";
+			bctx.lineWidth = 4;
+			bctx.strokeRect(16, 12, 352, 72);
+			bctx.fillStyle = "#5ce1e6";
+			bctx.font = '700 20px "SF Mono", Menlo, monospace';
+			bctx.textAlign = "center";
+			bctx.textBaseline = "middle";
+			bctx.fillText(`SUB · ${roleLabel.toUpperCase().slice(0, 18)}`, 192, 48);
+			const bTex = new THREE.CanvasTexture(bc);
+			bTex.colorSpace = THREE.SRGBColorSpace;
+			const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: bTex, transparent: true, depthTest: true }));
+			sp.scale.set(0.5, 0.125, 1);
+			sp.position.set(0, 1.44, 0);
+			root.add(sp);
+
+			subagentGroup.add(root);
+			subagentActors.push({ root, modelRoot, bones, phase: i * 1.4 });
+			laptopSeats.push({ seatIndex: i, label: roleLabel, colorHex: 0x5ce1e6 });
+		}
+		return laptopSeats;
+	};
+
 	const dispose = () => {
+		clearSubagentNpcs();
 		for (const actor of actors.values()) {
 			actor.badgeTex.dispose();
 			actor.badgeSprite.material.dispose();
@@ -907,6 +1209,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		moveToConferenceSeats,
 		returnFromConference,
 		setMeetingSpeaker,
+		syncSubagentHuddle,
 		update,
 		dispose,
 	};

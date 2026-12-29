@@ -47,6 +47,8 @@ export interface OfficeArchitecture {
 	setWeaponRackVisible(kind: WeaponKind, visible: boolean): void;
 	setCeilingsVisible(visible: boolean): void;
 	updateConferenceBoard(meeting: MeetingState | null): void;
+	updateConferenceHuddle(leadName: string, project: string, subagents: Array<{ role: string; label: string }>): void;
+	updateConferenceLaptops(seats: Array<{ seatIndex: number; label: string; colorHex?: number }>): void;
 	setConferenceSpeakerState(mode: "idle" | "agent" | "operator"): void;
 	update(
 		dt: number,
@@ -767,6 +769,123 @@ export function buildArchitecture(
 		speakerRingMat.color.setHex(hex);
 		speakerRingMat.emissive.setHex(hex);
 		speakerRingMat.emissiveIntensity = mode === "idle" ? 0.6 : 2.8;
+	};
+
+	const updateConferenceHuddle = (
+		leadName: string,
+		project: string,
+		subagents: Array<{ role: string; label: string }>,
+	) => {
+		wbCtx.fillStyle = "#061519";
+		wbCtx.fillRect(0, 0, wbCanvas.width, wbCanvas.height);
+		wbCtx.strokeStyle = "#5ce1e6";
+		wbCtx.lineWidth = 6;
+		wbCtx.strokeRect(10, 10, wbCanvas.width - 20, wbCanvas.height - 20);
+		wbCtx.fillStyle = "#0d323a";
+		wbCtx.fillRect(14, 14, wbCanvas.width - 28, 92);
+		wbCtx.fillStyle = "#dffcff";
+		wbCtx.font = '700 36px "Helvetica Neue", Helvetica, Arial, sans-serif';
+		wbCtx.textAlign = "left";
+		wbCtx.textBaseline = "middle";
+		wbCtx.fillText(`SUBAGENT HUDDLE · ${leadName.toUpperCase()} (${project.toUpperCase()})`, 40, 58);
+		wbCtx.textAlign = "right";
+		wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
+		wbCtx.fillStyle = "#5ce1e6";
+		wbCtx.fillText(`${subagents.length} LAPTOP${subagents.length === 1 ? "" : "S"} ACTIVE`, wbCanvas.width - 40, 58);
+
+		wbCtx.textAlign = "left";
+		let y = 175;
+		subagents.slice(0, 5).forEach((s, idx) => {
+			wbCtx.fillStyle = "#5ce1e6";
+			wbCtx.font = '700 26px "SF Mono", Menlo, monospace';
+			wbCtx.fillText(`[${idx + 1}] ${s.role.toUpperCase()}`, 48, y);
+			wbCtx.fillStyle = "#e6faf8";
+			wbCtx.font = '500 24px "Helvetica Neue", Arial, sans-serif';
+			wbCtx.fillText(s.label.slice(0, 68), 320, y);
+			y += 82;
+		});
+		wbTex.needsUpdate = true;
+	};
+
+	// Open Lumon clamshell laptops placed cleanly on the walnut Conference Room table for active meetings & subagent huddles
+	const laptopGroup = new THREE.Group();
+	laptopGroup.name = "ConferenceLaptops";
+	group.add(laptopGroup);
+	const laptopAlumMat = new THREE.MeshStandardMaterial({ color: 0xbac2c4, roughness: 0.28, metalness: 0.88 });
+	const laptopKeyMat = new THREE.MeshStandardMaterial({ color: 0x1e2426, roughness: 0.72 });
+	disposables.push(laptopAlumMat, laptopKeyMat);
+	let lastLaptopKey = "";
+
+	const updateConferenceLaptops = (seats: Array<{ seatIndex: number; label: string; colorHex?: number }>) => {
+		const nextKey = seats.map((s) => `${s.seatIndex}:${s.label}`).join("|");
+		if (nextKey === lastLaptopKey) return;
+		lastLaptopKey = nextKey;
+		while (laptopGroup.children.length > 0) {
+			const c = laptopGroup.children[0]!;
+			laptopGroup.remove(c);
+			(c.userData.scrTex as THREE.Texture | undefined)?.dispose();
+		}
+		for (const item of seats) {
+			const slot = conf.seatSlots[item.seatIndex];
+			if (!slot) continue;
+			const lg = new THREE.Group();
+			// Place laptop onto the walnut table surface directly in front of the seated chair!
+			const fx = Math.sin(slot.facingYaw);
+			const fz = Math.cos(slot.facingYaw);
+			const distTowardTable = item.seatIndex >= 6 ? 0.85 : 0.72;
+			lg.position.set(slot.pos.x + fx * distTowardTable, 0.778, slot.pos.z + fz * distTowardTable);
+			lg.rotation.y = slot.facingYaw + Math.PI;
+
+			const base = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.016, 0.25), laptopAlumMat);
+			base.castShadow = true;
+			lg.add(base);
+			const kb = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.004, 0.12), laptopKeyMat);
+			kb.position.set(0, 0.01, 0.03);
+			lg.add(kb);
+			const lidPivot = new THREE.Group();
+			lidPivot.position.set(0, 0.01, -0.115);
+			lidPivot.rotation.x = -0.34;
+			const lid = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.23, 0.012), laptopAlumMat);
+			lid.position.set(0, 0.115, 0);
+			lid.castShadow = true;
+			lidPivot.add(lid);
+
+			// Live glowing laptop code screen facing the seated subagent
+			const lc = document.createElement("canvas");
+			lc.width = 256;
+			lc.height = 160;
+			const lctx = lc.getContext("2d")!;
+			lctx.fillStyle = "#04161a";
+			lctx.fillRect(0, 0, 256, 160);
+			const accent = `#${(item.colorHex ?? 0x5ce1e6).toString(16).padStart(6, "0")}`;
+			lctx.fillStyle = accent;
+			lctx.fillRect(0, 0, 256, 26);
+			lctx.fillStyle = "#04161a";
+			lctx.font = '700 13px "SF Mono", Menlo, monospace';
+			lctx.fillText(item.label.toUpperCase().slice(0, 24), 8, 17);
+			lctx.fillStyle = accent;
+			lctx.font = '500 12px "SF Mono", Menlo, monospace';
+			lctx.fillText("> running subtask...", 10, 52);
+			lctx.fillText("+ analyzing module", 10, 76);
+			lctx.fillText("✓ assertions green", 10, 100);
+			lctx.fillText("▮ syncing to lead", 10, 128);
+			const scrTex = new THREE.CanvasTexture(lc);
+			scrTex.colorSpace = THREE.SRGBColorSpace;
+			const scr = new THREE.Mesh(
+				new THREE.PlaneGeometry(0.33, 0.20),
+				new THREE.MeshStandardMaterial({
+					map: scrTex,
+					emissiveMap: scrTex,
+					emissive: 0xffffff,
+					emissiveIntensity: 1.1,
+				}),
+			);
+			scr.position.set(0, 0.115, 0.008);
+			lidPivot.add(scr);
+			lg.add(lidPivot);
+			lg.userData = { scrTex };
+			laptopGroup.add(lg);
+		}
 	};
 
 	// --- Lobby Centerpieces: Lumon Elevator, Reception Desk, Sapphire Droplet, Live Fleet Board ---
@@ -1599,6 +1718,8 @@ export function buildArchitecture(
 			ceilingGroup.visible = v;
 		},
 		updateConferenceBoard: drawConferenceBoard,
+		updateConferenceHuddle,
+		updateConferenceLaptops,
 		setConferenceSpeakerState,
 		update,
 		dispose,

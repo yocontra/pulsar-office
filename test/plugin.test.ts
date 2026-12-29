@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArtifactStore, sanitizeWorkBoard, serveConfinedMedia } from "../src/plugin/artifacts.ts";
 import plugin from "../src/plugin/index.ts";
-import { hashString } from "../src/plugin/state.ts";
+import { assignAgentVoiceProfile, hashString } from "../src/plugin/state.ts";
 import {
 	detectVoiceCapabilities,
 	sanitizeForSpeech,
@@ -157,5 +157,22 @@ describe("pulsar-office plugin", () => {
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("assigns unique non-colliding voice profiles with deterministic rate/pitch", () => {
+		const pool = [{ id: "Daniel" }, { id: "Rishi" }, { id: "Fred" }, { id: "Arthur" }];
+		const used = new Set<string>();
+		const profiles = ["a1", "a2", "a3", "a4"].map((id) => assignAgentVoiceProfile(id, pool, used));
+		expect(new Set(profiles.map((p) => p.voiceId)).size).toBe(4);
+		for (const p of profiles) {
+			expect(p.voiceRate).toBeGreaterThanOrEqual(0.93);
+			expect(p.voiceRate).toBeLessThanOrEqual(1.09);
+			expect(p.voicePitch).toBeGreaterThanOrEqual(0.93);
+			expect(p.voicePitch).toBeLessThanOrEqual(1.07);
+		}
+		// Deterministic across fresh calls
+		const pAgain = assignAgentVoiceProfile("a1", pool, new Set());
+		expect(pAgain.voiceRate).toBe(profiles[0]!.voiceRate);
+		expect(pAgain.voicePitch).toBe(profiles[0]!.voicePitch);
 	});
 });

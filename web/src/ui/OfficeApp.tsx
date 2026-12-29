@@ -130,7 +130,11 @@ export function OfficeApp() {
 		const agent = agentsRef.current.find((a) => a.id === agentId);
 		const pos = engineRef.current?.getAgentHeadPos(agentId);
 		if (!agent || !pos || !voiceRef.current) return;
-		void voiceRef.current.speakAsAgent(agentId, agent.voiceId, pos, text, { interrupt });
+		void voiceRef.current.speakAsAgent(agentId, agent.voiceId, pos, text, {
+			interrupt,
+			rate: agent.voiceRate,
+			pitch: agent.voicePitch,
+		});
 	}, []);
 
 	const syncWeapons = useCallback(() => {
@@ -386,7 +390,11 @@ export function OfficeApp() {
 								? `${a.name} here — I need your approval in ${a.project}.`
 								: `${a.name} here — quick question for you.`;
 							if (!engine.audio.isMuted && engine.audio.isReady && autoSpeakRef.current) {
-								void voice.speakAsAgent(a.id, a.voiceId, pos, callout, { interrupt: false });
+								void voice.speakAsAgent(a.id, a.voiceId, pos, callout, {
+									interrupt: false,
+									rate: a.voiceRate,
+									pitch: a.voicePitch,
+								});
 							}
 						}
 					} else if (!isAlert && seenAlertsRef.current.has(a.id)) {

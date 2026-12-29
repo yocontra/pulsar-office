@@ -101,6 +101,13 @@ export interface BossFolderItem {
 	pickedUp: boolean;
 }
 
+export interface OfficeSubagentItem {
+	id: string;
+	role: string;
+	label: string;
+	status: "running" | "idle" | "done";
+}
+
 export interface OfficeAgent {
 	id: string;
 	name: string;
@@ -114,8 +121,12 @@ export interface OfficeAgent {
 	lastSeen: number;
 	needsYou: OfficeAttention | null;
 	subagentsRunning: number;
+	subagents?: OfficeSubagentItem[];
 	avatarIndex: number;
 	voiceId: string;
+	voiceRate?: number;
+	voicePitch?: number;
+	appearanceSeed?: number;
 	deskKey?: string;
 	workBoard?: AgentWorkBoard;
 	taskDoneAt?: number;

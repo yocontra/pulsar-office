@@ -24,8 +24,15 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 2,
+		subagents: [
+			{ id: "sub-1", role: "Researcher", label: "Auditing plugin kernel hooks", status: "running" },
+			{ id: "sub-2", role: "Benchmarker", label: "Running dispatch throughput tests", status: "running" },
+		],
 		avatarIndex: 0,
 		voiceId: "Daniel",
+		voiceRate: 1.01,
+		voicePitch: 0.96,
+		appearanceSeed: 101,
 		workBoard: {
 			agentId: "demo-mark",
 			updatedAt: now,
@@ -81,6 +88,9 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		subagentsRunning: 0,
 		avatarIndex: 1,
 		voiceId: "Samantha",
+		voiceRate: 1.05,
+		voicePitch: 1.03,
+		appearanceSeed: 202,
 		workBoard: {
 			agentId: "demo-helly",
 			updatedAt: now,
@@ -117,6 +127,9 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		subagentsRunning: 1,
 		avatarIndex: 2,
 		voiceId: "Rishi",
+		voiceRate: 0.95,
+		voicePitch: 0.94,
+		appearanceSeed: 303,
 		workBoard: {
 			agentId: "demo-irving",
 			updatedAt: now,

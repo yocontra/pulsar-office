@@ -73,6 +73,7 @@ export class OfficeEngine {
 	private bossFolders: BossFolderItem[] = [];
 	private handoffs: HandoffLink[] = [];
 	private overviewActive = false;
+	private meetingActive = false;
 	private savedFirstPerson: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
 	private lastAgentStatus = new Map<string, string>();
 	private totalMessages = 0;
@@ -271,6 +272,23 @@ export class OfficeEngine {
 			if (updated) di.slot = updated;
 		});
 		this.characters?.syncAgents(agents, nextLayout.desksByAgent);
+		// Automatically gather lead agent + active subagents on laptops in Conference Room when no manual meeting is active!
+		if (!this.meetingActive) {
+			const lead = agents.find((a) => a.subagentsRunning > 0) ?? null;
+			const laptopSeats = this.characters?.syncSubagentHuddle(lead, nextLayout, false) ?? [];
+			this.arch?.updateConferenceLaptops(laptopSeats);
+			if (lead) {
+				const subs = lead.subagents?.length
+					? lead.subagents
+					: Array.from({ length: lead.subagentsRunning }, (_, i) => ({
+							id: `sub-${i}`,
+							role: `Subagent ${i + 1}`,
+							label: lead.activity ?? "Working on subtask",
+							status: "running" as const,
+						}));
+				this.arch?.updateConferenceHuddle(lead.name, lead.project, subs);
+			}
+		}
 		// Trigger physical folder delivery when an agent finishes (busy -> idle), and sprint-back on new task (idle -> busy)!
 		for (const a of agents) {
 			const old = prevStatus.get(a.id);
@@ -352,6 +370,24 @@ export class OfficeEngine {
 		this.characters = buildAgentCharacters(this.assets);
 		this.characters.syncAgents(agents, layout.desksByAgent);
 		this.scene.add(this.characters.group);
+
+		// Populate initial subagent laptop huddle if any agent has active subagents
+		if (!this.meetingActive) {
+			const lead = agents.find((a) => a.subagentsRunning > 0) ?? null;
+			const laptopSeats = this.characters.syncSubagentHuddle(lead, layout, false);
+			this.arch.updateConferenceLaptops(laptopSeats);
+			if (lead) {
+				const subs = lead.subagents?.length
+					? lead.subagents
+					: Array.from({ length: lead.subagentsRunning }, (_, i) => ({
+							id: `sub-${i}`,
+							role: `Subagent ${i + 1}`,
+							label: lead.activity ?? "Working on subtask",
+							status: "running" as const,
+						}));
+				this.arch.updateConferenceHuddle(lead.name, lead.project, subs);
+			}
+		}
 
 		// Place any pre-existing delivered folders on the Boss's desk and position those idle agents there
 		this.arch.updateBossFolders(this.bossFolders);
@@ -462,8 +498,18 @@ export class OfficeEngine {
 
 	setConferenceMeeting(meeting: MeetingState | null, prevParticipantIds: string[] = []): void {
 		if (!this.layout) return;
-		this.arch?.updateConferenceBoard(meeting);
+		this.meetingActive = Boolean(meeting?.active);
 		if (meeting?.active) {
+			// Clear subagent huddle during formal project meeting and place laptops for participants
+			this.characters?.syncSubagentHuddle(null, this.layout, true);
+			this.arch?.updateConferenceBoard(meeting);
+			this.arch?.updateConferenceLaptops(
+				meeting.participantIds.slice(0, 6).map((id, i) => ({
+					seatIndex: i,
+					label: this.agentsById.get(id)?.name ?? id,
+					colorHex: 0x5ef2c2,
+				})),
+			);
 			this.characters?.moveToConferenceSeats(meeting.participantIds, this.layout);
 			this.characters?.setMeetingSpeaker(
 				meeting.speakingAgentId,
@@ -475,6 +521,11 @@ export class OfficeEngine {
 		} else {
 			this.characters?.returnFromConference(prevParticipantIds);
 			this.arch?.setConferenceSpeakerState("idle");
+			this.arch?.updateConferenceBoard(null);
+			// Restore subagent huddle if any agent has active subagents!
+			const lead = [...this.agentsById.values()].find((a) => a.subagentsRunning > 0) ?? null;
+			const seats = this.characters?.syncSubagentHuddle(lead, this.layout, false) ?? [];
+			this.arch?.updateConferenceLaptops(seats);
 		}
 	}
 

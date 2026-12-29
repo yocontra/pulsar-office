@@ -46,7 +46,7 @@ export class VoiceController {
 	private speakSeq = 0;
 	private ttsAvailable = true;
 	private sttProvider: "groq" | "openai" | "deepgram" | "browser" = "browser";
-	private speakQueue: Array<{ agentId: string; voiceId: string; pos: Vec3; text: string }> = [];
+	private speakQueue: Array<{ agentId: string; voiceId: string; pos: Vec3; text: string; rate?: number; pitch?: number }> = [];
 	private speaking = false;
 	private baseUrl = "";
 
@@ -335,7 +335,7 @@ export class VoiceController {
 		voiceId: string,
 		pos: Vec3,
 		text: string,
-		opts?: { interrupt?: boolean },
+		opts?: { interrupt?: boolean; rate?: number; pitch?: number },
 	): Promise<void> {
 		if (this.audio.isMuted || !text.trim()) return;
 		if (opts?.interrupt) this.stopSpeaking();
@@ -351,14 +351,14 @@ export class VoiceController {
 			.slice(0, 4) ?? [text.trim()];
 
 		for (const s of sentences) {
-			this.speakQueue.push({ agentId, voiceId, pos, text: s });
+			this.speakQueue.push({ agentId, voiceId, pos, text: s, rate: opts?.rate, pitch: opts?.pitch });
 		}
 		if (!this.speaking) {
 			void this.drainQueue(this.speakSeq);
 		}
 	}
 
-	private async fetchTts(text: string, voiceId: string): Promise<ArrayBuffer | null> {
+	private async fetchTts(text: string, voiceId: string, speed?: number): Promise<ArrayBuffer | null> {
 		if (!this.ttsAvailable) return null;
 		try {
 			const res = await fetch(`${this.baseUrl}/api/plugins/office/tts`, {
@@ -367,7 +367,7 @@ export class VoiceController {
 					"Content-Type": "application/json",
 					"X-Pulsar": "1",
 				},
-				body: JSON.stringify({ text, voiceId }),
+				body: JSON.stringify({ text, voiceId, ...(speed ? { speed } : {}) }),
 			});
 			if (!res.ok) {
 				if (res.status === 501 || res.status === 404) {
@@ -381,7 +381,7 @@ export class VoiceController {
 		}
 	}
 
-	private speakBrowserFallback(text: string, voiceId: string): Promise<void> {
+	private speakBrowserFallback(text: string, voiceId: string, rate = 1.0, pitch = 1.0): Promise<void> {
 		return new Promise((resolve) => {
 			if (typeof speechSynthesis === "undefined") {
 				resolve();
@@ -393,7 +393,8 @@ export class VoiceController {
 				v.name.toLowerCase().includes(voiceId.toLowerCase().split(" ")[0] ?? ""),
 			);
 			if (match) u.voice = match;
-			u.rate = 1.02;
+			u.rate = Math.max(0.85, Math.min(1.25, rate));
+			u.pitch = Math.max(0.85, Math.min(1.2, pitch));
 			u.onend = () => resolve();
 			u.onerror = () => resolve();
 			speechSynthesis.speak(u);
@@ -406,19 +407,19 @@ export class VoiceController {
 
 		while (this.speakQueue.length > 0 && seq === this.speakSeq) {
 			const item = this.speakQueue.shift()!;
-			const curPromise = prefetched ?? this.fetchTts(item.text, item.voiceId);
+			const curPromise = prefetched ?? this.fetchTts(item.text, item.voiceId, item.rate);
 			// Pipeline next sentence fetch while current one plays!
 			const next = this.speakQueue[0];
-			prefetched = next ? this.fetchTts(next.text, next.voiceId) : null;
+			prefetched = next ? this.fetchTts(next.text, next.voiceId, next.rate) : null;
 
 			this.callbacks.onSpeakingChange(item.agentId, item.text);
 			const buf = await curPromise;
 			if (seq !== this.speakSeq) break;
 
 			if (buf && buf.byteLength > 100) {
-				await this.audio.playVoiceBuffer(item.agentId, item.pos, buf);
+				await this.audio.playVoiceBuffer(item.agentId, item.pos, buf, item.pitch ?? 1.0);
 			} else {
-				await this.speakBrowserFallback(item.text, item.voiceId);
+				await this.speakBrowserFallback(item.text, item.voiceId, item.rate ?? 1.02, item.pitch ?? 1.0);
 			}
 		}
 

@@ -121,9 +121,23 @@ export default definePlugin<OfficePluginConfig>({
 		);
 		unsubs.push(
 			ctx.pulsar.on("subagents", (raw) => {
-				const ev = raw as { agentId?: string; counts?: { running?: number } };
+				const ev = raw as {
+					agentId?: string;
+					counts?: { running?: number };
+					items?: Array<{ id?: string; role?: string; label?: string; description?: string; status?: string }>;
+				};
 				if (ev?.agentId) {
-					store.setSubagentCount(ev.agentId, ev.counts?.running ?? 0);
+					const items = Array.isArray(ev.items)
+						? ev.items
+								.filter((it) => it && typeof it.id === "string")
+								.map((it) => ({
+									id: it.id!,
+									role: (it.role || "subagent").slice(0, 32),
+									label: (it.label || it.description || it.role || "Task").slice(0, 60),
+									status: it.status === "done" ? ("done" as const) : it.status === "idle" ? ("idle" as const) : ("running" as const),
+								}))
+						: undefined;
+					store.setSubagentCount(ev.agentId, ev.counts?.running ?? 0, items);
 				}
 				ctx.http.emit("subagents", ev);
 			}),

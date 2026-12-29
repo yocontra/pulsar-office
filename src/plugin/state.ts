@@ -11,6 +11,7 @@ import type {
 	OfficeMessageEvent,
 	OfficePluginConfig,
 	OfficeStateSnapshot,
+	OfficeSubagentItem,
 } from "../shared/types.ts";
 import { inferCategory, type ArtifactStore } from "./artifacts.ts";
 import type { VoiceEngine } from "./voice.ts";
@@ -48,10 +49,36 @@ function projectNameOf(a: PluginAgentSummary): string {
 	return "GENERAL";
 }
 
+/** Deterministically assign unique non-colliding voice IDs + subtle rate/pitch per agent. */
+export function assignAgentVoiceProfile(
+	agentId: string,
+	genderPool: Array<{ id: string }>,
+	usedVoices: Set<string>,
+): { voiceId: string; voiceRate: number; voicePitch: number; appearanceSeed: number } {
+	const h = hashString(agentId);
+	const len = Math.max(1, genderPool.length);
+	let voiceId = genderPool[h % len]?.id ?? "Daniel";
+	if (usedVoices.has(voiceId)) {
+		for (let offset = 1; offset < len; offset++) {
+			const candidate = genderPool[(h + offset) % len]?.id;
+			if (candidate && !usedVoices.has(candidate)) {
+				voiceId = candidate;
+				break;
+			}
+		}
+	}
+	usedVoices.add(voiceId);
+	// Subtle deterministic voice cadence variation (rate 0.93..1.09, pitch 0.93..1.07)
+	const voiceRate = Number((0.93 + ((h >>> 5) % 17) * 0.01).toFixed(2));
+	const voicePitch = Number((0.93 + ((h >>> 11) % 15) * 0.01).toFixed(2));
+	return { voiceId, voiceRate, voicePitch, appearanceSeed: h };
+}
+
 export class OfficeStateStore {
 	private readonly attention = new Map<string, OfficeAttention>();
 	private readonly approvalMeta = new Map<string, { approvalId: string; tool?: string }>();
 	private readonly subagents = new Map<string, number>();
+	private readonly subagentDetails = new Map<string, OfficeSubagentItem[]>();
 	private readonly messages: OfficeMessageEvent[] = [];
 	private readonly taskDoneAt = new Map<string, number>();
 	private readonly bossFolders = new Map<string, BossFolderItem>();
@@ -159,9 +186,14 @@ export class OfficeStateStore {
 		}
 	}
 
-	setSubagentCount(agentId: string, running: number): void {
-		if (running > 0) this.subagents.set(agentId, running);
-		else this.subagents.delete(agentId);
+	setSubagentCount(agentId: string, running: number, items?: OfficeSubagentItem[]): void {
+		if (running > 0) {
+			this.subagents.set(agentId, running);
+			if (items && items.length > 0) this.subagentDetails.set(agentId, items.slice(0, 6));
+		} else {
+			this.subagents.delete(agentId);
+			this.subagentDetails.delete(agentId);
+		}
 	}
 
 	pushMessage(ev: OfficeMessageEvent): void {
@@ -277,7 +309,7 @@ export class OfficeStateStore {
 		}
 	}
 
-	private mapAgent(a: PluginAgentSummary): OfficeAgent {
+	private mapAgent(a: PluginAgentSummary, usedVoices: Set<string>): OfficeAgent {
 		const h = hashString(a.id || a.name);
 		const voices = this.voice.capabilities().voices;
 		const avatarIndex = h % AVATAR_COUNT;
@@ -286,10 +318,11 @@ export class OfficeStateStore {
 			wantFemale ? v.gender === "female" : v.gender === "male",
 		);
 		const pool = matchingVoices.length > 0 ? matchingVoices : voices;
-		const voiceId = pool[h % Math.max(1, pool.length)]?.id ?? "Daniel";
+		const voiceProfile = assignAgentVoiceProfile(a.id || a.name, pool, usedVoices);
 		const att = this.attention.get(a.id) ?? null;
 		const status: OfficeAgentStatus = att ? "needs-you" : normalizeStatus(a.status);
 		const doneAt = this.taskDoneAt.get(a.id);
+		const subItems = this.subagentDetails.get(a.id);
 		return {
 			id: a.id,
 			name: a.name,
@@ -303,8 +336,9 @@ export class OfficeStateStore {
 			lastSeen: a.lastSeen,
 			needsYou: att,
 			subagentsRunning: this.subagents.get(a.id) ?? 0,
+			...(subItems?.length ? { subagents: subItems } : {}),
 			avatarIndex,
-			voiceId,
+			...voiceProfile,
 			...(this.layout.desks[a.id] ? { deskKey: this.layout.desks[a.id] } : {}),
 			...(doneAt ? { taskDoneAt: doneAt } : {}),
 		};
@@ -312,9 +346,10 @@ export class OfficeStateStore {
 
 	async snapshot(): Promise<OfficeStateSnapshot> {
 		const list = this.ctx.pulsar.agents.list("*", false);
+		const usedVoices = new Set<string>();
 		const agents = await Promise.all(
 			list.map(async (a) => {
-				const mapped = this.mapAgent(a);
+				const mapped = this.mapAgent(a, usedVoices);
 				const board = await this.artifacts.resolveForAgent(a.id, a.cwd, a.activity);
 				if (board) mapped.workBoard = board;
 				return mapped;
