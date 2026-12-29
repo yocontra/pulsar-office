@@ -180,31 +180,38 @@ export class ArtifactStore {
 		if (explicit) return explicit;
 		if (!cwd) return undefined;
 
-		// 1. Check `<cwd>/.pulsar-office/artifacts.json`
-		const jsonFile = join(cwd, ".pulsar-office", "artifacts.json");
-		if (existsSync(jsonFile)) {
+		// 1. Check per-agent `<cwd>/.pulsar-office/artifacts.<agentId>.json` FIRST, then shared `artifacts.json`
+		const safeId = agentId.replace(/[^a-zA-Z0-9._-]/g, "_");
+		const candidates = [
+			join(cwd, ".pulsar-office", `artifacts.${safeId}.json`),
+			join(cwd, ".pulsar-office", "artifacts.json"),
+		];
+		for (const jsonFile of candidates) {
+			if (!existsSync(jsonFile)) continue;
 			try {
 				const st = await stat(jsonFile);
 				const cached = this.fileCache.get(jsonFile);
+				let board: AgentWorkBoard | null = null;
 				if (cached && cached.mtimeMs === st.mtimeMs) {
-					if (cached.board) return { ...cached.board, agentId };
+					board = cached.board ? { ...cached.board, agentId } : null;
 				} else {
 					const raw = JSON.parse(await readFile(jsonFile, "utf8"));
-					const board = sanitizeWorkBoard(agentId, raw);
+					board = sanitizeWorkBoard(agentId, raw);
 					if (board) {
-						// Rewrite relative local media paths to our secure media route
+						const v = encodeURIComponent(String(Math.round(st.mtimeMs)));
+						// Rewrite relative local media paths to our secure media route with cache-buster
 						board.media = board.media.map((m) =>
 							m.url.startsWith("/") || /^https?:\/\//i.test(m.url)
 								? m
 								: {
 										...m,
-										url: `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(m.url.replace(/^\.\//, ""))}`,
+										url: `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(m.url.replace(/^\.\//, ""))}&v=${v}`,
 									},
 						);
 					}
 					this.fileCache.set(jsonFile, { mtimeMs: st.mtimeMs, board });
-					if (board) return board;
 				}
+				if (board) return board;
 			} catch {}
 		}
 
@@ -279,7 +286,7 @@ async function scanRecentMedia(
 		id: `scan-${i}`,
 		title: f.name,
 		kind: f.kind,
-		url: `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(f.rel)}`,
+		url: `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(f.rel)}&v=${Math.round(f.mtimeMs)}`,
 		caption: f.rel,
 		updatedAt: f.mtimeMs,
 	}));

@@ -9,7 +9,7 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 
-export type ActorLocomotion = "seated" | "walking-to-boss" | "at-boss-desk" | "sprinting-back";
+export type ActorLocomotion = "seated" | "walking-to-boss" | "at-boss-desk" | "sprinting-back" | "in-meeting";
 
 interface BoneRef {
 	bone: THREE.Bone;
@@ -43,6 +43,7 @@ interface AgentActor {
 	pathIdx: number;
 	stridePhase: number;
 	folderSlotIndex: number;
+	meetingYaw?: number;
 }
 
 export interface AgentCharacterSystem {
@@ -57,6 +58,9 @@ export interface AgentCharacterSystem {
 	startSprintBackToDesk(agentId: string, layout: FloorLayout): void;
 	snapToBossWalkMidway(agentId: string, layout: FloorLayout, frac: number, mode: "walking-to-boss" | "sprinting-back"): void;
 	snapAtBossDesk(agentId: string, layout: FloorLayout, slotIndex: number): void;
+	moveToConferenceSeats(agentIds: string[], layout: FloorLayout): void;
+	returnFromConference(agentIds: string[]): void;
+	setMeetingSpeaker(speakerId: string | null, lookAtPlayer: boolean): void;
 	update(
 		dt: number,
 		elapsed: number,
@@ -539,6 +543,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			// Handle locomotion movement along waypoint path (walk to Boss's Office or SPRINT back!)
 			const isMoving = actor.locomotion === "walking-to-boss" || actor.locomotion === "sprinting-back";
 			const isAtBoss = actor.locomotion === "at-boss-desk";
+			const isInMeeting = actor.locomotion === "in-meeting";
 			if (isMoving) {
 				const sprinting = actor.locomotion === "sprinting-back";
 				const speed = sprinting ? 4.6 : 1.95;
@@ -609,11 +614,33 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			const dz = playerPos.z - actor.root.position.z;
 			const dist = Math.hypot(dx, dz);
 			const playerAngle = Math.atan2(dx, dz);
-			const wantsLook = isAtBoss ? dist < 8.5 : (isAlert && dist < 8.0) || talkAmp > 0.04 || dist < 2.9;
+			const wantsLook = isInMeeting
+				? meetingLookAtPlayer || Boolean(meetingSpeakerId && meetingSpeakerId !== actor.agentId)
+				: isAtBoss
+					? dist < 8.5
+					: (isAlert && dist < 8.0) || talkAmp > 0.04 || dist < 2.9;
 
 			if (!isMoving) {
-				let targetYaw = isAtBoss ? Math.PI / 2 : actor.slot.facingYaw;
-				if (talkAmp > 0.05 || (isAlert && dist < 4.5) || (isAtBoss && dist < 3.8)) {
+				let targetYaw = isInMeeting
+					? (actor.meetingYaw ?? 0)
+					: isAtBoss
+						? Math.PI / 2
+						: actor.slot.facingYaw;
+				if (isInMeeting && meetingLookAtPlayer) {
+					let diff = playerAngle - targetYaw;
+					while (diff > Math.PI) diff -= Math.PI * 2;
+					while (diff < -Math.PI) diff += Math.PI * 2;
+					targetYaw += Math.max(-0.7, Math.min(0.7, diff));
+				} else if (isInMeeting && meetingSpeakerId && meetingSpeakerId !== actor.agentId) {
+					const sp = actors.get(meetingSpeakerId);
+					if (sp) {
+						const sa = Math.atan2(sp.root.position.x - actor.root.position.x, sp.root.position.z - actor.root.position.z);
+						let diff = sa - targetYaw;
+						while (diff > Math.PI) diff -= Math.PI * 2;
+						while (diff < -Math.PI) diff += Math.PI * 2;
+						targetYaw += Math.max(-0.6, Math.min(0.6, diff));
+					}
+				} else if (talkAmp > 0.05 || (isAlert && dist < 4.5) || (isAtBoss && dist < 3.8)) {
 					let diff = playerAngle - targetYaw;
 					while (diff > Math.PI) diff -= Math.PI * 2;
 					while (diff < -Math.PI) diff += Math.PI * 2;
@@ -771,7 +798,12 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 						? 0.14 + Math.sin(elapsed * 0.9 + actor.phase) * 0.035
 						: 0.02;
 					if (wantsLook && !isMoving) {
-						let diff = playerAngle - actor.currentYaw;
+						let targetAngle = playerAngle;
+						if (isInMeeting && !meetingLookAtPlayer && meetingSpeakerId && meetingSpeakerId !== actor.agentId) {
+							const sp = actors.get(meetingSpeakerId);
+							if (sp) targetAngle = Math.atan2(sp.root.position.x - actor.root.position.x, sp.root.position.z - actor.root.position.z);
+						}
+						let diff = targetAngle - actor.currentYaw;
 						while (diff > Math.PI) diff -= Math.PI * 2;
 						while (diff < -Math.PI) diff += Math.PI * 2;
 						yawOff = Math.max(-0.68, Math.min(0.68, diff));
@@ -811,6 +843,44 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		}
 	};
 
+	let meetingSpeakerId: string | null = null;
+	let meetingLookAtPlayer = false;
+
+	const moveToConferenceSeats = (agentIds: string[], layout: FloorLayout) => {
+		const slots = layout.conferenceRoom.seatSlots;
+		agentIds.forEach((id, idx) => {
+			const actor = actors.get(id);
+			const s = slots[idx % Math.max(1, slots.length - 1)];
+			if (!actor || !s) return;
+			actor.locomotion = "in-meeting";
+			actor.folderMesh.visible = false;
+			actor.root.position.set(s.pos.x, 0, s.pos.z);
+			actor.modelRoot.position.set(0, -0.37, 0.04);
+			actor.meetingYaw = s.facingYaw;
+			actor.currentYaw = s.facingYaw;
+			actor.root.rotation.y = s.facingYaw;
+		});
+	};
+
+	const returnFromConference = (agentIds: string[]) => {
+		meetingSpeakerId = null;
+		meetingLookAtPlayer = false;
+		for (const id of agentIds) {
+			const actor = actors.get(id);
+			if (!actor || actor.locomotion !== "in-meeting") continue;
+			actor.locomotion = "seated";
+			actor.root.position.set(actor.slot.seatPos.x, 0, actor.slot.seatPos.z);
+			actor.modelRoot.position.set(0, -0.37, 0.04);
+			actor.currentYaw = actor.slot.facingYaw;
+			actor.root.rotation.y = actor.slot.facingYaw;
+		}
+	};
+
+	const setMeetingSpeaker = (speakerId: string | null, lookAtPlayer: boolean) => {
+		meetingSpeakerId = speakerId;
+		meetingLookAtPlayer = lookAtPlayer;
+	};
+
 	const dispose = () => {
 		for (const actor of actors.values()) {
 			actor.badgeTex.dispose();
@@ -834,6 +904,9 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		startSprintBackToDesk,
 		snapToBossWalkMidway,
 		snapAtBossDesk,
+		moveToConferenceSeats,
+		returnFromConference,
+		setMeetingSpeaker,
 		update,
 		dispose,
 	};

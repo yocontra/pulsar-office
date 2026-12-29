@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { BossFolderItem } from "../../../src/shared/types.ts";
+import type { BossFolderItem, MeetingState } from "../../../src/shared/types.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { cloneTextureRepeat, type OfficeAssets } from "./AssetLoader.ts";
 import {
@@ -24,6 +24,7 @@ export interface DoorController {
 	beaconLight: THREE.PointLight;
 	beaconBulb: THREE.MeshStandardMaterial;
 	readerLed: THREE.MeshStandardMaterial;
+	bladeMat?: THREE.MeshStandardMaterial;
 	lastAlert: boolean;
 	lastCount: number;
 	lastAlertCount: number;
@@ -44,6 +45,9 @@ export interface OfficeArchitecture {
 	alertLights: THREE.PointLight[];
 	updateBossFolders(folders: BossFolderItem[]): void;
 	setWeaponRackVisible(kind: WeaponKind, visible: boolean): void;
+	setCeilingsVisible(visible: boolean): void;
+	updateConferenceBoard(meeting: MeetingState | null): void;
+	setConferenceSpeakerState(mode: "idle" | "agent" | "operator"): void;
 	update(
 		dt: number,
 		elapsed: number,
@@ -178,53 +182,69 @@ function drawFleetBoard(
 	ctx.font = '600 22px "SF Mono", Menlo, monospace';
 	ctx.fillStyle = totalAlerts > 0 ? "#ff4e5e" : "#5ef2c2";
 	ctx.fillText(
-		`${layout.rooms.length} WINGS  ·  ${totalAgents} AGENTS  ·  ${totalAlerts} ALERTS`,
+		`${layout.rooms.length} WINGS · ${totalAgents} AGENTS · ${totalMessages} MEMOS · ${totalAlerts} ALERTS`,
 		w - 36,
 		46,
 	);
 
-	// Room rows
-	const topY = 128;
-	const rowH = 68;
-	layout.rooms.slice(0, 6).forEach((room, idx) => {
-		const y = topY + idx * (rowH + 14);
+	// Room rows — automatically switch to 2-column grid when > 6 wings so nothing is truncated
+	const topY = 122;
+	const twoCol = layout.rooms.length > 6;
+	const maxVisible = twoCol ? 12 : 6;
+	const rowH = twoCol ? 64 : 68;
+	const gapY = twoCol ? 12 : 14;
+	const colW = twoCol ? (w - 92) * 0.5 : w - 72;
+
+	layout.rooms.slice(0, maxVisible).forEach((room, idx) => {
+		const col = twoCol ? idx % 2 : 0;
+		const row = twoCol ? Math.floor(idx / 2) : idx;
+		const x = 36 + col * (colW + 20);
+		const y = topY + row * (rowH + gapY);
+
 		ctx.fillStyle = room.hasAlert ? "rgba(180, 16, 34, 0.24)" : "rgba(22, 66, 56, 0.35)";
-		ctx.fillRect(36, y, w - 72, rowH);
+		ctx.fillRect(x, y, colW, rowH);
 		ctx.strokeStyle = room.hasAlert ? "#ff3b4d" : "#2e7e68";
 		ctx.lineWidth = 2;
-		ctx.strokeRect(36, y, w - 72, rowH);
+		ctx.strokeRect(x, y, colW, rowH);
 
 		ctx.fillStyle = room.hasAlert ? "#ff3b4d" : "#5ef2c2";
 		ctx.beginPath();
-		ctx.arc(68, y + rowH * 0.5, 9, 0, Math.PI * 2);
+		ctx.arc(x + 28, y + rowH * 0.5, 8, 0, Math.PI * 2);
 		ctx.fill();
 
 		ctx.textAlign = "left";
 		ctx.fillStyle = room.hasAlert ? "#ffe6e9" : "#d8f8ed";
-		ctx.font = '600 26px "Helvetica Neue", Helvetica, Arial, sans-serif';
-		ctx.fillText(room.displayName, 94, y + rowH * 0.5);
+		ctx.font = `600 ${twoCol ? 20 : 26}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+		ctx.fillText(room.displayName.slice(0, twoCol ? 14 : 22), x + 48, y + rowH * 0.5);
 
-		ctx.font = '500 20px "SF Mono", Menlo, monospace';
-		ctx.fillStyle = room.hasAlert ? "#ff9ba3" : "#7dc8b2";
-		ctx.fillText(
-			`${room.side.toUpperCase()} WING  ·  ${room.busyCount} TYPING  ·  ${room.agentCount}/${room.desks.length} DESKS`,
-			w * 0.44,
-			y + rowH * 0.5,
-		);
+		if (!twoCol) {
+			ctx.font = '500 20px "SF Mono", Menlo, monospace';
+			ctx.fillStyle = room.hasAlert ? "#ff9ba3" : "#7dc8b2";
+			ctx.fillText(
+				`${room.side.toUpperCase()} WING  ·  ${room.busyCount} TYPING  ·  ${room.agentCount}/${room.desks.length} DESKS`,
+				x + colW * 0.38,
+				y + rowH * 0.5,
+			);
+		} else {
+			ctx.font = '500 15px "SF Mono", Menlo, monospace';
+			ctx.fillStyle = room.hasAlert ? "#ff9ba3" : "#7dc8b2";
+			ctx.fillText(`${room.busyCount} BUSY · ${room.agentCount}/${room.desks.length}`, x + colW * 0.48, y + rowH * 0.5);
+		}
 
 		ctx.textAlign = "right";
+		ctx.font = `700 ${twoCol ? 15 : 20}px "SF Mono", Menlo, monospace`;
 		ctx.fillStyle = room.hasAlert ? "#ff4e5e" : "#5ef2c2";
 		ctx.fillText(
-			room.hasAlert ? `NEEDS OPERATOR (${room.alertCount})` : "OPERATIONAL",
-			w - 60,
+			room.hasAlert ? `! ${room.alertCount} ALERT` : "OK",
+			x + colW - 22,
 			y + rowH * 0.5,
 		);
 	});
 
 	ctx.textAlign = "left";
-	ctx.font = '500 16px "SF Mono", Menlo, monospace';
+	ctx.font = '500 15px "SF Mono", Menlo, monospace';
 	ctx.fillStyle = "rgba(140, 200, 182, 0.72)";
-	ctx.fillText("WASD WALK · MOUSE LOOK · [V] VOICE TALK · [F] INSPECT CRT · [E] HIRE AT EMPTY DESK · [TAB] FLOORPLAN", 36, h - 26);
+	ctx.fillText("CMD+K QUICK-JUMP · [G] NEXT BLOCKER · [O] OVERVIEW · [V] VOICE · [F] CRT/PC · [TAB] MAP", 36, h - 26);
 }
 
 export function buildArchitecture(
@@ -452,7 +472,11 @@ export function buildArchitecture(
 		}
 	}
 
-	// --- Luminous Grid Ceilings ---
+	// --- Luminous Grid Ceilings (grouped so Overview Cutaway mode toggles them cleanly) ---
+	const ceilingGroup = new THREE.Group();
+	ceilingGroup.name = "LumonCeilings";
+	group.add(ceilingGroup);
+
 	const buildCeilingGrid = (
 		minX: number,
 		maxX: number,
@@ -470,7 +494,7 @@ export function buildArchitecture(
 		const backing = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.5, d + 0.5), ceilingTileMat);
 		backing.rotation.x = Math.PI / 2;
 		backing.position.set((minX + maxX) * 0.5, cy + 0.02, (minZ + maxZ) * 0.5);
-		group.add(backing);
+		ceilingGroup.add(backing);
 
 		const nx = Math.max(1, Math.round(w / cellX));
 		const nz = Math.max(1, Math.round(d / cellZ));
@@ -501,21 +525,21 @@ export function buildArchitecture(
 				inst.setMatrixAt(idx, dummy.matrix);
 			});
 			inst.instanceMatrix.needsUpdate = true;
-			group.add(inst);
+			ceilingGroup.add(inst);
 		}
 		// T-bar ribs along Z
 		for (let ix = 0; ix <= nx; ix++) {
 			const x = minX + ix * sx;
 			const bar = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.04, d), alumTrimMat);
 			bar.position.set(x, cy, (minZ + maxZ) * 0.5);
-			group.add(bar);
+			ceilingGroup.add(bar);
 		}
 		// T-bar ribs along X
 		for (let iz = 0; iz <= nz; iz++) {
 			const z = minZ + iz * sz;
 			const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, 0.045), alumTrimMat);
 			bar.position.set((minX + maxX) * 0.5, cy, z);
-			group.add(bar);
+			ceilingGroup.add(bar);
 		}
 	};
 
@@ -586,6 +610,164 @@ export function buildArchitecture(
 		2,
 		2,
 	);
+	// Conference Room floor, boardroom table, chairs, speakerphone puck & live whiteboard
+	const conf = layout.conferenceRoom;
+	buildCeilingGrid(
+		conf.minX,
+		conf.maxX,
+		conf.minZ,
+		conf.maxZ,
+		conf.ceilingY,
+		lightPanelMat,
+		1.6,
+		1.6,
+		2,
+		2,
+	);
+	const confFloor = new THREE.Mesh(
+		new THREE.PlaneGeometry(conf.maxX - conf.minX + 0.3, conf.maxZ - conf.minZ + 0.3),
+		bossCarpetMat,
+	);
+	confFloor.rotation.x = -Math.PI / 2;
+	confFloor.position.set(conf.center.x, 0, conf.center.z);
+	confFloor.receiveShadow = true;
+	group.add(confFloor);
+
+	const confWalnutMat = new THREE.MeshStandardMaterial({
+		map: cloneTextureRepeat(assets.textures.walnut.albedo, 3, 2),
+		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 3, 2),
+		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 3, 2),
+		roughness: 0.38,
+		metalness: 0.04,
+	});
+	disposables.push(confWalnutMat);
+
+	const confTableGroup = new THREE.Group();
+	confTableGroup.position.set(conf.tablePos.x, 0, conf.tablePos.z);
+	const tTop = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.07, 4.5), confWalnutMat);
+	tTop.position.y = 0.74;
+	tTop.castShadow = true;
+	tTop.receiveShadow = true;
+	confTableGroup.add(tTop);
+	const tTrim = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.018, 4.53), brassFrameMat);
+	tTrim.position.y = 0.74;
+	confTableGroup.add(tTrim);
+	for (const lz of [-1.45, 1.45]) {
+		const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.71, 20), alumTrimMat);
+		leg.position.set(0, 0.355, lz);
+		leg.castShadow = true;
+		confTableGroup.add(leg);
+	}
+	// Center Lumon speakerphone puck with live status ring
+	const puckBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.045, 24), baseboardMat);
+	puckBase.position.y = 0.798;
+	confTableGroup.add(puckBase);
+	const speakerRingMat = new THREE.MeshStandardMaterial({
+		color: 0x5ef2c2,
+		emissive: 0x5ef2c2,
+		emissiveIntensity: 0.8,
+		roughness: 0.2,
+	});
+	disposables.push(speakerRingMat);
+	const puckRing = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.014, 10, 28), speakerRingMat);
+	puckRing.rotation.x = Math.PI / 2;
+	puckRing.position.y = 0.822;
+	confTableGroup.add(puckRing);
+	group.add(confTableGroup);
+
+	// 8 conference chairs around table
+	if (assets.models.officeChair) {
+		for (const slot of conf.seatSlots) {
+			const c = assets.models.officeChair.scene.clone(true);
+			c.position.set(slot.pos.x, 0, slot.pos.z);
+			c.rotation.y = slot.facingYaw;
+			group.add(c);
+		}
+	}
+
+	// Live Conference Room Whiteboard on North wall
+	const wbCanvas = document.createElement("canvas");
+	wbCanvas.width = 1280;
+	wbCanvas.height = 640;
+	const wbCtx = wbCanvas.getContext("2d")!;
+	const wbTex = new THREE.CanvasTexture(wbCanvas);
+	wbTex.colorSpace = THREE.SRGBColorSpace;
+	disposables.push(wbTex);
+
+	const drawConferenceBoard = (meeting: MeetingState | null) => {
+		wbCtx.fillStyle = "#081713";
+		wbCtx.fillRect(0, 0, wbCanvas.width, wbCanvas.height);
+		wbCtx.strokeStyle = meeting?.interruptedByOperator ? "#ffbe5c" : meeting?.active ? "#5ef2c2" : "#2f7c66";
+		wbCtx.lineWidth = 6;
+		wbCtx.strokeRect(10, 10, wbCanvas.width - 20, wbCanvas.height - 20);
+		wbCtx.fillStyle = "#0e2d26";
+		wbCtx.fillRect(14, 14, wbCanvas.width - 28, 92);
+		wbCtx.fillStyle = "#dffaf0";
+		wbCtx.font = '700 38px "Helvetica Neue", Helvetica, Arial, sans-serif';
+		wbCtx.textAlign = "left";
+		wbCtx.textBaseline = "middle";
+		wbCtx.fillText(
+			meeting?.active ? `MEETING · ${meeting.projectName.toUpperCase()}` : "LUMON CONFERENCE ROOM · STANDBY",
+			40,
+			58,
+		);
+		wbCtx.textAlign = "right";
+		wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
+		wbCtx.fillStyle = meeting?.interruptedByOperator ? "#ffbe5c" : meeting?.active ? "#5ef2c2" : "#7cb8a6";
+		wbCtx.fillText(
+			meeting?.interruptedByOperator ? "OPERATOR INTERRUPTED" : meeting?.active ? `ROUND ${meeting.round}/${meeting.maxAutoRounds}` : "PRESS [M] IN ANY WING",
+			wbCanvas.width - 40,
+			58,
+		);
+
+		wbCtx.textAlign = "left";
+		if (!meeting?.active) {
+			wbCtx.fillStyle = "#8bc8b6";
+			wbCtx.font = '500 28px "SF Mono", Menlo, monospace';
+			wbCtx.fillText("Call any project wing into the Conference Room.", 44, 190);
+			wbCtx.fillText("Agents discuss back and forth in spatial audio.", 44, 240);
+			wbCtx.fillText("Start speaking anytime to interrupt the room.", 44, 290);
+		} else {
+			wbCtx.fillStyle = "#f2dca2";
+			wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
+			wbCtx.fillText(`AGENDA: ${meeting.agenda.slice(0, 74)}`, 40, 144);
+			let y = 205;
+			for (const msg of meeting.messages.slice(-6)) {
+				const isOp = msg.speakerId === "operator";
+				wbCtx.fillStyle = isOp ? "#ffbe5c" : "#5ef2c2";
+				wbCtx.font = '700 22px "SF Mono", Menlo, monospace';
+				wbCtx.fillText(`${msg.speakerName.toUpperCase()}${msg.interrupted ? " (INTERRUPT)" : ""}:`, 40, y);
+				wbCtx.fillStyle = "#e6faf2";
+				wbCtx.font = '500 22px "Helvetica Neue", Arial, sans-serif';
+				wbCtx.fillText(msg.body.slice(0, 82), 265, y);
+				y += 66;
+			}
+		}
+		wbTex.needsUpdate = true;
+	};
+	drawConferenceBoard(null);
+	const wbFrame = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.6, 0.08), brassFrameMat);
+	wbFrame.position.set(conf.whiteboardPos.x, conf.whiteboardPos.y, conf.whiteboardPos.z);
+	group.add(wbFrame);
+	const wbScreen = new THREE.Mesh(
+		new THREE.PlaneGeometry(5.0, 2.42),
+		new THREE.MeshStandardMaterial({
+			map: wbTex,
+			emissiveMap: wbTex,
+			emissive: 0xffffff,
+			emissiveIntensity: 0.85,
+			roughness: 0.2,
+		}),
+	);
+	wbScreen.position.z = 0.045;
+	wbFrame.add(wbScreen);
+
+	const setConferenceSpeakerState = (mode: "idle" | "agent" | "operator") => {
+		const hex = mode === "operator" ? 0xffbe5c : mode === "agent" ? 0x5ef2c2 : 0x2e806b;
+		speakerRingMat.color.setHex(hex);
+		speakerRingMat.emissive.setHex(hex);
+		speakerRingMat.emissiveIntensity = mode === "idle" ? 0.6 : 2.8;
+	};
 
 	// --- Lobby Centerpieces: Lumon Elevator, Reception Desk, Sapphire Droplet, Live Fleet Board ---
 	// Brushed stainless elevator doors behind player spawn (+Z wall)
@@ -1145,10 +1327,11 @@ export function buildArchitecture(
 	const doors: DoorController[] = [];
 	const alertLights: THREE.PointLight[] = [];
 
-	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" }> = [
+	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" | "conference" }> = [
 		...layout.rooms.map((r) => ({ spec: r.door })),
 		{ spec: boss.door, special: "boss" },
 		{ spec: weapons.door, special: "weapons" },
+		{ spec: conf.door, special: "conference" },
 	];
 
 	for (const { spec: d, special } of allDoors) {
@@ -1201,15 +1384,23 @@ export function buildArchitecture(
 			sCtx,
 			sCanvas.width,
 			sCanvas.height,
-			special === "boss" ? "BOSS'S OFFICE" : special === "weapons" ? "WEAPONS ROOM" : room!.displayName,
+			special === "boss"
+				? "BOSS'S OFFICE"
+				: special === "weapons"
+					? "WEAPONS ROOM"
+					: special === "conference"
+						? "CONFERENCE ROOM"
+						: room!.displayName,
 			agentCount,
 			alertCount,
 			special === "boss"
 				? "EXECUTIVE SUITE · MANAGER TERMINAL & REPORTS"
 				: special === "weapons"
 					? "SEVERANCE ARMORY · BAT · SAW · SIDEARM"
-					: undefined,
-			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : undefined,
+					: special === "conference"
+						? "PROJECT MEETINGS · LIVE BARGE-IN VOICE"
+						: undefined,
+			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : special === "conference" ? "BOARDROOM" : undefined,
 			special === "boss" ? "brass" : special === "weapons" ? "amber" : "default",
 		);
 		const sTex = new THREE.CanvasTexture(sCanvas);
@@ -1230,6 +1421,21 @@ export function buildArchitecture(
 		const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.66, 0.36), signMat);
 		signMesh.position.set(0, 2.66, 0.14);
 		doorGroup.add(signMesh);
+
+		// Perpendicular double-sided projecting corridor blade flag for instant hall scanning
+		let bladeMat: THREE.MeshStandardMaterial | undefined;
+		if (!special) {
+			bladeMat = new THREE.MeshStandardMaterial({
+				color: hasAlert ? 0xff283c : 0x2ec49a,
+				emissive: hasAlert ? 0xff1e32 : 0x1e8f70,
+				emissiveIntensity: hasAlert ? 2.1 : 0.85,
+				roughness: 0.22,
+			});
+			disposables.push(bladeMat);
+			const blade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.26, 0.56), bladeMat);
+			blade.position.set(0.92, 2.52, 0.34);
+			doorGroup.add(blade);
+		}
 
 		// Small cylindrical corridor warning beacon beside the door sign (glows crimson on alert!)
 		const beaconBulb = new THREE.MeshStandardMaterial({
@@ -1263,6 +1469,7 @@ export function buildArchitecture(
 			beaconLight,
 			beaconBulb,
 			readerLed,
+			bladeMat,
 			lastAlert: hasAlert,
 			lastCount: agentCount,
 			lastAlertCount: alertCount,
@@ -1291,7 +1498,10 @@ export function buildArchitecture(
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.8);
 
 		for (const dc of doors) {
-			const isSpecial = dc.spec.roomId === "boss-office" || dc.spec.roomId === "weapons-room";
+			const isSpecial =
+				dc.spec.roomId === "boss-office" ||
+				dc.spec.roomId === "weapons-room" ||
+				dc.spec.roomId === "conference-room";
 			const room = isSpecial ? undefined : roomMap.get(dc.spec.roomId);
 			const agentCount = room?.agentCount ?? 0;
 			const alertCount = room?.alertCount ?? 0;
@@ -1328,6 +1538,11 @@ export function buildArchitecture(
 				dc.readerLed.color.setHex(0xff2538);
 				dc.readerLed.emissive.setHex(0xff2538);
 				dc.readerLed.emissiveIntensity = 1.5 + pulse * 2.5;
+				if (dc.bladeMat) {
+					dc.bladeMat.color.setHex(0xff283c);
+					dc.bladeMat.emissive.setHex(0xff1e32);
+					dc.bladeMat.emissiveIntensity = 1.5 + pulse * 1.9;
+				}
 			} else {
 				dc.signMat.emissiveIntensity = 0.92;
 				dc.beaconBulb.color.setHex(0x2c6b58);
@@ -1338,6 +1553,11 @@ export function buildArchitecture(
 				dc.readerLed.color.setHex(0x1bf2a8);
 				dc.readerLed.emissive.setHex(0x1bf2a8);
 				dc.readerLed.emissiveIntensity = 1.8;
+				if (dc.bladeMat) {
+					dc.bladeMat.color.setHex(0x2ec49a);
+					dc.bladeMat.emissive.setHex(0x1e8f70);
+					dc.bladeMat.emissiveIntensity = 0.85;
+				}
 			}
 
 			// Smooth automatic pneumatic door open when player OR any walking/sprinting agent approaches!
@@ -1368,5 +1588,19 @@ export function buildArchitecture(
 		archTex.dispose();
 	};
 
-	return { group, doors, fleetBoard, alertLights, updateBossFolders, setWeaponRackVisible, update, dispose };
+	return {
+		group,
+		doors,
+		fleetBoard,
+		alertLights,
+		updateBossFolders,
+		setWeaponRackVisible,
+		setCeilingsVisible: (v: boolean) => {
+			ceilingGroup.visible = v;
+		},
+		updateConferenceBoard: drawConferenceBoard,
+		setConferenceSpeakerState,
+		update,
+		dispose,
+	};
 }

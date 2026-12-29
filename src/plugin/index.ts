@@ -53,8 +53,41 @@ export default definePlugin<OfficePluginConfig>({
 			}),
 		);
 		unsubs.push(
-			ctx.pulsar.on("agent:turn", (ev) => {
-				ctx.http.emit("turn", ev);
+			ctx.pulsar.on("agent:turn", (raw) => {
+				ctx.http.emit("turn", raw);
+				// Emit concise spoken reply event when turn payload carries assistant text
+				const ev = raw as {
+					agentId?: string;
+					text?: string;
+					summary?: string;
+					message?: { text?: string; body?: string };
+					at?: number;
+				};
+				const text = (ev?.summary || ev?.text || ev?.message?.text || ev?.message?.body || "").trim();
+				if (ev?.agentId && text) {
+					const concise = text.replace(/\s+/g, " ").slice(0, 280);
+					ctx.http.emit("agent-reply", { agentId: ev.agentId, text: concise, at: ev.at ?? Date.now() });
+					const mtg = store.getMeeting();
+					if (mtg?.active && mtg.participantIds.includes(ev.agentId)) {
+						const speaker = ctx.pulsar.agents.get(ev.agentId);
+						const updated = store.appendMeetingMessage({
+							speakerId: ev.agentId,
+							speakerName: speaker?.name ?? ev.agentId,
+							body: concise,
+						});
+						// Relay back-and-forth to other meeting participants up to maxAutoRounds
+						if (updated && updated.round < updated.maxAutoRounds && !updated.interruptedByOperator) {
+							for (const pid of updated.participantIds) {
+								if (pid === ev.agentId) continue;
+								void ctx.pulsar.send({
+									to: `agent:${pid}`,
+									body: `[CONFERENCE MEETING · ${updated.projectName}] ${speaker?.name ?? ev.agentId} said: "${concise}". Respond briefly (1-2 sentences) if you have a point or follow-up.`,
+									priority: "normal",
+								}).catch(() => {});
+							}
+						}
+					}
+				}
 			}),
 		);
 		unsubs.push(
@@ -70,8 +103,20 @@ export default definePlugin<OfficePluginConfig>({
 			}),
 		);
 		unsubs.push(
-			ctx.pulsar.on("approval", (ev) => {
-				ctx.http.emit("approval", ev);
+			ctx.pulsar.on("approval", (raw) => {
+				const ev = raw as {
+					agentId?: string;
+					requestId?: string;
+					id?: string;
+					tool?: string;
+					resolved?: boolean;
+					status?: string;
+				};
+				if (ev?.agentId) {
+					const done = Boolean(ev.resolved || ev.status === "resolved" || ev.status === "decided");
+					store.setApprovalMeta(ev.agentId, done ? null : (ev.requestId ?? ev.id ?? null), ev.tool);
+				}
+				ctx.http.emit("approval", raw);
 			}),
 		);
 		unsubs.push(
@@ -184,9 +229,40 @@ export default definePlugin<OfficePluginConfig>({
 
 		ctx.http.post("/talk", async (req) => {
 			const body = (await req.json()) as TalkRequest;
-			if (!body?.agentId || typeof body.body !== "string" || !body.body.trim()) {
+			if (typeof body?.body !== "string" || !body.body.trim()) {
 				return Response.json(
-					{ error: { code: "bad_request", message: "agentId and body are required" } },
+					{ error: { code: "bad_request", message: "body is required" } },
+					{ status: 400 },
+				);
+			}
+			const scope = body.scope ?? "agent";
+			if (scope === "all") {
+				const res = await ctx.pulsar.send({
+					to: "*",
+					body: body.body.trim(),
+					priority: body.priority ?? "normal",
+				});
+				return Response.json(res);
+			}
+			if (scope === "project" && body.project) {
+				const target = body.project.trim();
+				const matching = ctx.pulsar.agents
+					.list("*", false)
+					.filter((a) => (a.project || "").toLowerCase() === target.toLowerCase() || (a.cwd || "").toLowerCase().endsWith(`/${target.toLowerCase()}`));
+				const results = await Promise.all(
+					matching.map((a) =>
+						ctx.pulsar.send({
+							to: `agent:${a.id}`,
+							body: body.body.trim(),
+							priority: body.priority ?? "normal",
+						}),
+					),
+				);
+				return Response.json({ count: results.length, results });
+			}
+			if (!body.agentId) {
+				return Response.json(
+					{ error: { code: "bad_request", message: "agentId is required for agent scope" } },
 					{ status: 400 },
 				);
 			}
@@ -197,6 +273,89 @@ export default definePlugin<OfficePluginConfig>({
 				expectReply: true,
 			});
 			return Response.json(res);
+		});
+
+		ctx.http.post("/boss-folders/dismiss", async (req) => {
+			const body = (await req.json()) as { agentId?: string };
+			if (!body?.agentId) {
+				return Response.json(
+					{ error: { code: "bad_request", message: "agentId is required" } },
+					{ status: 400 },
+				);
+			}
+			return Response.json({ dismissed: store.dismissBossFolder(body.agentId) });
+		});
+
+		ctx.http.post("/meeting/start", async (req) => {
+			const body = (await req.json()) as { projectId?: string; projectName?: string; agenda?: string; participantIds?: string[] };
+			const projectId = (body?.projectId ?? "").trim();
+			const projectName = (body?.projectName ?? projectId).trim() || "PROJECT";
+			const participants = Array.isArray(body?.participantIds)
+				? body.participantIds.filter((s) => typeof s === "string" && s.length > 0)
+				: ctx.pulsar.agents
+						.list("*", false)
+						.filter((a) => (a.project || "").toLowerCase().replace(/[^a-z0-9]+/g, "-") === projectId.toLowerCase())
+						.map((a) => a.id);
+			if (participants.length === 0) {
+				return Response.json({ error: { code: "bad_request", message: "no agents found for project" } }, { status: 400 });
+			}
+			const agenda = (body?.agenda ?? "").trim() || `Sync on ${projectName}`;
+			const mtg = store.startMeeting(projectId, projectName, agenda, participants);
+			const names = participants.map((id) => ctx.pulsar.agents.get(id)?.name ?? id).join(", ");
+			await Promise.all(
+				participants.map((id) =>
+					ctx.pulsar.send({
+						to: `agent:${id}`,
+						body: `[CONFERENCE MEETING · ${projectName}] You were called to the Conference Room with ${names}. Agenda: "${agenda}". Reply concisely in 1-2 sentences so the team can discuss back and forth.`,
+						priority: "urgent",
+						expectReply: true,
+					}).catch(() => {}),
+				),
+			);
+			return Response.json(mtg);
+		});
+
+		ctx.http.post("/meeting/speak", async (req) => {
+			const body = (await req.json()) as { text?: string; interrupted?: boolean };
+			const text = (body?.text ?? "").trim();
+			if (!text) {
+				return Response.json({ error: { code: "bad_request", message: "text is required" } }, { status: 400 });
+			}
+			const updated = store.appendMeetingMessage(
+				{ speakerId: "operator", speakerName: "Manager", body: text },
+				{ interrupted: Boolean(body?.interrupted) },
+			);
+			if (!updated) {
+				return Response.json({ error: { code: "not_found", message: "no active meeting" } }, { status: 404 });
+			}
+			const tag = body?.interrupted ? "OPERATOR INTERRUPTED" : "MANAGER";
+			await Promise.all(
+				updated.participantIds.map((id) =>
+					ctx.pulsar.send({
+						to: `agent:${id}`,
+						body: `[CONFERENCE MEETING · ${updated.projectName} · ${tag}] "${text}". Respond briefly (1-2 sentences).`,
+						priority: "urgent",
+						expectReply: true,
+					}).catch(() => {}),
+				),
+			);
+			return Response.json(updated);
+		});
+
+		ctx.http.post("/meeting/end", async () => {
+			const ended = store.endMeeting();
+			if (ended) {
+				await Promise.all(
+					ended.participantIds.map((id) =>
+						ctx.pulsar.send({
+							to: `agent:${id}`,
+							body: `[CONFERENCE MEETING · ${ended.projectName}] Meeting adjourned. Return to your desk work.`,
+							priority: "fyi",
+						}).catch(() => {}),
+					),
+				);
+			}
+			return Response.json({ ok: true, ended });
 		});
 
 		ctx.http.post("/spawn", async (req) => {

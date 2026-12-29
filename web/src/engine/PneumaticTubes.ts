@@ -1,7 +1,9 @@
 import * as THREE from "three";
+import type { HandoffLink } from "../../../src/shared/types.ts";
 import {
 	buildMessageTubeSpline,
 	DESK_HEIGHT,
+	type DeskSlot,
 	type FloorLayout,
 	TUBE_Y,
 	type Vec3,
@@ -37,6 +39,7 @@ export interface PneumaticTubeSystem {
 		body: string;
 		priority: "urgent" | "normal" | "fyi";
 	}): void;
+	setHandoffLinks(links: HandoffLink[], desksByAgent: Map<string, DeskSlot>): void;
 	update(dt: number): void;
 	dispose(): void;
 }
@@ -175,6 +178,45 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 
 	const activeCapsules: ActiveCapsule[] = [];
 	const memos: FloatingMemo[] = [];
+	const handoffGroup = new THREE.Group();
+	handoffGroup.name = "HandoffBeams";
+	group.add(handoffGroup);
+	const handoffMat = new THREE.MeshStandardMaterial({
+		color: 0xffbe5c,
+		emissive: 0xffaa33,
+		emissiveIntensity: 1.8,
+		transparent: true,
+		opacity: 0.72,
+		roughness: 0.2,
+	});
+	disposables.push(handoffMat);
+	let handoffKey = "";
+	let pulseElapsed = 0;
+
+	const setHandoffLinks: PneumaticTubeSystem["setHandoffLinks"] = (links, desksByAgent) => {
+		const nextKey = links.map((l) => `${l.fromId}->${l.toId}`).sort().join("|");
+		if (nextKey === handoffKey) return;
+		handoffKey = nextKey;
+		while (handoffGroup.children.length > 0) {
+			const c = handoffGroup.children[0] as THREE.Mesh;
+			handoffGroup.remove(c);
+			c.geometry?.dispose();
+		}
+		for (const link of links.slice(0, 8)) {
+			const a = desksByAgent.get(link.fromId);
+			const b = desksByAgent.get(link.toId);
+			if (!a || !b) continue;
+			const pts = buildMessageTubeSpline(layout, a.tubeDropTop, b.tubeDropTop);
+			const curve = new THREE.CatmullRomCurve3(
+				pts.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
+				false,
+				"catmullrom",
+				0.14,
+			);
+			const geo = new THREE.TubeGeometry(curve, Math.max(12, pts.length * 8), 0.018, 8, false);
+			handoffGroup.add(new THREE.Mesh(geo, handoffMat));
+		}
+	};
 
 	const spawnMemo = (pos: Vec3, fromName: string, toLabel: string, body: string, urgent: boolean) => {
 		const tex = makeMemoTexture(fromName, toLabel, body, urgent);
@@ -250,6 +292,9 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 	};
 
 	const update = (dt: number) => {
+		pulseElapsed += dt;
+		handoffMat.emissiveIntensity = 1.2 + Math.sin(pulseElapsed * 4.2) * 0.75;
+		handoffMat.opacity = 0.52 + Math.sin(pulseElapsed * 4.2) * 0.22;
 		for (let i = activeCapsules.length - 1; i >= 0; i--) {
 			const c = activeCapsules[i]!;
 			c.progress += dt / c.duration;
@@ -299,5 +344,5 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 		}
 	};
 
-	return { group, launchMessage, update, dispose };
+	return { group, launchMessage, setHandoffLinks, update, dispose };
 }

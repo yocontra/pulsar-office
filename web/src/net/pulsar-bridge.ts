@@ -1,11 +1,13 @@
 import { PulsarBrowserClient } from "pulsar/browser";
 import type {
-	AgentWorkBoard,
+	MeetingState,
 	OfficeAgent,
 	OfficeMessageEvent,
 	OfficeStateSnapshot,
 	SpawnDeskRequest,
+	TalkRequest,
 	WorkMetric,
+	AgentWorkBoard,
 } from "../../../src/shared/types.ts";
 import { DemoSimulator } from "./demo-sim.ts";
 
@@ -39,6 +41,7 @@ export interface OfficeBridgeCallbacks {
 	onMessage: (msg: OfficeMessageEvent) => void;
 	onTranscript: (agentId: string, lines: string[]) => void;
 	onAgentReply: (agentId: string, text: string) => void;
+	onMeetingUpdate: (meeting: MeetingState | null) => void;
 	onModeChange: (mode: "live" | "demo") => void;
 }
 
@@ -76,6 +79,7 @@ export class OfficeBridge {
 			this.callbacks.onModeChange("live");
 			this.lastSnapshot = snap;
 			this.callbacks.onSnapshot(snap);
+			if (snap.meeting) this.callbacks.onMeetingUpdate(snap.meeting);
 			this.subscribeLive();
 			void this.pollTranscripts(snap.agents);
 			this.pollTimer = setInterval(() => {
@@ -92,12 +96,14 @@ export class OfficeBridge {
 		this.callbacks.onModeChange("demo");
 		this.demo.start();
 		const snap = this.demo.snapshot();
+		this.lastSnapshot = snap;
 		this.callbacks.onSnapshot(snap);
 		for (const a of snap.agents) {
 			this.callbacks.onTranscript(a.id, this.demo.getTranscript(a.id));
 		}
 		this.unsubs.push(
 			this.demo.onUpdate((s) => {
+				this.lastSnapshot = s;
 				this.callbacks.onSnapshot(s);
 				for (const a of s.agents) {
 					this.callbacks.onTranscript(a.id, this.demo.getTranscript(a.id));
@@ -105,6 +111,7 @@ export class OfficeBridge {
 			}),
 		);
 		this.unsubs.push(this.demo.onMessage((m) => this.callbacks.onMessage(m)));
+		this.unsubs.push(this.demo.onMeeting((m) => this.callbacks.onMeetingUpdate(m)));
 		this.pollTimer = setInterval(() => {
 			for (const a of this.demo.snapshot().agents) {
 				this.callbacks.onTranscript(a.id, this.demo.getTranscript(a.id));
@@ -122,29 +129,37 @@ export class OfficeBridge {
 		} catch {}
 	}
 
+	/** Poll transcripts for ALL agents concurrently (limit 4 in-flight at a time). */
 	private async pollTranscripts(agents: OfficeAgent[]): Promise<void> {
 		let enriched = false;
-		for (const a of agents.slice(0, 12)) {
-			try {
-				const res = await this.client.json<{
-					items?: Array<{ text?: string; title?: string; kind?: string; role?: string }>;
-				}>(`/api/v1/agents/${encodeURIComponent(a.id)}/transcript?limit=16`);
-				const lines = (res.items ?? []).map((it) => {
-					const prefix = it.role === "user" ? "> " : it.kind === "tool" ? "[tool] " : "";
-					return `${prefix}${(it.title || it.text || "").replace(/\s+/g, " ").trim()}`.slice(0, 80);
-				}).filter(Boolean);
-				if (lines.length > 0) {
-					this.callbacks.onTranscript(a.id, lines);
-					if (!a.workBoard && this.lastSnapshot) {
-						const derived = extractMetricsFromTranscript(a, lines);
-						if (derived) {
-							a.workBoard = derived;
-							enriched = true;
+		const queue = [...agents];
+		const worker = async () => {
+			while (queue.length > 0 && !this.disposed) {
+				const a = queue.shift()!;
+				try {
+					const res = await this.client.json<{
+						items?: Array<{ text?: string; title?: string; kind?: string; role?: string }>;
+					}>(`/api/v1/agents/${encodeURIComponent(a.id)}/transcript?limit=16`);
+					const lines = (res.items ?? [])
+						.map((it) => {
+							const prefix = it.role === "user" ? "> " : it.kind === "tool" ? "[tool] " : "";
+							return `${prefix}${(it.title || it.text || "").replace(/\s+/g, " ").trim()}`.slice(0, 80);
+						})
+						.filter(Boolean);
+					if (lines.length > 0) {
+						this.callbacks.onTranscript(a.id, lines);
+						if (!a.workBoard && this.lastSnapshot) {
+							const derived = extractMetricsFromTranscript(a, lines);
+							if (derived) {
+								a.workBoard = derived;
+								enriched = true;
+							}
 						}
 					}
-				}
-			} catch {}
-		}
+				} catch {}
+			}
+		};
+		await Promise.all([worker(), worker(), worker(), worker()]);
 		if (enriched && this.lastSnapshot) {
 			this.callbacks.onSnapshot({ ...this.lastSnapshot, agents: [...this.lastSnapshot.agents] });
 		}
@@ -154,12 +169,18 @@ export class OfficeBridge {
 		const off = this.client.subscribePlugin("office", (ev, data) => {
 			if (ev === "office-message" && data && typeof data === "object") {
 				this.callbacks.onMessage(data as OfficeMessageEvent);
+			} else if (ev === "agent-reply" && data && typeof data === "object") {
+				const d = data as { agentId?: string; text?: string };
+				if (d.agentId && d.text) this.callbacks.onAgentReply(d.agentId, d.text);
+			} else if (ev === "meeting") {
+				this.callbacks.onMeetingUpdate((data as MeetingState) ?? null);
 			} else if (
 				ev === "agent" ||
 				ev === "status" ||
 				ev === "attention" ||
 				ev === "subagents" ||
-				ev === "artifact"
+				ev === "artifact" ||
+				ev === "boss-folders"
 			) {
 				void this.refreshState();
 			}
@@ -167,7 +188,7 @@ export class OfficeBridge {
 		this.unsubs.push(off);
 	}
 
-	async talk(agentId: string, body: string): Promise<void> {
+	async talk(agentId: string, body: string, priority: "urgent" | "normal" | "fyi" = "normal"): Promise<void> {
 		if (this.activeMode === "demo") {
 			const reply = this.demo.sendMessage(agentId, body);
 			this.callbacks.onTranscript(agentId, this.demo.getTranscript(agentId));
@@ -178,18 +199,100 @@ export class OfficeBridge {
 		}
 		await this.client.pluginJson("office", "/talk", {
 			method: "POST",
-			body: JSON.stringify({ agentId, body }),
+			body: JSON.stringify({ agentId, body, priority, scope: "agent" }),
 		});
 		void this.refreshState();
 	}
 
+	async talkBroadcast(req: TalkRequest): Promise<void> {
+		if (this.activeMode === "demo") {
+			const targets =
+				req.scope === "all"
+					? this.demo.snapshot().agents
+					: req.scope === "project" && req.project
+						? this.demo.snapshot().agents.filter((a) => a.project.toLowerCase() === req.project!.toLowerCase())
+						: req.agentId
+							? this.demo.snapshot().agents.filter((a) => a.id === req.agentId)
+							: [];
+			for (const a of targets) {
+				this.demo.sendMessage(a.id, req.body);
+			}
+			return;
+		}
+		await this.client.pluginJson("office", "/talk", {
+			method: "POST",
+			body: JSON.stringify(req),
+		});
+		void this.refreshState();
+	}
+
+	/** Real Pulsar approval decision via `/api/v1/approvals/:id/decide` with graceful chat fallback. */
 	async approve(agentId: string, approved: boolean): Promise<void> {
 		if (this.activeMode === "demo") {
 			const reply = this.demo.approveAgent(agentId, approved);
 			this.callbacks.onAgentReply(agentId, reply);
 			return;
 		}
-		await this.talk(agentId, approved ? "Approved. Please proceed." : "Denied. Stop and wait.");
+		const agent = this.lastSnapshot?.agents.find((a) => a.id === agentId);
+		const approvalId = agent?.needsYou?.approvalId;
+		if (approvalId) {
+			try {
+				await this.client.json(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+					method: "POST",
+					body: JSON.stringify({ decision: approved ? "allow" : "deny" }),
+				});
+				void this.refreshState();
+				return;
+			} catch {}
+		}
+		// Fallback for free-form "asked" prompts or when no structured approvalId exists
+		await this.talk(agentId, approved ? "Approved. Please proceed." : "Denied. Stop and wait.", "urgent");
+	}
+
+	async dismissBossFolder(agentId: string): Promise<void> {
+		if (this.activeMode === "demo") {
+			this.demo.dismissFolder(agentId);
+			return;
+		}
+		await this.client.pluginJson("office", "/boss-folders/dismiss", {
+			method: "POST",
+			body: JSON.stringify({ agentId }),
+		});
+		void this.refreshState();
+	}
+
+	async startMeeting(projectId: string, projectName: string, agenda: string, participantIds: string[]): Promise<MeetingState | null> {
+		if (this.activeMode === "demo") {
+			return this.demo.startMeeting(projectId, projectName, agenda, participantIds);
+		}
+		return await this.client.pluginJson<MeetingState>("office", "/meeting/start", {
+			method: "POST",
+			body: JSON.stringify({ projectId, projectName, agenda, participantIds }),
+		});
+	}
+
+	async sendMeetingSpeech(text: string, interrupted = false): Promise<MeetingState | null> {
+		if (this.activeMode === "demo") {
+			return this.demo.interruptMeeting(text, interrupted);
+		}
+		return await this.client.pluginJson<MeetingState>("office", "/meeting/speak", {
+			method: "POST",
+			body: JSON.stringify({ text, interrupted }),
+		});
+	}
+
+	async advanceDemoMeeting(): Promise<void> {
+		if (this.activeMode === "demo") {
+			this.demo.advanceMeetingTurn();
+		}
+	}
+
+	async endMeeting(): Promise<void> {
+		if (this.activeMode === "demo") {
+			this.demo.endMeeting();
+			return;
+		}
+		await this.client.pluginJson("office", "/meeting/end", { method: "POST", body: "{}" });
 	}
 
 	async spawn(req: SpawnDeskRequest): Promise<void> {

@@ -10,7 +10,7 @@ import {
 } from "postprocessing";
 import { N8AOPostPass } from "n8ao";
 import * as THREE from "three";
-import type { BossFolderItem, OfficeAgent, OfficeMessageEvent } from "../../../src/shared/types.ts";
+import type { BossFolderItem, HandoffLink, MeetingState, OfficeAgent, OfficeMessageEvent } from "../../../src/shared/types.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { buildAgentCharacters, type AgentCharacterSystem } from "./AgentCharacter.ts";
 import { buildArchitecture, type OfficeArchitecture } from "./Architecture.ts";
@@ -19,6 +19,7 @@ import {
 	buildFloorLayout,
 	findRoomContaining,
 	isInsideBossOffice,
+	isInsideConferenceRoom,
 	isInsideWeaponsRoom,
 	isOccludedByWall,
 	type FloorLayout,
@@ -70,6 +71,9 @@ export class OfficeEngine {
 	private fillLights: Array<{ light: THREE.PointLight; x: number; z: number }> = [];
 	private agentsById = new Map<string, OfficeAgent>();
 	private bossFolders: BossFolderItem[] = [];
+	private handoffs: HandoffLink[] = [];
+	private overviewActive = false;
+	private savedFirstPerson: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
 	private lastAgentStatus = new Map<string, string>();
 	private totalMessages = 0;
 	private rafId = 0;
@@ -234,13 +238,17 @@ export class OfficeEngine {
 		return this.layout;
 	}
 
-	updateAgents(agents: OfficeAgent[], bossFolders?: BossFolderItem[]): void {
+	updateAgents(agents: OfficeAgent[], bossFolders?: BossFolderItem[], handoffs?: HandoffLink[]): void {
 		const prevStatus = new Map(this.lastAgentStatus);
 		this.agentsById = new Map(agents.map((a) => [a.id, a]));
 		for (const a of agents) this.lastAgentStatus.set(a.id, a.status);
 		if (bossFolders) {
 			this.bossFolders = bossFolders.map((f) => ({ ...f }));
 			this.arch?.updateBossFolders(this.bossFolders);
+		}
+		if (handoffs) {
+			this.handoffs = handoffs;
+			if (this.layout) this.tubes?.setHandoffLinks(handoffs, this.layout.desksByAgent);
 		}
 		if (!this.assets) return;
 		if (!this.layout) {
@@ -323,6 +331,10 @@ export class OfficeEngine {
 		armoryLight.position.set(layout.weaponsRoom.center.x, layout.weaponsRoom.ceilingY - 0.35, layout.weaponsRoom.center.z);
 		this.arch.group.add(armoryLight);
 		this.fillLights.push({ light: armoryLight, x: layout.weaponsRoom.center.x, z: layout.weaponsRoom.center.z });
+		const confLight = new THREE.PointLight(0xf3faf6, 15.0, 18, 1.25);
+		confLight.position.set(layout.conferenceRoom.center.x, layout.conferenceRoom.ceilingY - 0.3, layout.conferenceRoom.center.z);
+		this.arch.group.add(confLight);
+		this.fillLights.push({ light: confLight, x: layout.conferenceRoom.center.x, z: layout.conferenceRoom.center.z });
 		// Corridor clean white fluorescent fills spaced evenly (subtle so crimson alert beacons pop!)
 		const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
 		const corrLights = Math.max(2, Math.ceil(corrLen / 6.5));
@@ -351,6 +363,9 @@ export class OfficeEngine {
 
 		this.tubes = buildPneumaticTubes(layout);
 		this.scene.add(this.tubes.group);
+		if (this.handoffs.length > 0) {
+			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
+		}
 
 		// Preserve rack visibility for already picked-up weapons across layout rebuilds
 		for (const k of this.weapons.getInventory()) {
@@ -429,9 +444,81 @@ export class OfficeEngine {
 
 	teleportToWeaponsRoom(): void {
 		if (!this.layout) return;
+		if (this.overviewActive) this.setOverviewMode(false);
 		const wr = this.layout.weaponsRoom;
 		const yaw = Math.atan2(wr.vantagePos.x - wr.vantageLookAt.x, wr.vantagePos.z - wr.vantageLookAt.z);
 		this.player.teleport(wr.vantagePos.x, wr.vantagePos.z, yaw, -0.08);
+	}
+
+	teleportToConferenceRoom(): void {
+		if (!this.layout) return;
+		if (this.overviewActive) this.setOverviewMode(false);
+		const c = this.layout.conferenceRoom;
+		this.player.setExactCamera(
+			new THREE.Vector3(c.vantagePos.x, 1.68, c.vantagePos.z),
+			new THREE.Vector3(c.vantageLookAt.x, c.vantageLookAt.y, c.vantageLookAt.z),
+		);
+	}
+
+	setConferenceMeeting(meeting: MeetingState | null, prevParticipantIds: string[] = []): void {
+		if (!this.layout) return;
+		this.arch?.updateConferenceBoard(meeting);
+		if (meeting?.active) {
+			this.characters?.moveToConferenceSeats(meeting.participantIds, this.layout);
+			this.characters?.setMeetingSpeaker(
+				meeting.speakingAgentId,
+				meeting.interruptedByOperator,
+			);
+			this.arch?.setConferenceSpeakerState(
+				meeting.interruptedByOperator ? "operator" : meeting.speakingAgentId ? "agent" : "idle",
+			);
+		} else {
+			this.characters?.returnFromConference(prevParticipantIds);
+			this.arch?.setConferenceSpeakerState("idle");
+		}
+	}
+
+	setMeetingSpeaker(speakerId: string | null, lookAtPlayer: boolean): void {
+		this.characters?.setMeetingSpeaker(speakerId, lookAtPlayer);
+		this.arch?.setConferenceSpeakerState(lookAtPlayer ? "operator" : speakerId ? "agent" : "idle");
+	}
+
+	setOverviewMode(on: boolean): void {
+		if (!this.layout || on === this.overviewActive) return;
+		this.overviewActive = on;
+		if (on) {
+			this.savedFirstPerson = {
+				pos: this.player.pos.clone(),
+				yaw: this.player.yaw,
+				pitch: this.player.pitch,
+			};
+			this.arch?.setCeilingsVisible(false);
+			this.player.setEnabled(false);
+			const b = this.layout.bounds;
+			const cx = (b.minX + b.maxX) * 0.5;
+			const cz = (b.minZ + b.maxZ) * 0.5;
+			const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+			this.player.setExactCamera(
+				new THREE.Vector3(cx + span * 0.35, Math.max(22, span * 0.72), cz + span * 0.52),
+				new THREE.Vector3(cx, 0.5, cz),
+			);
+		} else {
+			this.arch?.setCeilingsVisible(true);
+			this.player.setEnabled(true);
+			if (this.savedFirstPerson) {
+				this.player.teleport(
+					this.savedFirstPerson.pos.x,
+					this.savedFirstPerson.pos.z,
+					this.savedFirstPerson.yaw,
+					this.savedFirstPerson.pitch,
+				);
+				this.savedFirstPerson = null;
+			}
+		}
+	}
+
+	isOverviewMode(): boolean {
+		return this.overviewActive;
 	}
 
 	pickupWeapon(kind: WeaponKind): void {
@@ -562,8 +649,10 @@ export class OfficeEngine {
 		}
 
 		if (this.layout) {
-			this.player.update(dt, this.layout);
-			this.weapons.update(dt, elapsed, this.player.getSpeed());
+			if (!this.overviewActive) {
+				this.player.update(dt, this.layout);
+			}
+			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed());
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
 			const movingPositions = allAgentPos.filter(
 				(p) => p.locomotion === "walking-to-boss" || p.locomotion === "sprinting-back",
@@ -647,17 +736,22 @@ export class OfficeEngine {
 			// Room label badge
 			const inBoss = isInsideBossOffice(this.layout, this.player.pos.x, this.player.pos.z);
 			const inWeapons = isInsideWeaponsRoom(this.layout, this.player.pos.x, this.player.pos.z);
+			const inConf = isInsideConferenceRoom(this.layout, this.player.pos.x, this.player.pos.z);
 			const room = findRoomContaining(this.layout, this.player.pos.x, this.player.pos.z);
-			const label = inBoss
-				? "BOSS'S OFFICE"
-				: inWeapons
-					? "WEAPONS ROOM"
-					: room
-						? `${room.displayName} WING`
-						: this.player.pos.z > this.layout.lobby.minZ
-							? "RECEPTION LOBBY"
-							: "SEVERED CORRIDOR";
-			const rKey = `${inBoss ? "boss" : inWeapons ? "weapons" : room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
+			const label = this.overviewActive
+				? "FLOOR OVERVIEW (CUTAWAY)"
+				: inBoss
+					? "BOSS'S OFFICE"
+					: inWeapons
+						? "WEAPONS ROOM"
+						: inConf
+							? "CONFERENCE ROOM"
+							: room
+								? `${room.displayName} WING`
+								: this.player.pos.z > this.layout.lobby.minZ
+									? "RECEPTION LOBBY"
+									: "SEVERED CORRIDOR";
+			const rKey = `${this.overviewActive ? "ov" : inBoss ? "boss" : inWeapons ? "weapons" : inConf ? "conf" : room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
 			if (rKey !== this.lastRoomKey) {
 				this.lastRoomKey = rKey;
 				this.callbacks.onRoomChange(label, Boolean(room?.hasAlert), room?.id ?? null);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { OfficeAgent, WorkChart } from "../../../src/shared/types.ts";
 
 interface ScreenInspectorProps {
@@ -175,6 +175,24 @@ export function ScreenInspector({
 	const [draft, setDraft] = useState("");
 	const isAlert = agent.status === "needs-you" || agent.needsYou !== null;
 
+	// Bind Y/N hotkeys for instant approval/deny when inspector is open
+	useEffect(() => {
+		if (!isAlert) return;
+		const onKey = (e: KeyboardEvent) => {
+			const tag = (e.target as HTMLElement | null)?.tagName;
+			if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+			if (e.code === "KeyY") {
+				e.preventDefault();
+				onApprove(true);
+			} else if (e.code === "KeyN") {
+				e.preventDefault();
+				onApprove(false);
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [isAlert, onApprove]);
+
 	const submit = (e: React.FormEvent) => {
 		e.preventDefault();
 		if (!draft.trim()) return;
@@ -326,6 +344,28 @@ export function ScreenInspector({
 													playsInline
 													style={{ width: "100%", display: "block", maxHeight: 300, background: "#000" }}
 												/>
+											) : item.kind === "model" ? (
+												<a
+													href={item.url}
+													target="_blank"
+													rel="noreferrer"
+													style={{
+														display: "flex",
+														flexDirection: "column",
+														alignItems: "center",
+														justifyContent: "center",
+														gap: 8,
+														height: 180,
+														background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)",
+														color: "#74f2ca",
+														textDecoration: "none",
+														fontFamily: "var(--font-mono)",
+													}}
+												>
+													<span style={{ fontSize: 36, lineHeight: 1 }}>◇</span>
+													<span style={{ fontSize: 12, fontWeight: 700 }}>3D GLB ASSET</span>
+													<span style={{ fontSize: 10, opacity: 0.78 }}>CLICK TO OPEN / DOWNLOAD</span>
+												</a>
 											) : (
 												<a href={item.url} target="_blank" rel="noreferrer">
 													<img
