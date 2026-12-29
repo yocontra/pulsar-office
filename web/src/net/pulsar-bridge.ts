@@ -1,11 +1,38 @@
 import { PulsarBrowserClient } from "pulsar/browser";
 import type {
+	AgentWorkBoard,
 	OfficeAgent,
 	OfficeMessageEvent,
 	OfficeStateSnapshot,
 	SpawnDeskRequest,
+	WorkMetric,
 } from "../../../src/shared/types.ts";
 import { DemoSimulator } from "./demo-sim.ts";
+
+/** Extract real observed KPI metrics from live agent transcripts when no artifacts.json exists yet. */
+function extractMetricsFromTranscript(agent: OfficeAgent, lines: string[]): AgentWorkBoard | null {
+	if (lines.length === 0) return null;
+	const text = lines.join(" ");
+	const metrics: WorkMetric[] = [];
+	const fps = /\b(\d{2,3}(?:\.\d+)?)\s*fps\b/i.exec(text);
+	if (fps) metrics.push({ label: "FPS", value: `${fps[1]} FPS`, status: Number(fps[1]) >= 50 ? "good" : "warn" });
+	const ms = /\b(\d+(?:\.\d+)?)\s*ms\b/i.exec(text);
+	if (ms) metrics.push({ label: "LATENCY", value: `${ms[1]}ms`, status: "good" });
+	const mb = /\b(\d+(?:\.\d+)?)\s*MB\b/.exec(text);
+	if (mb) metrics.push({ label: "SIZE", value: `${mb[1]}MB` });
+	const tests = /\b(\d+)\s*(?:pass|passed)\b/i.exec(text);
+	if (tests) metrics.push({ label: "TESTS", value: `${tests[1]} pass`, status: "good" });
+	if (metrics.length === 0) return null;
+	return {
+		agentId: agent.id,
+		updatedAt: Date.now(),
+		summary: agent.activity ?? lines[lines.length - 1]!.slice(0, 120),
+		category: fps || ms ? "perf" : "code",
+		metrics: metrics.slice(0, 4),
+		charts: [],
+		media: [],
+	};
+}
 
 export interface OfficeBridgeCallbacks {
 	onSnapshot: (snap: OfficeStateSnapshot) => void;
@@ -24,6 +51,7 @@ export class OfficeBridge {
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private disposed = false;
 	private activeMode: "live" | "demo" = "live";
+	private lastSnapshot: OfficeStateSnapshot | null = null;
 
 	constructor(callbacks: OfficeBridgeCallbacks) {
 		this.callbacks = callbacks;
@@ -46,6 +74,7 @@ export class OfficeBridge {
 			if (this.disposed) return;
 			this.activeMode = "live";
 			this.callbacks.onModeChange("live");
+			this.lastSnapshot = snap;
 			this.callbacks.onSnapshot(snap);
 			this.subscribeLive();
 			void this.pollTranscripts(snap.agents);
@@ -87,12 +116,14 @@ export class OfficeBridge {
 		if (this.disposed || this.activeMode !== "live") return;
 		try {
 			const snap = await this.client.pluginJson<OfficeStateSnapshot>("office", "/state");
+			this.lastSnapshot = snap;
 			this.callbacks.onSnapshot(snap);
 			void this.pollTranscripts(snap.agents);
 		} catch {}
 	}
 
 	private async pollTranscripts(agents: OfficeAgent[]): Promise<void> {
+		let enriched = false;
 		for (const a of agents.slice(0, 12)) {
 			try {
 				const res = await this.client.json<{
@@ -102,8 +133,20 @@ export class OfficeBridge {
 					const prefix = it.role === "user" ? "> " : it.kind === "tool" ? "[tool] " : "";
 					return `${prefix}${(it.title || it.text || "").replace(/\s+/g, " ").trim()}`.slice(0, 80);
 				}).filter(Boolean);
-				if (lines.length > 0) this.callbacks.onTranscript(a.id, lines);
+				if (lines.length > 0) {
+					this.callbacks.onTranscript(a.id, lines);
+					if (!a.workBoard && this.lastSnapshot) {
+						const derived = extractMetricsFromTranscript(a, lines);
+						if (derived) {
+							a.workBoard = derived;
+							enriched = true;
+						}
+					}
+				}
 			} catch {}
+		}
+		if (enriched && this.lastSnapshot) {
+			this.callbacks.onSnapshot({ ...this.lastSnapshot, agents: [...this.lastSnapshot.agents] });
 		}
 	}
 
@@ -111,7 +154,13 @@ export class OfficeBridge {
 		const off = this.client.subscribePlugin("office", (ev, data) => {
 			if (ev === "office-message" && data && typeof data === "object") {
 				this.callbacks.onMessage(data as OfficeMessageEvent);
-			} else if (ev === "agent" || ev === "status" || ev === "attention" || ev === "subagents") {
+			} else if (
+				ev === "agent" ||
+				ev === "status" ||
+				ev === "attention" ||
+				ev === "subagents" ||
+				ev === "artifact"
+			) {
 				void this.refreshState();
 			}
 		});

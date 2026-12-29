@@ -2,12 +2,14 @@ import {
 	Map as MapIcon,
 	Mic,
 	MicOff,
+	Monitor,
 	Radio,
 	Volume2,
 	VolumeX,
 	X,
 } from "lucide-react";
 import type { OfficeAgent } from "../../../src/shared/types.ts";
+import { WEAPON_LABELS, type WeaponKind } from "../../../src/shared/firing.ts";
 import type { RoomSpec } from "../engine/FloorLayout.ts";
 import type { FocusTarget } from "../engine/PlayerController.ts";
 
@@ -24,10 +26,16 @@ interface HudOverlayProps {
 	speakingAgentName: string | null;
 	speakingSubtitle: string;
 	pointerLocked: boolean;
+	equippedWeapon: WeaponKind | null;
+	weaponInventory: WeaponKind[];
+	statusToast: string | null;
 	onToggleMute: () => void;
 	onToggleVoice: () => void;
 	onOpenMap: () => void;
 	onOpenIntercom: () => void;
+	onOpenManagerWebUi: () => void;
+	onPickupWeapon: (kind: WeaponKind) => void;
+	onEquipWeapon: (kind: WeaponKind | null) => void;
 	onInspectAgent: (agent: OfficeAgent) => void;
 	onHireAtDesk: (deskKey: string, roomId: string) => void;
 	onKillAgent: (agent: OfficeAgent) => void;
@@ -50,6 +58,9 @@ export function HudOverlay(props: HudOverlayProps) {
 		speakingAgentName,
 		speakingSubtitle,
 		pointerLocked,
+		equippedWeapon,
+		weaponInventory,
+		statusToast,
 	} = props;
 
 	const focusedAlert = focusedAgent
@@ -73,6 +84,17 @@ export function HudOverlay(props: HudOverlayProps) {
 
 			{/* Top-right compact controls */}
 			<div className="hud-top-right">
+				{currentRoomLabel === "BOSS'S OFFICE" && (
+					<button
+						type="button"
+						className="hud-icon-btn is-active"
+						onClick={props.onOpenManagerWebUi}
+						title="Open Embedded Pulsar Web UI"
+					>
+						<Monitor size={14} />
+						<span>WEB UI</span>
+					</button>
+				)}
 				<button
 					type="button"
 					className={`hud-icon-btn ${listening ? "is-active" : ""}`}
@@ -170,6 +192,79 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
+			{focusTarget.kind === "folder" && focusedAgent && (
+				<div className="hud-prompt">
+					<div className="hud-prompt-card">
+						<div className="hud-prompt-title">
+							WORK REPORT · {focusedAgent.name.toUpperCase()}
+						</div>
+						<div className="hud-prompt-sub">
+							{focusedAgent.workBoard?.summary ?? focusedAgent.activity ?? "Completed deliverable"}
+						</div>
+						<div className="hud-keys">
+							<button
+								type="button"
+								className="hud-key-btn"
+								onClick={() => props.onInspectAgent(focusedAgent)}
+							>
+								[F] OPEN REPORT
+							</button>
+							<button
+								type="button"
+								className="hud-key-btn"
+								onClick={props.onToggleVoice}
+							>
+								[V] ASSIGN NEXT TASK
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
+
+			{focusTarget.kind === "weapon-pickup" && focusTarget.weaponKind && (
+				<div className="hud-prompt">
+					<div className="hud-prompt-card is-armory">
+						<div className="hud-prompt-title">
+							{WEAPON_LABELS[focusTarget.weaponKind]}
+						</div>
+						<div className="hud-prompt-sub">
+							Severance Armory equipment · Press [E] to pick up and equip
+						</div>
+						<div className="hud-keys">
+							<button
+								type="button"
+								className="hud-key-btn is-danger"
+								onClick={() => props.onPickupWeapon(focusTarget.weaponKind!)}
+							>
+								[E] EQUIP {focusTarget.weaponKind.toUpperCase()}
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
+
+			{focusTarget.kind === "manager-pc" && (
+				<div className="hud-prompt">
+					<div className="hud-prompt-card">
+						<div className="hud-prompt-title">
+							MANAGER'S COMPUTER · PULSAR WEB UI
+						</div>
+						<div className="hud-prompt-sub">
+							Full live Pulsar dashboard embedded inside the Boss's Office
+						</div>
+						<div className="hud-keys">
+							<button
+								type="button"
+								className="hud-key-btn"
+								onClick={props.onOpenManagerWebUi}
+							>
+								[F] OPEN PULSAR WEB UI
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
+
 			{focusTarget.kind === "empty-desk" && focusTarget.deskKey && (
 				<div className="hud-prompt">
 					<div className="hud-prompt-card">
@@ -209,9 +304,44 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
+			{/* Weapon quick-slot bar when carrying weapons */}
+			{weaponInventory.length > 0 && (
+				<div className="hud-weapons-bar">
+					{(["bat", "saw", "gun"] as WeaponKind[]).map((k, idx) => {
+						const owned = weaponInventory.includes(k);
+						if (!owned) return null;
+						const active = equippedWeapon === k;
+						return (
+							<button
+								key={k}
+								type="button"
+								className={`hud-weapon-slot ${active ? "is-active" : ""}`}
+								onClick={() => props.onEquipWeapon(active ? null : k)}
+							>
+								[{idx + 1}] {k.toUpperCase()}
+							</button>
+						);
+					})}
+					{equippedWeapon && (
+						<button
+							type="button"
+							className="hud-weapon-slot"
+							onClick={() => props.onEquipWeapon(null)}
+						>
+							[Q] HOLSTER
+						</button>
+					)}
+				</div>
+			)}
+
+			{/* Brief action toast (firing/equipping/severance confirmation) */}
+			{statusToast && (
+				<div className="hud-status-toast">{statusToast}</div>
+			)}
+
 			{/* Minimal controls bar */}
 			<div className="hud-hint-bar">
-				WASD MOVE · DRAG/CLICK LOOK · [V] VOICE · [F] CRT · [E] HIRE · [C] COM · [TAB] MAP
+				WASD MOVE · DRAG/CLICK LOOK · [V] VOICE · [F] CRT/PC · [E] HIRE/PICKUP · [C] COM · [TAB] MAP
 			</div>
 
 			{/* Touch D-pad for phones/iPhone Duo */}

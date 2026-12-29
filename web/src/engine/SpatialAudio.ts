@@ -1,4 +1,5 @@
 import type { Vec3 } from "./FloorLayout.ts";
+import type { WeaponKind } from "../../../src/shared/firing.ts";
 
 interface AgentAudioChannel {
 	panner: PannerNode;
@@ -361,6 +362,167 @@ export class SpatialAudio {
 		g.connect(this.master);
 		osc.start(now);
 		osc.stop(now + 0.1);
+	}
+
+	/** Crisp muted paper folder thud when an agent sets work output onto the Boss's walnut desk. */
+	playFolderDrop(pos: Vec3): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const panner = this.ctx.createPanner();
+		panner.panningModel = "HRTF";
+		panner.positionX.value = pos.x;
+		panner.positionY.value = pos.y;
+		panner.positionZ.value = pos.z;
+		panner.refDistance = 3.0;
+		panner.connect(this.master);
+		const now = this.ctx.currentTime;
+		const osc = this.ctx.createOscillator();
+		osc.type = "triangle";
+		osc.frequency.setValueAtTime(165, now);
+		osc.frequency.exponentialRampToValueAtTime(52, now + 0.09);
+		const g = this.ctx.createGain();
+		g.gain.setValueAtTime(0.16, now);
+		g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+		osc.connect(g);
+		g.connect(panner);
+		osc.start(now);
+		osc.stop(now + 0.12);
+	}
+
+	/** Tactile metallic rack click when picking up a weapon. */
+	playWeaponPickup(): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const now = this.ctx.currentTime;
+		const notes = [320, 640];
+		notes.forEach((f, idx) => {
+			const osc = this.ctx!.createOscillator();
+			osc.type = "triangle";
+			osc.frequency.setValueAtTime(f, now + idx * 0.045);
+			osc.frequency.exponentialRampToValueAtTime(f * 1.35, now + idx * 0.045 + 0.06);
+			const g = this.ctx!.createGain();
+			g.gain.setValueAtTime(0.09, now + idx * 0.045);
+			g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.045 + 0.08);
+			osc.connect(g);
+			g.connect(this.master!);
+			osc.start(now + idx * 0.045);
+			osc.stop(now + idx * 0.045 + 0.09);
+		});
+	}
+
+	/** Synthesized weapon SFX: bat whoosh/crack, saw buzz, or crisp retro sidearm shot. */
+	playWeaponSwing(kind: WeaponKind): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const now = this.ctx.currentTime;
+		if (kind === "bat") {
+			const len = Math.floor(this.ctx.sampleRate * 0.22);
+			const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+			const d = buf.getChannelData(0);
+			for (let i = 0; i < len; i++) {
+				d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
+			}
+			const src = this.ctx.createBufferSource();
+			src.buffer = buf;
+			const bp = this.ctx.createBiquadFilter();
+			bp.type = "bandpass";
+			bp.frequency.setValueAtTime(420, now);
+			bp.frequency.exponentialRampToValueAtTime(160, now + 0.2);
+			const g = this.ctx.createGain();
+			g.gain.value = 0.22;
+			src.connect(bp);
+			bp.connect(g);
+			g.connect(this.master);
+			src.start(now);
+		} else if (kind === "saw") {
+			const osc = this.ctx.createOscillator();
+			osc.type = "sawtooth";
+			osc.frequency.setValueAtTime(118, now);
+			osc.frequency.linearRampToValueAtTime(162, now + 0.14);
+			osc.frequency.linearRampToValueAtTime(98, now + 0.34);
+			const lp = this.ctx.createBiquadFilter();
+			lp.type = "lowpass";
+			lp.frequency.value = 1100;
+			const g = this.ctx.createGain();
+			g.gain.setValueAtTime(0.001, now);
+			g.gain.linearRampToValueAtTime(0.11, now + 0.04);
+			g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+			osc.connect(lp);
+			lp.connect(g);
+			g.connect(this.master);
+			osc.start(now);
+			osc.stop(now + 0.38);
+		} else {
+			// Punchy retro sidearm crack
+			const len = Math.floor(this.ctx.sampleRate * 0.16);
+			const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+			const d = buf.getChannelData(0);
+			for (let i = 0; i < len; i++) {
+				d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.2);
+			}
+			const src = this.ctx.createBufferSource();
+			src.buffer = buf;
+			const lp = this.ctx.createBiquadFilter();
+			lp.type = "lowpass";
+			lp.frequency.setValueAtTime(2800, now);
+			lp.frequency.exponentialRampToValueAtTime(340, now + 0.15);
+			const g = this.ctx.createGain();
+			g.gain.value = 0.28;
+			src.connect(lp);
+			lp.connect(g);
+			g.connect(this.master);
+			src.start(now);
+
+			const thump = this.ctx.createOscillator();
+			thump.type = "sine";
+			thump.frequency.setValueAtTime(190, now);
+			thump.frequency.exponentialRampToValueAtTime(42, now + 0.12);
+			const tg = this.ctx.createGain();
+			tg.gain.setValueAtTime(0.24, now);
+			tg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+			thump.connect(tg);
+			tg.connect(this.master);
+			thump.start(now);
+			thump.stop(now + 0.14);
+		}
+	}
+
+	/** Descending Lumon termination chime + CRT power-down sweep when an agent is severed. */
+	playSeveranceChime(pos: Vec3): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const panner = this.ctx.createPanner();
+		panner.panningModel = "HRTF";
+		panner.refDistance = 3.0;
+		panner.positionX.value = pos.x;
+		panner.positionY.value = pos.y;
+		panner.positionZ.value = pos.z;
+		panner.connect(this.master);
+
+		const now = this.ctx.currentTime;
+		const notes = [523.25, 440.0, 329.63];
+		notes.forEach((freq, idx) => {
+			const osc = this.ctx!.createOscillator();
+			osc.type = "triangle";
+			const t0 = now + idx * 0.12;
+			osc.frequency.setValueAtTime(freq, t0);
+			const g = this.ctx!.createGain();
+			g.gain.setValueAtTime(0.001, t0);
+			g.gain.linearRampToValueAtTime(0.11, t0 + 0.015);
+			g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.35);
+			osc.connect(g);
+			g.connect(panner);
+			osc.start(t0);
+			osc.stop(t0 + 0.38);
+		});
+		// Subtle CRT shutdown whine
+		const crt = this.ctx.createOscillator();
+		crt.type = "sine";
+		crt.frequency.setValueAtTime(1400, now);
+		crt.frequency.exponentialRampToValueAtTime(120, now + 0.42);
+		const cg = this.ctx.createGain();
+		cg.gain.setValueAtTime(0.035, now);
+		cg.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+		crt.connect(cg);
+		cg.connect(panner);
+		crt.start(now);
+		crt.stop(now + 0.46);
 	}
 
 	dispose(): void {

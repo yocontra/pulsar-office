@@ -1,5 +1,6 @@
 import type { PluginAgentSummary, PluginContext } from "pulsar/plugin";
 import type {
+	BossFolderItem,
 	OfficeAgent,
 	OfficeAgentStatus,
 	OfficeAttention,
@@ -8,9 +9,11 @@ import type {
 	OfficePluginConfig,
 	OfficeStateSnapshot,
 } from "../shared/types.ts";
+import { inferCategory, type ArtifactStore } from "./artifacts.ts";
 import type { VoiceEngine } from "./voice.ts";
 
 const MAX_RECENT_MESSAGES = 60;
+const MAX_BOSS_FOLDERS = 6;
 const AVATAR_COUNT = 4;
 
 export function hashString(s: string): number {
@@ -44,13 +47,21 @@ export class OfficeStateStore {
 	private readonly attention = new Map<string, OfficeAttention>();
 	private readonly subagents = new Map<string, number>();
 	private readonly messages: OfficeMessageEvent[] = [];
+	private readonly taskDoneAt = new Map<string, number>();
+	private readonly bossFolders = new Map<string, BossFolderItem>();
 	private layout: OfficeLayoutData = { desks: {} };
 	private readonly ctx: PluginContext<OfficePluginConfig>;
 	private readonly voice: VoiceEngine;
+	readonly artifacts: ArtifactStore;
 
-	constructor(ctx: PluginContext<OfficePluginConfig>, voice: VoiceEngine) {
+	constructor(
+		ctx: PluginContext<OfficePluginConfig>,
+		voice: VoiceEngine,
+		artifacts: ArtifactStore,
+	) {
 		this.ctx = ctx;
 		this.voice = voice;
+		this.artifacts = artifacts;
 	}
 
 	async loadLayout(): Promise<OfficeLayoutData> {
@@ -100,11 +111,35 @@ export class OfficeStateStore {
 		}
 	}
 
+	recordStatusTransition(agentId: string, from: string, to: string, at = Date.now()): void {
+		const normFrom = normalizeStatus(from);
+		const normTo = normalizeStatus(to);
+		const agent = this.ctx.pulsar.agents.get(agentId);
+		if (normFrom === "busy" && normTo === "idle") {
+			this.taskDoneAt.set(agentId, at);
+			const used = new Set([...this.bossFolders.values()].map((f) => f.slotIndex));
+			let slot = 0;
+			while (used.has(slot) && slot < MAX_BOSS_FOLDERS) slot++;
+			const board = this.artifacts.getPushed(agentId);
+			this.bossFolders.set(agentId, {
+				agentId,
+				agentName: agent?.name ?? agentId,
+				project: agent ? projectNameOf(agent) : "GENERAL",
+				summary: board?.summary ?? agent?.activity ?? "Completed assigned task",
+				category: board?.category ?? inferCategory(agent?.activity ?? ""),
+				deliveredAt: at,
+				slotIndex: slot % MAX_BOSS_FOLDERS,
+				pickedUp: false,
+			});
+		} else if (normTo === "busy") {
+			this.bossFolders.delete(agentId);
+		}
+	}
+
 	private mapAgent(a: PluginAgentSummary): OfficeAgent {
 		const h = hashString(a.id || a.name);
 		const voices = this.voice.capabilities().voices;
 		const avatarIndex = h % AVATAR_COUNT;
-		// Match voice gender roughly to avatar index (0/2 male, 1/3 female)
 		const wantFemale = avatarIndex % 2 === 1;
 		const matchingVoices = voices.filter((v) =>
 			wantFemale ? v.gender === "female" : v.gender === "male",
@@ -113,6 +148,7 @@ export class OfficeStateStore {
 		const voiceId = pool[h % Math.max(1, pool.length)]?.id ?? "Daniel";
 		const att = this.attention.get(a.id) ?? null;
 		const status: OfficeAgentStatus = att ? "needs-you" : normalizeStatus(a.status);
+		const doneAt = this.taskDoneAt.get(a.id);
 		return {
 			id: a.id,
 			name: a.name,
@@ -129,17 +165,27 @@ export class OfficeStateStore {
 			avatarIndex,
 			voiceId,
 			...(this.layout.desks[a.id] ? { deskKey: this.layout.desks[a.id] } : {}),
+			...(doneAt ? { taskDoneAt: doneAt } : {}),
 		};
 	}
 
-	snapshot(): OfficeStateSnapshot {
+	async snapshot(): Promise<OfficeStateSnapshot> {
 		const list = this.ctx.pulsar.agents.list("*", false);
+		const agents = await Promise.all(
+			list.map(async (a) => {
+				const mapped = this.mapAgent(a);
+				const board = await this.artifacts.resolveForAgent(a.id, a.cwd, a.activity);
+				if (board) mapped.workBoard = board;
+				return mapped;
+			}),
+		);
 		return {
 			machine: this.ctx.machine,
 			machineId: this.ctx.machineId,
 			version: this.ctx.version,
-			agents: list.map((a) => this.mapAgent(a)),
+			agents,
 			messages: [...this.messages],
+			bossFolders: [...this.bossFolders.values()],
 			layout: this.layout,
 			voice: this.voice.capabilities(),
 			updatedAt: Date.now(),

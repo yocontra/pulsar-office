@@ -7,11 +7,15 @@ import {
 } from "./FloorLayout.ts";
 import type { SpatialAudio } from "./SpatialAudio.ts";
 
+import type { BossFolderItem } from "../../../src/shared/types.ts";
+import type { WeaponKind } from "../../../src/shared/firing.ts";
+
 export interface FocusTarget {
-	kind: "agent" | "empty-desk" | "none";
+	kind: "agent" | "empty-desk" | "folder" | "weapon-pickup" | "manager-pc" | "none";
 	deskKey: string | null;
 	agentId: string | null;
 	roomId: string | null;
+	weaponKind?: WeaponKind;
 	distance: number;
 }
 
@@ -68,6 +72,10 @@ export class PlayerController {
 
 	get isLeaningIn(): boolean {
 		return this.leanTarget !== null;
+	}
+
+	getSpeed(): number {
+		return Math.hypot(this.velocity.x, this.velocity.z);
 	}
 
 	teleport(x: number, z: number, yaw: number, pitch = -0.02): void {
@@ -280,8 +288,12 @@ export class PlayerController {
 		this.camera.quaternion.setFromEuler(euler);
 	}
 
-	/** Determine the closest desk/agent in front of player's gaze for contextual prompts. */
-	findFocusTarget(layout: FloorLayout): FocusTarget {
+	/** Determine the closest desk/agent/folder/weapon pickup/manager PC in front of player's gaze. */
+	findFocusTarget(
+		layout: FloorLayout,
+		bossFolders: BossFolderItem[] = [],
+		liveAgentPositions: Array<{ agentId: string; x: number; z: number; locomotion: string }> = [],
+	): FocusTarget {
 		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
 		let best: FocusTarget = {
 			kind: "none",
@@ -291,6 +303,101 @@ export class PlayerController {
 			distance: Infinity,
 		};
 		let bestScore = Infinity;
+
+		// Check Manager's Computer terminal on the Boss's walnut desk
+		{
+			const pc = layout.bossOffice.managerPcPos;
+			const tx = pc.x - this.pos.x;
+			const ty = pc.y + 0.25 - this.pos.y;
+			const tz = pc.z - this.pos.z;
+			const dist = Math.hypot(tx, ty, tz);
+			if (dist <= 3.2) {
+				const dot = fwd.dot(new THREE.Vector3(tx, ty, tz).normalize());
+				if (dot > 0.84) {
+					const score = dist * (1.18 - dot);
+					if (score < bestScore) {
+						bestScore = score;
+						best = {
+							kind: "manager-pc",
+							deskKey: null,
+							agentId: null,
+							roomId: "boss-office",
+							distance: dist,
+						};
+					}
+				}
+			}
+		}
+
+		// Check weapon pickup slots inside Weapons Room
+		for (const p of layout.weaponsRoom.pickups) {
+			const tx = p.pos.x - this.pos.x;
+			const ty = p.pos.y + 0.1 - this.pos.y;
+			const tz = p.pos.z - this.pos.z;
+			const dist = Math.hypot(tx, ty, tz);
+			if (dist > 2.8) continue;
+			const dot = fwd.dot(new THREE.Vector3(tx, ty, tz).normalize());
+			if (dot < 0.82) continue;
+			const score = dist * (1.2 - dot);
+			if (score < bestScore) {
+				bestScore = score;
+				best = {
+					kind: "weapon-pickup",
+					deskKey: null,
+					agentId: null,
+					roomId: "weapons-room",
+					weaponKind: p.kind,
+					distance: dist,
+				};
+			}
+		}
+
+		// Check physical work folders sitting on the Boss's walnut desk first
+		for (const f of bossFolders) {
+			if (f.pickedUp) continue;
+			const fp = layout.bossOffice.folderSlots[f.slotIndex % layout.bossOffice.folderSlots.length]!;
+			const tx = fp.x - this.pos.x;
+			const ty = fp.y - this.pos.y;
+			const tz = fp.z - this.pos.z;
+			const dist = Math.hypot(tx, ty, tz);
+			if (dist > 3.2) continue;
+			const dot = fwd.dot(new THREE.Vector3(tx, ty, tz).normalize());
+			if (dot < 0.84) continue;
+			const score = dist * (1.2 - dot);
+			if (score < bestScore) {
+				bestScore = score;
+				best = {
+					kind: "folder",
+					deskKey: null,
+					agentId: f.agentId,
+					roomId: "boss-office",
+					distance: dist,
+				};
+			}
+		}
+
+		// Check live moving/standing agents (e.g., inside Boss's Office or sprinting in corridor)
+		for (const ap of liveAgentPositions) {
+			if (ap.locomotion === "seated") continue;
+			const tx = ap.x - this.pos.x;
+			const ty = 1.25 - this.pos.y;
+			const tz = ap.z - this.pos.z;
+			const dist = Math.hypot(tx, ty, tz);
+			if (dist > 3.8) continue;
+			const dot = fwd.dot(new THREE.Vector3(tx, ty, tz).normalize());
+			if (dot < 0.72) continue;
+			const score = dist * (1.25 - dot);
+			if (score < bestScore) {
+				bestScore = score;
+				best = {
+					kind: "agent",
+					deskKey: null,
+					agentId: ap.agentId,
+					roomId: null,
+					distance: dist,
+				};
+			}
+		}
 
 		for (const slot of layout.desksByKey.values()) {
 			const tx = slot.seatPos.x - this.pos.x;

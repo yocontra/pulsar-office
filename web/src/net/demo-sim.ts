@@ -1,9 +1,12 @@
 import type {
+	BossFolderItem,
 	OfficeAgent,
 	OfficeMessageEvent,
 	OfficeStateSnapshot,
 	SpawnDeskRequest,
 } from "../../../src/shared/types.ts";
+
+const now = Date.now();
 
 const INITIAL_AGENTS: OfficeAgent[] = [
 	{
@@ -16,11 +19,46 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		branch: "feat/plugin-sdk",
 		tags: ["backend", "kernel"],
 		activity: "Refining EventBus plugin dispatch loop",
-		lastSeen: Date.now(),
+		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 2,
 		avatarIndex: 0,
 		voiceId: "Daniel",
+		workBoard: {
+			agentId: "demo-mark",
+			updatedAt: now,
+			category: "perf",
+			summary: "EventBus dispatch throughput +38% after zero-alloc refactor",
+			metrics: [
+				{ label: "throughput", value: "48k/s", delta: "+38%", status: "good" },
+				{ label: "p99", value: "0.84ms", delta: "-42%", status: "good" },
+				{ label: "tests", value: "14/14", status: "good" },
+			],
+			charts: [
+				{
+					id: "ev-tp",
+					title: "EventBus Throughput",
+					unit: "k/s",
+					kind: "bar",
+					target: 40,
+					series: [
+						{
+							label: "events/s",
+							color: "#5ef2c2",
+							points: [
+								{ x: "run1", y: 28 },
+								{ x: "run2", y: 31 },
+								{ x: "run3", y: 36 },
+								{ x: "run4", y: 42 },
+								{ x: "run5", y: 45 },
+								{ x: "now", y: 48 },
+							],
+						},
+					],
+				},
+			],
+			media: [],
+		},
 	},
 	{
 		id: "demo-helly",
@@ -32,15 +70,35 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		branch: "fix/csp-headers",
 		tags: ["security"],
 		activity: "Waiting for approval on CSP diff",
-		lastSeen: Date.now(),
+		lastSeen: now,
 		needsYou: {
 			reason: "approval",
-			since: Date.now() - 48_000,
+			since: now - 48_000,
 			detail: "Approve relaxed worker-src blob: in plugin HTTP header?",
 		},
 		subagentsRunning: 0,
 		avatarIndex: 1,
 		voiceId: "Samantha",
+		workBoard: {
+			agentId: "demo-helly",
+			updatedAt: now,
+			category: "assets",
+			summary: "CSP audit passed — Draco WASM requires worker-src blob:",
+			metrics: [
+				{ label: "findings", value: "0", status: "good" },
+				{ label: "status", value: "HOLD", status: "bad" },
+			],
+			charts: [],
+			media: [
+				{
+					id: "csp-shot",
+					title: "Security Audit View",
+					kind: "image",
+					url: "./textures/paintings/painting-tempers.jpg",
+					caption: "Awaiting operator sign-off for blob: worker policy",
+				},
+			],
+		},
 	},
 	{
 		id: "demo-irving",
@@ -52,11 +110,58 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		branch: "refactor/static-cache",
 		tags: ["perf"],
 		activity: "Profiling brotli static asset cache",
-		lastSeen: Date.now(),
+		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 1,
 		avatarIndex: 2,
 		voiceId: "Rishi",
+		workBoard: {
+			agentId: "demo-irving",
+			updatedAt: now,
+			category: "perf",
+			summary: "Static cache p99 latency dropped 1.92ms → 0.84ms",
+			metrics: [
+				{ label: "p99", value: "0.84ms", delta: "-56%", status: "good" },
+				{ label: "hit rate", value: "99.4%", status: "good" },
+				{ label: "ram", value: "18MB", status: "good" },
+			],
+			charts: [
+				{
+					id: "lat-p99",
+					title: "Static Asset p99 Latency",
+					unit: "ms",
+					kind: "line",
+					target: 1.2,
+					series: [
+						{
+							label: "p99 ms",
+							color: "#5ef2c2",
+							points: [
+								{ x: "t0", y: 1.92 },
+								{ x: "t1", y: 1.68 },
+								{ x: "t2", y: 1.34 },
+								{ x: "t3", y: 1.12 },
+								{ x: "t4", y: 0.96 },
+								{ x: "t5", y: 0.84 },
+							],
+						},
+						{
+							label: "p50 ms",
+							color: "#ffbe5c",
+							points: [
+								{ x: "t0", y: 0.62 },
+								{ x: "t1", y: 0.54 },
+								{ x: "t2", y: 0.41 },
+								{ x: "t3", y: 0.30 },
+								{ x: "t4", y: 0.22 },
+								{ x: "t5", y: 0.19 },
+							],
+						},
+					],
+				},
+			],
+			media: [],
+		},
 	},
 	{
 		id: "demo-dylan",
@@ -66,13 +171,34 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		cwd: "/Users/operator/Projects/macrodata",
 		project: "MACRODATA",
 		branch: "main",
-		tags: ["pipeline"],
-		activity: "Sorting Cold Harbor telemetry clusters",
-		lastSeen: Date.now(),
+		tags: ["gameplay"],
+		activity: "Capturing 60 FPS corridor camera & lighting pass",
+		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 0,
 		avatarIndex: 0,
 		voiceId: "Fred",
+		workBoard: {
+			agentId: "demo-dylan",
+			updatedAt: now,
+			category: "gameplay",
+			summary: "Live 2560×1440 walkthrough capture — 56 FPS Metal GPU",
+			metrics: [
+				{ label: "fps", value: "56", status: "good" },
+				{ label: "dpr", value: "2.0x", status: "good" },
+				{ label: "quota", value: "84%", status: "warn" },
+			],
+			charts: [],
+			media: [
+				{
+					id: "vid-walk",
+					title: "gameplay-preview.mp4",
+					kind: "video",
+					url: "./demo/gameplay-preview.mp4",
+					caption: "Severed floor camera sweep — H.264 looping preview",
+				},
+			],
+		},
 	},
 	{
 		id: "demo-casey",
@@ -83,12 +209,33 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		project: "MACRODATA",
 		branch: "eval/wellness",
 		tags: ["qa"],
-		activity: "Awaiting next refinement directive",
-		lastSeen: Date.now() - 30_000,
+		activity: "Delivered QA folder to Boss's Office",
+		lastSeen: now - 30_000,
 		needsYou: null,
 		subagentsRunning: 0,
 		avatarIndex: 3,
 		voiceId: "Moira",
+		taskDoneAt: now - 25_000,
+		workBoard: {
+			agentId: "demo-casey",
+			updatedAt: now - 25_000,
+			category: "code",
+			summary: "All 33 layout & plugin assertions green — folder delivered",
+			metrics: [
+				{ label: "passed", value: "10/10", status: "good" },
+				{ label: "errors", value: "0", status: "good" },
+			],
+			charts: [],
+			media: [
+				{
+					id: "qa-shot",
+					title: "Perpetuity Wing Check",
+					kind: "image",
+					url: "./textures/paintings/painting-perpetuity.jpg",
+					caption: "Final sign-off dossier resting on Boss's walnut desk",
+				},
+			],
+		},
 	},
 	{
 		id: "demo-burt",
@@ -98,13 +245,40 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		cwd: "/Users/operator/Projects/optics",
 		project: "OPTICS-DESIGN",
 		branch: "feat/gallery-lighting",
-		tags: ["shaders"],
-		activity: "Tuning HDRI exposure for hallway sconces",
-		lastSeen: Date.now(),
+		tags: ["assets", "shaders"],
+		activity: "Tuning HDRI exposure & mural PBR maps",
+		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 1,
 		avatarIndex: 2,
 		voiceId: "Daniel",
+		workBoard: {
+			agentId: "demo-burt",
+			updatedAt: now,
+			category: "assets",
+			summary: "MDR oil paintings + Dasher D2 Draco GLB ready for review",
+			metrics: [
+				{ label: "mesh", value: "88 KB", status: "good" },
+				{ label: "ao", value: "N8AO", status: "good" },
+			],
+			charts: [],
+			media: [
+				{
+					id: "art-ref",
+					title: "painting-refinement.jpg",
+					kind: "image",
+					url: "./textures/paintings/painting-refinement.jpg",
+					caption: "Mid-century corporate mural asset (16:9 oil texture)",
+				},
+				{
+					id: "glb-term",
+					title: "dasher-terminal.glb",
+					kind: "model",
+					url: "./textures/paintings/painting-perpetuity.jpg",
+					caption: "Draco-compressed CRT workstation prop (88 KB)",
+				},
+			],
+		},
 	},
 	{
 		id: "demo-cobel",
@@ -116,15 +290,60 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		branch: "release/v4",
 		tags: ["ops"],
 		activity: "Question on deployment window",
-		lastSeen: Date.now(),
+		lastSeen: now,
 		needsYou: {
 			reason: "asked",
-			since: Date.now() - 12_000,
+			since: now - 12_000,
 			detail: "Should we push the hallway texture pack before the evening audit?",
 		},
 		subagentsRunning: 0,
 		avatarIndex: 1,
 		voiceId: "Karen",
+		workBoard: {
+			agentId: "demo-cobel",
+			updatedAt: now,
+			category: "perf",
+			summary: "Release v4 asset bundle 13.5 MB compressed — awaiting green light",
+			metrics: [
+				{ label: "tarball", value: "13.5MB", status: "good" },
+				{ label: "files", value: "45", status: "good" },
+			],
+			charts: [
+				{
+					id: "bundle-sz",
+					title: "Package Size Trend",
+					unit: "MB",
+					kind: "line",
+					target: 20,
+					series: [
+						{
+							label: "tarball MB",
+							color: "#ffbe5c",
+							points: [
+								{ x: "v0.1a", y: 68.4 },
+								{ x: "v0.1b", y: 31.2 },
+								{ x: "v0.1c", y: 18.0 },
+								{ x: "now", y: 13.5 },
+							],
+						},
+					],
+				},
+			],
+			media: [],
+		},
+	},
+];
+
+const INITIAL_FOLDERS: BossFolderItem[] = [
+	{
+		agentId: "demo-casey",
+		agentName: "Ms-Casey",
+		project: "MACRODATA",
+		summary: "All 33 layout & plugin assertions green — ready for sign-off",
+		category: "code",
+		deliveredAt: now - 25_000,
+		slotIndex: 0,
+		pickedUp: false,
 	},
 ];
 
@@ -135,70 +354,54 @@ const TRANSCRIPT_SNIPPETS: Record<string, string[]> = {
 		"✓ reactive observe cleanup on disable (0.8ms)",
 		"[tool] edit_file src/plugins/http-registry.ts",
 		"+ if (policy?.workerSrc?.length) dirs.push(...)",
-		"+ return directives.join('; ');",
-		"→ dispatching message to agent:Helly-R",
-		"Refining EventBus SSE keepalive interval...",
 		"✓ 14/14 unit assertions green",
 	],
 	"demo-helly": [
 		"> git diff src/plugins/http-registry.ts",
 		"- worker-src 'self'",
 		"+ worker-src 'self' blob:",
-		"Reason: Draco WASM worker spawns via blob URL",
-		"[tool] request_approval",
 		"! Waiting for operator approval:",
 		"! Allow worker-src blob: for plugin UI CSP?",
-		"> Standing by at desk #1...",
 	],
 	"demo-irving": [
 		"$ bun scripts/bench-static.ts",
 		"cache hit ratio: 99.4% (512 entries / 18.2 MB)",
 		"p50 serveStatic: 0.19ms  p99: 0.84ms",
-		"[tool] read_file src/transport/static.ts",
-		"Comparing brotli quality 1 vs 3 latency...",
 		"✓ zero regression across 10k concurrent fetches",
 	],
 	"demo-dylan": [
-		"> refine --file=ColdHarbor --bin=04",
-		"Scanning sector 0x4F2A... cluster scary (0.88)",
-		"WO: 42%  FC: 61%  DR: 19%  MA: 54%",
-		"[tool] bash bin/sort-bins.sh --verify",
-		"+ bin 04 updated (+128 records)",
+		"> record --fps=24 --res=2560x1440",
+		"✓ encoded gameplay-preview.mp4 (147 KB H.264)",
 		"Target quota 84% complete — waffle party eligible",
 	],
 	"demo-casey": [
 		"> wellness check completed.",
-		"All agents report equal appreciation for each task.",
-		"Session idle · awaiting manager instruction.",
-		"Type [V] to speak or [F] to assign a directive.",
+		"✓ delivered completed report folder to Boss's Office.",
+		"Standing by at Boss's walnut desk for next task.",
 	],
 	"demo-burt": [
-		"[tool] edit_file web/src/engine/Architecture.ts",
-		"+ beaconLight.intensity = 4.2 + pulse * 5.8;",
-		"Adjusting ceiling fluorescent emissive: 1.55",
-		"Calibrating ACESFilmic exposure at 1.05",
+		"[tool] build_props.py -> dasher-terminal.glb (88 KB)",
+		"Calibrating ACESFilmic exposure at 0.80",
 		"Checking corridor baseboard contact shadows...",
 	],
 	"demo-cobel": [
-		"[tool] inspect_release_queue",
-		"OPTICS-DESIGN v4.0.0 assets staged (18.4 MB)",
-		"All shader lint checks passed.",
-		"! Question for operator:",
-		"! Push hallway texture pack before evening audit?",
+		"[tool] npm pack --dry-run",
+		"OPTICS-DESIGN v4.0.0 staged (13.5 MB)",
+		"! Question for operator: push before evening audit?",
 	],
 };
 
 const DEMO_CHAT: Array<[string, string, string, "urgent" | "normal" | "fyi"]> = [
 	["demo-mark", "demo-helly", "CSP patch looks tight — check worker-src blob: for Draco.", "normal"],
 	["demo-irving", "demo-mark", "Static cache p99 dropped to 0.84ms after refactor.", "fyi"],
-	["demo-dylan", "demo-casey", "Cold Harbor bin 04 hit 84%. Logging telemetry.", "normal"],
+	["demo-dylan", "demo-casey", "Captured gameplay preview — looping on CRT now.", "normal"],
 	["demo-burt", "demo-cobel", "Crimson door beacon bounce calibrated for white plaster.", "fyi"],
 	["demo-helly", "demo-mark", "Ready to merge as soon as operator signs off.", "urgent"],
-	["demo-cobel", "demo-dylan", "Reminder: quotas are due before the 5 PM chime.", "normal"],
 ];
 
 export class DemoSimulator {
-	private agents: OfficeAgent[] = INITIAL_AGENTS.map((a) => ({ ...a }));
+	private agents: OfficeAgent[] = structuredClone(INITIAL_AGENTS);
+	private bossFolders: BossFolderItem[] = structuredClone(INITIAL_FOLDERS);
 	private messages: OfficeMessageEvent[] = [];
 	private transcripts = new Map<string, string[]>(
 		Object.entries(TRANSCRIPT_SNIPPETS).map(([k, v]) => [k, [...v]]),
@@ -212,6 +415,21 @@ export class DemoSimulator {
 		if (this.timer) return;
 		this.timer = setInterval(() => {
 			this.tick++;
+			// Dynamically update Irving-B's live perf chart with realistic jitter!
+			const irving = this.agents.find((a) => a.id === "demo-irving");
+			if (irving?.workBoard?.charts[0]) {
+				const s0 = irving.workBoard.charts[0].series[0]!;
+				const s1 = irving.workBoard.charts[0].series[1]!;
+				const nextP99 = Number((0.76 + Math.random() * 0.22).toFixed(2));
+				const nextP50 = Number((0.16 + Math.random() * 0.08).toFixed(2));
+				s0.points.push({ x: `t${5 + this.tick}`, y: nextP99 });
+				s1.points.push({ x: `t${5 + this.tick}`, y: nextP50 });
+				if (s0.points.length > 8) s0.points.shift();
+				if (s1.points.length > 8) s1.points.shift();
+				irving.workBoard.metrics[0] = { label: "p99", value: `${nextP99}ms`, delta: "-56%", status: nextP99 < 1.0 ? "good" : "warn" };
+				irving.workBoard.updatedAt = Date.now();
+			}
+
 			const busyAgents = this.agents.filter((a) => a.status === "busy");
 			if (busyAgents.length > 0) {
 				const a = busyAgents[this.tick % busyAgents.length]!;
@@ -219,14 +437,12 @@ export class DemoSimulator {
 				const extra = [
 					`[${new Date().toLocaleTimeString()}] processing chunk #${this.tick}...`,
 					`✓ assertion pass (${(Math.random() * 4 + 0.4).toFixed(1)}ms)`,
-					`→ writing delta to local workspace`,
-					`+ updated module graph (${12 + (this.tick % 9)} nodes)`,
+					`→ writing artifact telemetry`,
 				];
 				lines.push(extra[this.tick % extra.length]!);
-				if (lines.length > 28) lines.shift();
+				if (lines.length > 24) lines.shift();
 				this.transcripts.set(a.id, lines);
 			}
-			// Dispatch periodic inter-agent pneumatic tube message
 			if (this.tick % 5 === 1) {
 				const sample = DEMO_CHAT[Math.floor(this.tick / 5) % DEMO_CHAT.length]!;
 				const from = this.agents.find((a) => a.id === sample[0]);
@@ -248,7 +464,8 @@ export class DemoSimulator {
 					for (const fn of this.msgListeners) fn(ev);
 				}
 			}
-		}, 1800);
+			this.emitSnapshot();
+		}, 2200);
 	}
 
 	stop(): void {
@@ -263,8 +480,9 @@ export class DemoSimulator {
 			machine: "LUMON-SEVERED-04",
 			machineId: "demo-local",
 			version: "demo",
-			agents: this.agents.map((a) => ({ ...a })),
+			agents: structuredClone(this.agents),
 			messages: [...this.messages],
+			bossFolders: structuredClone(this.bossFolders),
 			layout: { desks: {} },
 			voice: {
 				ttsProvider: "browser",
@@ -302,6 +520,10 @@ export class DemoSimulator {
 		if (!agent) return "Agent not found.";
 		const lines = this.transcripts.get(agentId) ?? [];
 		lines.push(`> [Operator] ${body}`);
+		const wasIdle = agent.status === "idle";
+		if (wasIdle) {
+			this.bossFolders = this.bossFolders.filter((f) => f.agentId !== agentId);
+		}
 		let reply = "";
 		if (agent.needsYou) {
 			agent.needsYou = null;
@@ -310,7 +532,9 @@ export class DemoSimulator {
 			reply = `Understood, manager. I've logged your decision and resumed work on ${agent.branch ?? agent.project}.`;
 		} else {
 			agent.status = "busy";
-			reply = `Copy that. Working on "${body.slice(0, 60)}" right now in ${agent.project}. I'll ping the wing door red if I need approval.`;
+			reply = wasIdle
+				? `Got it! Grabbing my folder and sprinting right back to my desk on "${body.slice(0, 50)}".`
+				: `Copy that. Working on "${body.slice(0, 60)}" right now in ${agent.project}.`;
 		}
 		lines.push(`← ${agent.name}: ${reply}`);
 		this.transcripts.set(agentId, lines);
@@ -383,6 +607,7 @@ export class DemoSimulator {
 
 	killAgent(agentId: string): void {
 		this.agents = this.agents.filter((a) => a.id !== agentId);
+		this.bossFolders = this.bossFolders.filter((f) => f.agentId !== agentId);
 		this.transcripts.delete(agentId);
 		this.emitSnapshot();
 	}

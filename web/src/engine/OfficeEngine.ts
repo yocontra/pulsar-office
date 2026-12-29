@@ -10,19 +10,23 @@ import {
 } from "postprocessing";
 import { N8AOPostPass } from "n8ao";
 import * as THREE from "three";
-import type { OfficeAgent, OfficeMessageEvent } from "../../../src/shared/types.ts";
+import type { BossFolderItem, OfficeAgent, OfficeMessageEvent } from "../../../src/shared/types.ts";
+import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { buildAgentCharacters, type AgentCharacterSystem } from "./AgentCharacter.ts";
 import { buildArchitecture, type OfficeArchitecture } from "./Architecture.ts";
 import { loadOfficeAssets, type OfficeAssets } from "./AssetLoader.ts";
 import {
 	buildFloorLayout,
 	findRoomContaining,
+	isInsideBossOffice,
+	isInsideWeaponsRoom,
 	isOccludedByWall,
 	type FloorLayout,
 } from "./FloorLayout.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio } from "./SpatialAudio.ts";
+import { WeaponSystem } from "./Weapons.ts";
 import { buildWorkstations, type WorkstationSystem } from "./Workstation.ts";
 
 export interface EngineCallbacks {
@@ -61,9 +65,12 @@ export class OfficeEngine {
 	private workstations: WorkstationSystem | null = null;
 	private characters: AgentCharacterSystem | null = null;
 	private tubes: PneumaticTubeSystem | null = null;
+	private weapons: WeaponSystem;
 	private dynamicKeyLights: THREE.DirectionalLight[] = [];
 	private fillLights: Array<{ light: THREE.PointLight; x: number; z: number }> = [];
 	private agentsById = new Map<string, OfficeAgent>();
+	private bossFolders: BossFolderItem[] = [];
+	private lastAgentStatus = new Map<string, string>();
 	private totalMessages = 0;
 	private rafId = 0;
 	private disposed = false;
@@ -106,9 +113,11 @@ export class OfficeEngine {
 
 		const w = container.clientWidth || window.innerWidth;
 		const h = container.clientHeight || window.innerHeight;
-		this.camera = new THREE.PerspectiveCamera(62, w / h, 0.08, 120);
+		this.camera = new THREE.PerspectiveCamera(62, w / h, 0.05, 120);
+		this.scene.add(this.camera);
 
 		this.audio = new SpatialAudio();
+		this.weapons = new WeaponSystem(this.scene, this.camera);
 		this.player = new PlayerController(
 			this.camera,
 			this.renderer.domElement,
@@ -225,8 +234,14 @@ export class OfficeEngine {
 		return this.layout;
 	}
 
-	updateAgents(agents: OfficeAgent[]): void {
+	updateAgents(agents: OfficeAgent[], bossFolders?: BossFolderItem[]): void {
+		const prevStatus = new Map(this.lastAgentStatus);
 		this.agentsById = new Map(agents.map((a) => [a.id, a]));
+		for (const a of agents) this.lastAgentStatus.set(a.id, a.status);
+		if (bossFolders) {
+			this.bossFolders = bossFolders.map((f) => ({ ...f }));
+			this.arch?.updateBossFolders(this.bossFolders);
+		}
 		if (!this.assets) return;
 		if (!this.layout) {
 			this.rebuildWorld(agents);
@@ -248,6 +263,18 @@ export class OfficeEngine {
 			if (updated) di.slot = updated;
 		});
 		this.characters?.syncAgents(agents, nextLayout.desksByAgent);
+		// Trigger physical folder delivery when an agent finishes (busy -> idle), and sprint-back on new task (idle -> busy)!
+		for (const a of agents) {
+			const old = prevStatus.get(a.id);
+			if (old === "busy" && a.status === "idle") {
+				const slotIdx = this.bossFolders.find((f) => f.agentId === a.id)?.slotIndex ?? this.bossFolders.length % 6;
+				this.characters?.startDeliverToBoss(a.id, nextLayout, slotIdx);
+			} else if (old === "idle" && a.status === "busy") {
+				this.bossFolders = this.bossFolders.filter((f) => f.agentId !== a.id);
+				this.arch?.updateBossFolders(this.bossFolders);
+				this.characters?.startSprintBackToDesk(a.id, nextLayout);
+			}
+		}
 		this.arch?.fleetBoard.update(nextLayout, agents.length, this.totalMessages);
 	}
 
@@ -281,13 +308,21 @@ export class OfficeEngine {
 		this.scene.add(this.arch.group);
 
 		this.fillLights = [];
-		// Add crisp warm-neutral indoor ceiling fill light inside every project room (non-shadow for 60 fps)
+		// Add crisp warm-neutral indoor ceiling fill light inside every project room + Boss's Office
 		for (const room of layout.rooms) {
 			const rLight = new THREE.PointLight(0xf3faf7, 13.5, 16.5, 1.35);
 			rLight.position.set(room.center.x, room.ceilingY - 0.35, room.center.z);
 			this.arch.group.add(rLight);
 			this.fillLights.push({ light: rLight, x: room.center.x, z: room.center.z });
 		}
+		const bossLight = new THREE.PointLight(0xfff4df, 12.5, 14, 1.35);
+		bossLight.position.set(layout.bossOffice.center.x, layout.bossOffice.ceilingY - 0.35, layout.bossOffice.center.z);
+		this.arch.group.add(bossLight);
+		this.fillLights.push({ light: bossLight, x: layout.bossOffice.center.x, z: layout.bossOffice.center.z });
+		const armoryLight = new THREE.PointLight(0xffe6cc, 13.5, 14, 1.35);
+		armoryLight.position.set(layout.weaponsRoom.center.x, layout.weaponsRoom.ceilingY - 0.35, layout.weaponsRoom.center.z);
+		this.arch.group.add(armoryLight);
+		this.fillLights.push({ light: armoryLight, x: layout.weaponsRoom.center.x, z: layout.weaponsRoom.center.z });
 		// Corridor clean white fluorescent fills spaced evenly (subtle so crimson alert beacons pop!)
 		const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
 		const corrLights = Math.max(2, Math.ceil(corrLen / 6.5));
@@ -306,8 +341,21 @@ export class OfficeEngine {
 		this.characters.syncAgents(agents, layout.desksByAgent);
 		this.scene.add(this.characters.group);
 
+		// Place any pre-existing delivered folders on the Boss's desk and position those idle agents there
+		this.arch.updateBossFolders(this.bossFolders);
+		for (const f of this.bossFolders) {
+			if (!f.pickedUp) {
+				this.characters.snapAtBossDesk(f.agentId, layout, f.slotIndex);
+			}
+		}
+
 		this.tubes = buildPneumaticTubes(layout);
 		this.scene.add(this.tubes.group);
+
+		// Preserve rack visibility for already picked-up weapons across layout rebuilds
+		for (const k of this.weapons.getInventory()) {
+			this.arch.setWeaponRackVisible(k, false);
+		}
 
 		this.arch.fleetBoard.update(layout, agents.length, this.totalMessages);
 
@@ -372,6 +420,109 @@ export class OfficeEngine {
 		this.player.teleport(slot.standPos.x, slot.standPos.z, standYaw, -0.18);
 	}
 
+	teleportToBossOffice(): void {
+		if (!this.layout) return;
+		const b = this.layout.bossOffice;
+		const yaw = Math.atan2(b.vantagePos.x - b.vantageLookAt.x, b.vantagePos.z - b.vantageLookAt.z);
+		this.player.teleport(b.vantagePos.x, b.vantagePos.z, yaw, -0.14);
+	}
+
+	teleportToWeaponsRoom(): void {
+		if (!this.layout) return;
+		const wr = this.layout.weaponsRoom;
+		const yaw = Math.atan2(wr.vantagePos.x - wr.vantageLookAt.x, wr.vantagePos.z - wr.vantageLookAt.z);
+		this.player.teleport(wr.vantagePos.x, wr.vantagePos.z, yaw, -0.08);
+	}
+
+	pickupWeapon(kind: WeaponKind): void {
+		this.audio.unlock();
+		this.weapons.pickup(kind);
+		this.arch?.setWeaponRackVisible(kind, false);
+		this.audio.playWeaponPickup();
+	}
+
+	equipWeapon(kind: WeaponKind | null): void {
+		this.weapons.equip(kind);
+		if (kind) this.arch?.setWeaponRackVisible(kind, false);
+	}
+
+	getWeaponState(): { equipped: WeaponKind | null; inventory: WeaponKind[] } {
+		return {
+			equipped: this.weapons.getEquipped(),
+			inventory: this.weapons.getInventory(),
+		};
+	}
+
+	playSeveranceEffect(agentId: string): void {
+		const head = this.getAgentHeadPos(agentId);
+		if (!head) return;
+		this.weapons.spawnSeveranceBurst(new THREE.Vector3(head.x, head.y, head.z));
+		this.audio.playSeveranceChime(head);
+	}
+
+	useWeapon(onHitAgent: (agentId: string, weapon: WeaponKind) => void): boolean {
+		const eq = this.weapons.getEquipped();
+		if (!eq) return false;
+		if (!this.weapons.triggerAttack()) return false;
+		this.audio.unlock();
+		this.audio.playWeaponSwing(eq);
+
+		// Hit check against nearest aimed agent (short melee arc for bat/saw, ray cone for gun)
+		const maxDist = eq === "gun" ? 14.0 : 2.8;
+		const minDot = eq === "gun" ? 0.94 : 0.72;
+		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+		let bestId: string | null = null;
+		let bestDist = Infinity;
+
+		for (const ap of this.getAgentPositions()) {
+			const head = this.getAgentHeadPos(ap.agentId) ?? { x: ap.x, y: 1.3, z: ap.z };
+			const delta = new THREE.Vector3(
+				head.x - this.player.pos.x,
+				head.y - this.player.pos.y,
+				head.z - this.player.pos.z,
+			);
+			const dist = delta.length();
+			if (dist > maxDist) continue;
+			const dot = fwd.dot(delta.normalize());
+			if (dot < minDot) continue;
+			if (dist < bestDist) {
+				bestDist = dist;
+				bestId = ap.agentId;
+			}
+		}
+
+		if (bestId) {
+			this.playSeveranceEffect(bestId);
+			onHitAgent(bestId, eq);
+		}
+		return true;
+	}
+
+	triggerDeliverFolder(agentId: string, snapMidway?: number): void {
+		if (!this.layout) return;
+		const slotIdx = this.bossFolders.length % this.layout.bossOffice.folderSlots.length;
+		if (snapMidway !== undefined) {
+			this.characters?.snapToBossWalkMidway(agentId, this.layout, snapMidway, "walking-to-boss");
+		} else {
+			this.characters?.startDeliverToBoss(agentId, this.layout, slotIdx);
+		}
+	}
+
+	triggerSprintBack(agentId: string, snapMidway?: number): void {
+		if (!this.layout) return;
+		this.bossFolders = this.bossFolders.filter((f) => f.agentId !== agentId);
+		this.arch?.updateBossFolders(this.bossFolders);
+		if (snapMidway !== undefined) {
+			this.characters?.snapToBossWalkMidway(agentId, this.layout, snapMidway, "sprinting-back");
+		} else {
+			this.characters?.startSprintBackToDesk(agentId, this.layout);
+		}
+	}
+
+	getAgentPositions(): Array<{ agentId: string; x: number; z: number; locomotion: string }> {
+		return this.characters?.getAllPositions() ?? [];
+	}
+
 	getAgentHeadPos(agentId: string): { x: number; y: number; z: number } | null {
 		const actor = this.characters?.getActor(agentId);
 		if (actor) return { x: actor.headPos.x, y: actor.headPos.y, z: actor.headPos.z };
@@ -412,7 +563,12 @@ export class OfficeEngine {
 
 		if (this.layout) {
 			this.player.update(dt, this.layout);
-			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms);
+			this.weapons.update(dt, elapsed, this.player.getSpeed());
+			const allAgentPos = this.characters?.getAllPositions() ?? [];
+			const movingPositions = allAgentPos.filter(
+				(p) => p.locomotion === "walking-to-boss" || p.locomotion === "sprinting-back",
+			);
+			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms, movingPositions);
 			this.workstations?.update(dt, elapsed, this.agentsById);
 			this.characters?.update(
 				dt,
@@ -421,6 +577,27 @@ export class OfficeEngine {
 				this.agentsById,
 				(id) => this.audio.getSpeakingAmplitude(id),
 				(id, pos, dist) => this.audio.playKeystroke(id, pos, dist),
+				(agentId, slotIndex) => {
+					const agent = this.agentsById.get(agentId);
+					if (agent && this.layout) {
+						this.bossFolders = this.bossFolders.filter((f) => f.agentId !== agentId);
+						this.bossFolders.push({
+							agentId,
+							agentName: agent.name,
+							project: agent.project,
+							summary: agent.workBoard?.summary ?? agent.activity ?? "Completed task",
+							category: agent.workBoard?.category ?? "general",
+							deliveredAt: Date.now(),
+							slotIndex,
+							pickedUp: false,
+						});
+						this.arch?.updateBossFolders(this.bossFolders);
+						this.audio.playFolderDrop(this.layout.bossOffice.deskPos);
+					}
+				},
+				() => {
+					// Returned to desk & sat back down
+				},
 			);
 			this.tubes?.update(dt);
 
@@ -442,7 +619,7 @@ export class OfficeEngine {
 					}))
 					.sort((a, b) => a.d - b.d);
 				nearest.forEach((item, idx) => {
-					item.light.visible = idx < 4 && item.d < 26;
+					item.light.visible = idx < 5 && item.d < 28;
 				});
 			}
 
@@ -458,9 +635,9 @@ export class OfficeEngine {
 				this.audio.setOcclusion(id, occ);
 			}
 
-			// Contextual focus reticle target
-			const focus = this.player.findFocusTarget(this.layout);
-			const fKey = `${focus.kind}:${focus.deskKey}:${focus.agentId}`;
+			// Contextual focus reticle target (agents, empty desks, folders, weapon pickups & manager PC!)
+			const focus = this.player.findFocusTarget(this.layout, this.bossFolders, allAgentPos);
+			const fKey = `${focus.kind}:${focus.deskKey}:${focus.agentId}:${focus.weaponKind ?? ""}`;
 			if (fKey !== this.lastFocusKey) {
 				this.lastFocusKey = fKey;
 				this.workstations?.setHoveredDesk(focus.deskKey);
@@ -468,13 +645,19 @@ export class OfficeEngine {
 			}
 
 			// Room label badge
+			const inBoss = isInsideBossOffice(this.layout, this.player.pos.x, this.player.pos.z);
+			const inWeapons = isInsideWeaponsRoom(this.layout, this.player.pos.x, this.player.pos.z);
 			const room = findRoomContaining(this.layout, this.player.pos.x, this.player.pos.z);
-			const label = room
-				? `${room.displayName} WING`
-				: this.player.pos.z > this.layout.lobby.minZ
-					? "RECEPTION LOBBY"
-					: "SEVERED CORRIDOR";
-			const rKey = `${room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
+			const label = inBoss
+				? "BOSS'S OFFICE"
+				: inWeapons
+					? "WEAPONS ROOM"
+					: room
+						? `${room.displayName} WING`
+						: this.player.pos.z > this.layout.lobby.minZ
+							? "RECEPTION LOBBY"
+							: "SEVERED CORRIDOR";
+			const rKey = `${inBoss ? "boss" : inWeapons ? "weapons" : room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
 			if (rKey !== this.lastRoomKey) {
 				this.lastRoomKey = rKey;
 				this.callbacks.onRoomChange(label, Boolean(room?.hasAlert), room?.id ?? null);
@@ -496,6 +679,7 @@ export class OfficeEngine {
 		this.workstations?.dispose();
 		this.characters?.dispose();
 		this.tubes?.dispose();
+		this.weapons.dispose();
 		this.composer.dispose();
 		this.renderer.dispose();
 		this.renderer.domElement.remove();

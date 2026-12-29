@@ -11,6 +11,65 @@ export interface OfficeAttention {
 	detail: string | null;
 }
 
+export type WorkCategory = "perf" | "gameplay" | "assets" | "code" | "general";
+
+export interface WorkMetric {
+	label: string;
+	value: string;
+	delta?: string;
+	status?: "good" | "warn" | "bad";
+}
+
+export interface WorkChartPoint {
+	x: string | number;
+	y: number;
+}
+
+export interface WorkChartSeries {
+	label: string;
+	color?: string;
+	points: WorkChartPoint[];
+}
+
+export interface WorkChart {
+	id: string;
+	title: string;
+	unit: string;
+	kind: "line" | "bar";
+	target?: number;
+	series: WorkChartSeries[];
+}
+
+export interface WorkMediaItem {
+	id: string;
+	title: string;
+	kind: "image" | "video" | "model";
+	url: string;
+	caption?: string;
+	updatedAt?: number;
+}
+
+export interface AgentWorkBoard {
+	agentId: string;
+	updatedAt: number;
+	summary: string;
+	category: WorkCategory;
+	metrics: WorkMetric[];
+	charts: WorkChart[];
+	media: WorkMediaItem[];
+}
+
+export interface BossFolderItem {
+	agentId: string;
+	agentName: string;
+	project: string;
+	summary: string;
+	category: WorkCategory;
+	deliveredAt: number;
+	slotIndex: number;
+	pickedUp: boolean;
+}
+
 export interface OfficeAgent {
 	id: string;
 	name: string;
@@ -26,8 +85,9 @@ export interface OfficeAgent {
 	subagentsRunning: number;
 	avatarIndex: number;
 	voiceId: string;
-	/** Persisted desk override: "<roomId>:<deskIndex>" */
 	deskKey?: string;
+	workBoard?: AgentWorkBoard;
+	taskDoneAt?: number;
 }
 
 export interface OfficeMessageEvent {
@@ -43,7 +103,7 @@ export interface OfficeMessageEvent {
 }
 
 export interface OfficeLayoutData {
-	desks: Record<string, string>; // agentId -> "<projectSlug>:<deskIndex>"
+	desks: Record<string, string>;
 	roomOrder?: string[];
 }
 
@@ -66,6 +126,7 @@ export interface OfficeStateSnapshot {
 	version: string;
 	agents: OfficeAgent[];
 	messages: OfficeMessageEvent[];
+	bossFolders: BossFolderItem[];
 	layout: OfficeLayoutData;
 	voice: VoiceCapabilities;
 	updatedAt: number;

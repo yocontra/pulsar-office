@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OfficeAgent, SpawnDeskRequest } from "../../../src/shared/types.ts";
+import { isFiringPhrase, WEAPON_LABELS, type WeaponKind } from "../../../src/shared/firing.ts";
 import { OfficeEngine, type EngineStats } from "../engine/OfficeEngine.ts";
 import type { FocusTarget } from "../engine/PlayerController.ts";
 import { VoiceController } from "../engine/VoiceController.ts";
@@ -8,6 +9,7 @@ import { FloorplanMap } from "./FloorplanMap.tsx";
 import { HireModal } from "./HireModal.tsx";
 import { HudOverlay } from "./HudOverlay.tsx";
 import { IntercomBar } from "./IntercomBar.tsx";
+import { ManagerWebUiModal } from "./ManagerWebUiModal.tsx";
 import { ScreenInspector } from "./ScreenInspector.tsx";
 
 const EMPTY_FOCUS: FocusTarget = {
@@ -23,14 +25,21 @@ declare global {
 		__PULSAR_OFFICE_DEBUG__?: {
 			setCamera(pos: [number, number, number], lookAt: [number, number, number]): void;
 			teleportLobby(): void;
+			teleportBoss(): void;
+			teleportWeaponsRoom(): void;
 			teleportRoom(roomId: string): void;
 			teleportAgent(agentId: string): void;
 			getLayout(): ReturnType<OfficeEngine["getFloorLayout"]>;
 			getStats(): EngineStats;
+			getAgentPositions(): ReturnType<OfficeEngine["getAgentPositions"]>;
+			equipWeapon(kind: WeaponKind | null): void;
 			openMap(open: boolean): void;
 			openInspector(agentId: string | null): void;
+			openManagerWebUi(open: boolean): void;
 			triggerMessage(): void;
 			triggerAlert(): void;
+			triggerDeliverFolder(agentId: string, snapMidway?: number): void;
+			triggerSprintBack(agentId: string, snapMidway?: number): void;
 		};
 	}
 }
@@ -43,6 +52,7 @@ export function OfficeApp() {
 	const transcriptsRef = useRef(new Map<string, string[]>());
 	const agentsRef = useRef<OfficeAgent[]>([]);
 	const focusRef = useRef<FocusTarget>(EMPTY_FOCUS);
+	const inspectAgentIdRef = useRef<string | null>(null);
 	const seenAlertsRef = useRef(new Set<string>());
 
 	const [loading, setLoading] = useState(true);
@@ -59,21 +69,29 @@ export function OfficeApp() {
 	const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
 	const [speakingSubtitle, setSpeakingSubtitle] = useState("");
 	const [pointerLocked, setPointerLocked] = useState(false);
+	const [equippedWeapon, setEquippedWeapon] = useState<WeaponKind | null>(null);
+	const [weaponInventory, setWeaponInventory] = useState<WeaponKind[]>([]);
+	const [statusToast, setStatusToast] = useState<string | null>(null);
 
 	const [inspectAgentId, setInspectAgentId] = useState<string | null>(null);
 	const [hireTarget, setHireTarget] = useState<{ deskKey: string; roomId: string } | null>(null);
 	const [mapOpen, setMapOpen] = useState(false);
 	const [intercomOpen, setIntercomOpen] = useState(false);
+	const [managerWebUiOpen, setManagerWebUiOpen] = useState(false);
 	const [, forceTranscriptTick] = useState(0);
 
 	agentsRef.current = agents;
 	focusRef.current = focus;
+	inspectAgentIdRef.current = inspectAgentId;
 
-	const modalOpen = Boolean(inspectAgentId || hireTarget || mapOpen || intercomOpen);
+	const modalOpen = Boolean(inspectAgentId || hireTarget || mapOpen || intercomOpen || managerWebUiOpen);
 
-	useEffect(() => {
-		engineRef.current?.player.setEnabled(!modalOpen);
-	}, [modalOpen]);
+	const flashToast = useCallback((msg: string) => {
+		setStatusToast(msg);
+		window.setTimeout(() => {
+			setStatusToast((cur) => (cur === msg ? null : cur));
+		}, 2400);
+	}, []);
 
 	const speakAgentText = useCallback((agentId: string, text: string, interrupt = true) => {
 		const agent = agentsRef.current.find((a) => a.id === agentId);
@@ -81,6 +99,38 @@ export function OfficeApp() {
 		if (!agent || !pos || !voiceRef.current) return;
 		void voiceRef.current.speakAsAgent(agentId, agent.voiceId, pos, text, { interrupt });
 	}, []);
+
+	const syncWeapons = useCallback(() => {
+		const st = engineRef.current?.getWeaponState();
+		if (st) {
+			setEquippedWeapon(st.equipped);
+			setWeaponInventory(st.inventory);
+		}
+	}, []);
+
+	const handleTalkOrFire = useCallback(
+		(targetId: string, text: string) => {
+			const bridge = bridgeRef.current;
+			if (!bridge) return;
+			if (isFiringPhrase(text)) {
+				const target = agentsRef.current.find((a) => a.id === targetId);
+				if (target) {
+					speakAgentText(targetId, "Understood, manager. Packing up my desk now.", true);
+					engineRef.current?.playSeveranceEffect(targetId);
+					if (inspectAgentIdRef.current === targetId) setInspectAgentId(null);
+					flashToast(`FIRED ${target.name.toUpperCase()} · SEVERANCE INITIATED`);
+					window.setTimeout(() => void bridge.kill(targetId), 550);
+					return;
+				}
+			}
+			void bridge.talk(targetId, text);
+		},
+		[flashToast, speakAgentText],
+	);
+
+	useEffect(() => {
+		engineRef.current?.player.setEnabled(!modalOpen);
+	}, [modalOpen]);
 
 	useEffect(() => {
 		const container = mountRef.current;
@@ -106,12 +156,14 @@ export function OfficeApp() {
 			onInterimTranscript: (t) => setInterimTranscript(t),
 			onFinalTranscript: (text) => {
 				const targetId =
-					inspectAgentId ||
-					(focusRef.current.kind === "agent" ? focusRef.current.agentId : null) ||
+					inspectAgentIdRef.current ||
+					(focusRef.current.kind === "agent" || focusRef.current.kind === "folder"
+						? focusRef.current.agentId
+						: null) ||
 					agentsRef.current.find((a) => a.status === "needs-you")?.id ||
 					agentsRef.current[0]?.id;
-				if (targetId && bridgeRef.current) {
-					void bridgeRef.current.talk(targetId, text);
+				if (targetId) {
+					handleTalkOrFire(targetId, text);
 				}
 			},
 			onSpeakingChange: (aid, sub) => {
@@ -128,7 +180,7 @@ export function OfficeApp() {
 			},
 			onSnapshot: (snap) => {
 				setAgents(snap.agents);
-				engine.updateAgents(snap.agents);
+				engine.updateAgents(snap.agents, snap.bossFolders);
 				// Trigger spatial chime + brief callout for newly raised alerts
 				for (const a of snap.agents) {
 					const isAlert = a.status === "needs-you" || a.needsYou !== null;
@@ -173,12 +225,20 @@ export function OfficeApp() {
 				engine.player.setExactCamera(THREE_POS, THREE_LOOK);
 			},
 			teleportLobby: () => engine.teleportToLobby(),
+			teleportBoss: () => engine.teleportToBossOffice(),
+			teleportWeaponsRoom: () => engine.teleportToWeaponsRoom(),
 			teleportRoom: (id) => engine.teleportToRoom(id),
 			teleportAgent: (id) => engine.teleportToAgent(id),
 			getLayout: () => engine.getFloorLayout(),
 			getStats: () => engine.getStats(),
+			getAgentPositions: () => engine.getAgentPositions(),
+			equipWeapon: (kind) => {
+				engine.equipWeapon(kind);
+				syncWeapons();
+			},
 			openMap: (o) => setMapOpen(o),
 			openInspector: (aid) => setInspectAgentId(aid),
+			openManagerWebUi: (o) => setManagerWebUiOpen(o),
 			triggerMessage: () => {
 				const m = bridge.triggerDemoMessage();
 				if (m) engine.handleMessageEvent(m);
@@ -186,6 +246,8 @@ export function OfficeApp() {
 			triggerAlert: () => {
 				bridge.triggerDemoAlert();
 			},
+			triggerDeliverFolder: (id, snap) => engine.triggerDeliverFolder(id, snap),
+			triggerSprintBack: (id, snap) => engine.triggerSprintBack(id, snap),
 		};
 
 		return () => {
@@ -196,8 +258,26 @@ export function OfficeApp() {
 		};
 	}, []);
 
-	// Keyboard shortcuts: V voice, F inspect CRT, E hire empty desk, X sever agent, C intercom, Tab map, Esc close
+	// Keyboard shortcuts: V voice, F inspect/manager-pc, E hire/pickup, X use weapon/sever, 1-3 equip, Q holster, C intercom, Tab map, Esc close
 	useEffect(() => {
+		const triggerWeaponAttack = () => {
+			engineRef.current?.useWeapon((hitAgentId, weapon) => {
+				const target = agentsRef.current.find((a) => a.id === hitAgentId);
+				if (inspectAgentIdRef.current === hitAgentId) setInspectAgentId(null);
+				if (target) {
+					flashToast(`${WEAPON_LABELS[weapon]} · SEVERED ${target.name.toUpperCase()}`);
+				}
+				void bridgeRef.current?.kill(hitAgentId);
+			});
+		};
+
+		const onMouseDown = (e: MouseEvent) => {
+			if (e.button !== 0 || modalOpen) return;
+			if (document.pointerLockElement && engineRef.current?.getWeaponState().equipped) {
+				triggerWeaponAttack();
+			}
+		};
+
 		const onKey = (e: KeyboardEvent) => {
 			const tag = (e.target as HTMLElement | null)?.tagName;
 			const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
@@ -206,11 +286,28 @@ export function OfficeApp() {
 				setHireTarget(null);
 				setMapOpen(false);
 				setIntercomOpen(false);
+				setManagerWebUiOpen(false);
 				engineRef.current?.player.exitLean();
 				return;
 			}
 			if (typing) return;
 
+			if (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3") {
+				const map: Record<string, WeaponKind> = { Digit1: "bat", Digit2: "saw", Digit3: "gun" };
+				const kind = map[e.code]!;
+				if (engineRef.current?.getWeaponState().inventory.includes(kind)) {
+					engineRef.current.equipWeapon(kind);
+					syncWeapons();
+				}
+				return;
+			}
+			if (e.code === "KeyQ" || e.code === "Digit0") {
+				if (engineRef.current?.getWeaponState().equipped) {
+					engineRef.current.equipWeapon(null);
+					syncWeapons();
+				}
+				return;
+			}
 			if (e.code === "Tab") {
 				e.preventDefault();
 				setMapOpen((v) => !v);
@@ -227,18 +324,33 @@ export function OfficeApp() {
 				else voiceRef.current?.startListening();
 				return;
 			}
-			if (e.code === "KeyF" && focusRef.current.kind === "agent" && focusRef.current.agentId) {
+			if (e.code === "KeyF" && focusRef.current.kind === "manager-pc") {
 				e.preventDefault();
-				const slot = engineRef.current?.getFloorLayout()?.desksByAgent.get(focusRef.current.agentId);
-				if (slot) {
-					const termVec = engineRef.current!.camera.position.clone().set(
-						slot.terminalPos.x,
-						slot.terminalPos.y,
-						slot.terminalPos.z,
-					);
-					engineRef.current?.player.leanToTerminal(termVec, slot.facingYaw);
+				if (document.pointerLockElement) document.exitPointerLock?.();
+				setManagerWebUiOpen(true);
+				return;
+			}
+			if (e.code === "KeyF" && (focusRef.current.kind === "agent" || focusRef.current.kind === "folder") && focusRef.current.agentId) {
+				e.preventDefault();
+				if (focusRef.current.kind === "agent") {
+					const slot = engineRef.current?.getFloorLayout()?.desksByAgent.get(focusRef.current.agentId);
+					if (slot) {
+						const termVec = engineRef.current!.camera.position.clone().set(
+							slot.terminalPos.x,
+							slot.terminalPos.y,
+							slot.terminalPos.z,
+						);
+						engineRef.current?.player.leanToTerminal(termVec, slot.facingYaw);
+					}
 				}
 				setInspectAgentId(focusRef.current.agentId);
+				return;
+			}
+			if (e.code === "KeyE" && focusRef.current.kind === "weapon-pickup" && focusRef.current.weaponKind) {
+				e.preventDefault();
+				engineRef.current?.pickupWeapon(focusRef.current.weaponKind);
+				syncWeapons();
+				flashToast(`EQUIPPED ${WEAPON_LABELS[focusRef.current.weaponKind]}`);
 				return;
 			}
 			if (e.code === "KeyE" && focusRef.current.kind === "empty-desk" && focusRef.current.deskKey) {
@@ -249,20 +361,31 @@ export function OfficeApp() {
 				});
 				return;
 			}
-			if (e.code === "KeyX" && focusRef.current.kind === "agent" && focusRef.current.agentId) {
+			if (e.code === "KeyX") {
 				e.preventDefault();
-				const target = agentsRef.current.find((a) => a.id === focusRef.current.agentId);
-				if (target) {
-					void bridgeRef.current?.kill(target.id);
+				if (engineRef.current?.getWeaponState().equipped) {
+					triggerWeaponAttack();
+					return;
+				}
+				if (focusRef.current.kind === "agent" && focusRef.current.agentId) {
+					const target = agentsRef.current.find((a) => a.id === focusRef.current.agentId);
+					if (target) {
+						engineRef.current?.playSeveranceEffect(target.id);
+						void bridgeRef.current?.kill(target.id);
+					}
 				}
 			}
 		};
 		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, []);
+		window.addEventListener("mousedown", onMouseDown);
+		return () => {
+			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("mousedown", onMouseDown);
+		};
+	}, [flashToast, modalOpen, syncWeapons]);
 
 	const focusedAgent =
-		focus.kind === "agent" && focus.agentId
+		(focus.kind === "agent" || focus.kind === "folder") && focus.agentId
 			? agents.find((a) => a.id === focus.agentId) ?? null
 			: null;
 	const inspectedAgent = inspectAgentId
@@ -293,6 +416,7 @@ export function OfficeApp() {
 
 	const handleKill = (agent: OfficeAgent) => {
 		if (inspectAgentId === agent.id) setInspectAgentId(null);
+		engineRef.current?.playSeveranceEffect(agent.id);
 		void bridgeRef.current?.kill(agent.id);
 	};
 
@@ -329,10 +453,23 @@ export function OfficeApp() {
 					speakingAgentName={speakingAgent?.name ?? null}
 					speakingSubtitle={speakingSubtitle}
 					pointerLocked={pointerLocked}
+					equippedWeapon={equippedWeapon}
+					weaponInventory={weaponInventory}
+					statusToast={statusToast}
 					onToggleMute={handleToggleMute}
 					onToggleVoice={handleToggleVoice}
 					onOpenMap={() => setMapOpen(true)}
 					onOpenIntercom={() => setIntercomOpen(true)}
+					onOpenManagerWebUi={() => setManagerWebUiOpen(true)}
+					onPickupWeapon={(kind) => {
+						engineRef.current?.pickupWeapon(kind);
+						syncWeapons();
+						flashToast(`EQUIPPED ${WEAPON_LABELS[kind]}`);
+					}}
+					onEquipWeapon={(kind) => {
+						engineRef.current?.equipWeapon(kind);
+						syncWeapons();
+					}}
 					onInspectAgent={(a) => setInspectAgentId(a.id)}
 					onHireAtDesk={(deskKey, roomId) => setHireTarget({ deskKey, roomId })}
 					onKillAgent={handleKill}
@@ -350,7 +487,7 @@ export function OfficeApp() {
 						setInspectAgentId(null);
 						engineRef.current?.player.exitLean();
 					}}
-					onSend={(text) => void bridgeRef.current?.talk(inspectedAgent.id, text)}
+					onSend={(text) => handleTalkOrFire(inspectedAgent.id, text)}
 					onApprove={(ok) => void bridgeRef.current?.approve(inspectedAgent.id, ok)}
 					onKill={() => handleKill(inspectedAgent)}
 					onVoiceTalk={handleToggleVoice}
@@ -371,12 +508,21 @@ export function OfficeApp() {
 				<FloorplanMap
 					layout={layout}
 					agents={agents}
+					agentPositions={engineRef.current?.getAgentPositions() ?? []}
 					playerPos={{
 						x: engineRef.current?.player.pos.x ?? 0,
 						z: engineRef.current?.player.pos.z ?? 0,
 					}}
 					onTeleportLobby={() => {
 						engineRef.current?.teleportToLobby();
+						setMapOpen(false);
+					}}
+					onTeleportBoss={() => {
+						engineRef.current?.teleportToBossOffice();
+						setMapOpen(false);
+					}}
+					onTeleportWeaponsRoom={() => {
+						engineRef.current?.teleportToWeaponsRoom();
 						setMapOpen(false);
 					}}
 					onTeleportRoom={(rid) => {
@@ -390,8 +536,18 @@ export function OfficeApp() {
 			{intercomOpen && (
 				<IntercomBar
 					agents={agents}
-					onSend={(id, body) => void bridgeRef.current?.talk(id, body)}
+					onSend={(id, body) => handleTalkOrFire(id, body)}
 					onClose={() => setIntercomOpen(false)}
+				/>
+			)}
+
+			{managerWebUiOpen && (
+				<ManagerWebUiModal
+					mode={mode}
+					agents={agents}
+					onInspectAgent={(id) => setInspectAgentId(id)}
+					onKillAgent={handleKill}
+					onClose={() => setManagerWebUiOpen(false)}
 				/>
 			)}
 		</div>

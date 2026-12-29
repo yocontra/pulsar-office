@@ -9,6 +9,7 @@ import type {
 	TalkRequest,
 	TtsRequest,
 } from "../shared/types.ts";
+import { ArtifactStore, serveConfinedMedia } from "./artifacts.ts";
 import { officeCommand } from "./cli.ts";
 import { OfficeStateStore } from "./state.ts";
 import { VoiceEngine } from "./voice.ts";
@@ -30,7 +31,8 @@ export default definePlugin<OfficePluginConfig>({
 
 	async daemon(ctx) {
 		const voice = new VoiceEngine(ctx.config);
-		const store = new OfficeStateStore(ctx, voice);
+		const artifacts = new ArtifactStore();
+		const store = new OfficeStateStore(ctx, voice, artifacts);
 		await store.loadLayout();
 
 		// Forward core Pulsar events to `/api/plugins/office/events` SSE stream.
@@ -42,7 +44,11 @@ export default definePlugin<OfficePluginConfig>({
 			}),
 		);
 		unsubs.push(
-			ctx.pulsar.on("agent:status", (ev) => {
+			ctx.pulsar.on("agent:status", (raw) => {
+				const ev = raw as { agentId?: string; from?: string; to?: string; at?: number };
+				if (ev?.agentId && ev.from && ev.to) {
+					store.recordStatusTransition(ev.agentId, ev.from, ev.to, ev.at ?? Date.now());
+				}
 				ctx.http.emit("status", ev);
 			}),
 		);
@@ -117,7 +123,56 @@ export default definePlugin<OfficePluginConfig>({
 		);
 
 		// Plugin REST API (`/api/plugins/office/*`).
-		ctx.http.get("/state", () => Response.json(store.snapshot()));
+		ctx.http.get("/state", async () => Response.json(await store.snapshot()));
+
+		ctx.http.post("/artifacts", async (req) => {
+			const body = (await req.json()) as { agentId?: string; board?: unknown } & Record<string, unknown>;
+			const agentId = typeof body?.agentId === "string" ? body.agentId : "";
+			if (!agentId) {
+				return Response.json(
+					{ error: { code: "bad_request", message: "agentId is required" } },
+					{ status: 400 },
+				);
+			}
+			const saved = artifacts.setPushed(agentId, body.board ?? body);
+			if (!saved) {
+				return Response.json(
+					{ error: { code: "bad_request", message: "invalid artifact payload" } },
+					{ status: 400 },
+				);
+			}
+			ctx.http.emit("artifact", saved);
+			return Response.json(saved);
+		});
+
+		ctx.http.get("/media", async (req) => {
+			const u = new URL(req.url);
+			const agentId = u.searchParams.get("agentId") ?? "";
+			const relPath = u.searchParams.get("path") ?? "";
+			const agent = ctx.pulsar.agents.get(agentId);
+			if (!agent?.cwd) {
+				return new Response("agent workspace not found", { status: 404 });
+			}
+			return serveConfinedMedia(req, agent.cwd, relPath);
+		});
+
+		// Allow any agent to publish live visual artifacts directly over Pulsar RPC
+		unsubs.push(
+			ctx.rpc.handle(
+				"report_artifact",
+				(params, rctx) => {
+					const agentId =
+						(typeof params.agentId === "string" && params.agentId) ||
+						(rctx.principal.kind === "agent" ? rctx.principal.agentId : "");
+					if (!agentId) throw new Error("agentId is required");
+					const saved = artifacts.setPushed(agentId, params.board ?? params);
+					if (!saved) throw new Error("invalid artifact payload");
+					ctx.http.emit("artifact", saved);
+					return saved;
+				},
+				{ access: "any" },
+			),
+		);
 
 		ctx.http.get("/voices", () => Response.json(voice.capabilities()));
 
@@ -232,6 +287,7 @@ export default definePlugin<OfficePluginConfig>({
 				connectSrc: ["'self'", "blob:", "data:"],
 				mediaSrc: ["'self'", "blob:", "data:"],
 				imgSrc: ["'self'", "data:", "blob:"],
+				frameSrc: ["'self'"],
 				styleSrc: ["'self'", "'unsafe-inline'"],
 				baseUri: "'self'",
 			},

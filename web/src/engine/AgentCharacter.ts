@@ -2,7 +2,14 @@ import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { OfficeAgent } from "../../../src/shared/types.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
-import type { DeskSlot } from "./FloorLayout.ts";
+import {
+	buildAgentWalkPath,
+	type DeskSlot,
+	type FloorLayout,
+	type Vec3,
+} from "./FloorLayout.ts";
+
+export type ActorLocomotion = "seated" | "walking-to-boss" | "at-boss-desk" | "sprinting-back";
 
 interface BoneRef {
 	bone: THREE.Bone;
@@ -23,6 +30,7 @@ interface AgentActor {
 	badgeCanvas: HTMLCanvasElement;
 	badgeCtx: CanvasRenderingContext2D;
 	badgeTex: THREE.CanvasTexture;
+	folderMesh: THREE.Group;
 	lastBadgeKey: string;
 	phase: number;
 	currentYaw: number;
@@ -30,15 +38,25 @@ interface AgentActor {
 	lastTypingTrigger: number;
 	/** World-space position of head for spatial audio voice/chimes */
 	headPos: THREE.Vector3;
+	locomotion: ActorLocomotion;
+	path: Vec3[];
+	pathIdx: number;
+	stridePhase: number;
+	folderSlotIndex: number;
 }
 
 export interface AgentCharacterSystem {
 	group: THREE.Group;
 	getActor(agentId: string): AgentActor | undefined;
+	getAllPositions(): Array<{ agentId: string; x: number; z: number; locomotion: ActorLocomotion }>;
 	syncAgents(
 		agents: OfficeAgent[],
 		desksByAgent: Map<string, DeskSlot>,
 	): void;
+	startDeliverToBoss(agentId: string, layout: FloorLayout, slotIndex: number): void;
+	startSprintBackToDesk(agentId: string, layout: FloorLayout): void;
+	snapToBossWalkMidway(agentId: string, layout: FloorLayout, frac: number, mode: "walking-to-boss" | "sprinting-back"): void;
+	snapAtBossDesk(agentId: string, layout: FloorLayout, slotIndex: number): void;
 	update(
 		dt: number,
 		elapsed: number,
@@ -46,6 +64,8 @@ export interface AgentCharacterSystem {
 		agentsById: Map<string, OfficeAgent>,
 		getSpeakingAmp: (agentId: string) => number,
 		onKeystroke: (agentId: string, pos: THREE.Vector3, dist: number) => void,
+		onFolderDropped: (agentId: string, slotIndex: number) => void,
+		onReturnedToDesk: (agentId: string) => void,
 	): void;
 	dispose(): void;
 }
@@ -349,6 +369,30 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		badgeSprite.position.set(0, 1.56, 0);
 		root.add(badgeSprite);
 
+		// Physical 3D Lumon Manila Work Folder carried by the agent to/from the Boss's Office!
+		const folderMesh = new THREE.Group();
+		const fCover = new THREE.Mesh(
+			new THREE.BoxGeometry(0.28, 0.028, 0.22),
+			new THREE.MeshStandardMaterial({ color: 0xebd7aa, roughness: 0.68 }),
+		);
+		const fPaper = new THREE.Mesh(
+			new THREE.BoxGeometry(0.26, 0.018, 0.20),
+			new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 }),
+		);
+		const fStripe = new THREE.Mesh(
+			new THREE.BoxGeometry(0.055, 0.032, 0.225),
+			new THREE.MeshStandardMaterial({
+				color: agent.workBoard?.category === "perf" ? 0x2ec492 : agent.workBoard?.category === "gameplay" ? 0xffbe5c : 0x4ea8de,
+				roughness: 0.45,
+			}),
+		);
+		fStripe.position.x = -0.11;
+		folderMesh.add(fCover, fPaper, fStripe);
+		folderMesh.position.set(0.20, 1.02, 0.26);
+		folderMesh.rotation.set(0.35, 0.2, 0.12);
+		folderMesh.visible = false;
+		root.add(folderMesh);
+
 		group.add(root);
 
 		return {
@@ -362,12 +406,18 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			badgeCanvas,
 			badgeCtx,
 			badgeTex,
+			folderMesh,
 			lastBadgeKey: "",
 			phase: Math.random() * Math.PI * 2,
 			currentYaw: slot.facingYaw,
 			spawnAnim: 0.01,
 			lastTypingTrigger: 0,
 			headPos: new THREE.Vector3(slot.seatPos.x, 1.32, slot.seatPos.z),
+			locomotion: "seated",
+			path: [],
+			pathIdx: 0,
+			stridePhase: 0,
+			folderSlotIndex: 0,
 		};
 	};
 
@@ -400,6 +450,72 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		}
 	};
 
+	const startDeliverToBoss: AgentCharacterSystem["startDeliverToBoss"] = (agentId, layout, slotIndex) => {
+		const actor = actors.get(agentId);
+		if (!actor) return;
+		if (actor.locomotion === "walking-to-boss" || actor.locomotion === "at-boss-desk") return;
+		actor.folderSlotIndex = slotIndex;
+		actor.path = buildAgentWalkPath(
+			layout,
+			{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
+			layout.bossOffice.dropStandPos,
+		);
+		actor.pathIdx = 1;
+		actor.locomotion = "walking-to-boss";
+		actor.folderMesh.visible = true;
+		actor.modelRoot.position.set(0, 0, 0);
+	};
+
+	const startSprintBackToDesk: AgentCharacterSystem["startSprintBackToDesk"] = (agentId, layout) => {
+		const actor = actors.get(agentId);
+		if (!actor) return;
+		if (actor.locomotion === "seated" || actor.locomotion === "sprinting-back") return;
+		actor.path = buildAgentWalkPath(
+			layout,
+			{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
+			actor.slot.standPos,
+		);
+		actor.pathIdx = 1;
+		actor.locomotion = "sprinting-back";
+		actor.folderMesh.visible = true;
+		actor.modelRoot.position.set(0, 0, 0);
+	};
+
+	const snapToBossWalkMidway: AgentCharacterSystem["snapToBossWalkMidway"] = (agentId, layout, frac, mode) => {
+		const actor = actors.get(agentId);
+		if (!actor) return;
+		const path =
+			mode === "walking-to-boss"
+				? buildAgentWalkPath(layout, actor.slot.standPos, layout.bossOffice.dropStandPos)
+				: buildAgentWalkPath(layout, layout.bossOffice.dropStandPos, actor.slot.standPos);
+		const clamped = Math.max(0.05, Math.min(0.95, frac));
+		const segF = clamped * (path.length - 1);
+		const i = Math.min(path.length - 2, Math.floor(segF));
+		const local = segF - i;
+		const a = path[i]!;
+		const b = path[i + 1]!;
+		actor.root.position.set(a.x + (b.x - a.x) * local, 0, a.z + (b.z - a.z) * local);
+		actor.currentYaw = Math.atan2(b.x - a.x, b.z - a.z);
+		actor.root.rotation.y = actor.currentYaw;
+		actor.path = path;
+		actor.pathIdx = i + 1;
+		actor.locomotion = mode;
+		actor.folderMesh.visible = true;
+		actor.modelRoot.position.set(0, 0, 0);
+	};
+
+	const snapAtBossDesk: AgentCharacterSystem["snapAtBossDesk"] = (agentId, layout, slotIndex) => {
+		const actor = actors.get(agentId);
+		if (!actor) return;
+		actor.folderSlotIndex = slotIndex;
+		actor.root.position.set(layout.bossOffice.dropStandPos.x, 0, layout.bossOffice.dropStandPos.z);
+		actor.currentYaw = Math.PI / 2; // Facing east toward Boss's walnut desk
+		actor.root.rotation.y = actor.currentYaw;
+		actor.locomotion = "at-boss-desk";
+		actor.folderMesh.visible = false;
+		actor.modelRoot.position.set(0, 0, 0);
+	};
+
 	const update: AgentCharacterSystem["update"] = (
 		dt,
 		elapsed,
@@ -407,6 +523,8 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 		agentsById,
 		getSpeakingAmp,
 		onKeystroke,
+		onFolderDropped,
+		onReturnedToDesk,
 	) => {
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);
 
@@ -418,6 +536,68 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 			const isBusy = agent.status === "busy";
 			const talkAmp = getSpeakingAmp(agent.id);
 
+			// Handle locomotion movement along waypoint path (walk to Boss's Office or SPRINT back!)
+			const isMoving = actor.locomotion === "walking-to-boss" || actor.locomotion === "sprinting-back";
+			const isAtBoss = actor.locomotion === "at-boss-desk";
+			if (isMoving) {
+				const sprinting = actor.locomotion === "sprinting-back";
+				const speed = sprinting ? 4.6 : 1.95;
+				let remaining = speed * dt;
+				while (remaining > 0 && actor.pathIdx < actor.path.length) {
+					const wp = actor.path[actor.pathIdx]!;
+					const dxp = wp.x - actor.root.position.x;
+					const dzp = wp.z - actor.root.position.z;
+					const distW = Math.hypot(dxp, dzp);
+					if (distW <= remaining + 0.05) {
+						actor.root.position.x = wp.x;
+						actor.root.position.z = wp.z;
+						remaining -= distW;
+						actor.pathIdx++;
+					} else {
+						actor.root.position.x += (dxp / distW) * remaining;
+						actor.root.position.z += (dzp / distW) * remaining;
+						const moveYaw = Math.atan2(dxp, dzp);
+						let dy = moveYaw - actor.currentYaw;
+						while (dy > Math.PI) dy -= Math.PI * 2;
+						while (dy < -Math.PI) dy += Math.PI * 2;
+						actor.currentYaw += dy * Math.min(1, dt * (sprinting ? 14 : 9));
+						actor.root.rotation.y = actor.currentYaw;
+						remaining = 0;
+					}
+				}
+				actor.stridePhase += dt * (sprinting ? 12.5 : 6.2);
+				const bob = Math.abs(Math.sin(actor.stridePhase)) * (sprinting ? 0.055 : 0.025);
+				actor.modelRoot.position.set(0, bob, 0);
+
+				// Folder bobs tightly clutched against chest while walking/sprinting!
+				actor.folderMesh.visible = true;
+				actor.folderMesh.position.set(
+					0.16,
+					1.04 + bob + Math.sin(actor.stridePhase * 2) * (sprinting ? 0.03 : 0.01),
+					sprinting ? 0.30 : 0.24,
+				);
+				actor.folderMesh.rotation.set(sprinting ? 0.65 : 0.32, 0.25, 0.14);
+
+				if (actor.pathIdx >= actor.path.length) {
+					if (actor.locomotion === "walking-to-boss") {
+						actor.locomotion = "at-boss-desk";
+						actor.folderMesh.visible = false;
+						actor.modelRoot.position.set(0, 0, 0);
+						actor.currentYaw = Math.PI / 2;
+						actor.root.rotation.y = actor.currentYaw;
+						onFolderDropped(actor.agentId, actor.folderSlotIndex);
+					} else {
+						actor.locomotion = "seated";
+						actor.folderMesh.visible = false;
+						actor.root.position.set(actor.slot.seatPos.x, 0, actor.slot.seatPos.z);
+						actor.modelRoot.position.set(0, -0.37, 0.04);
+						actor.currentYaw = actor.slot.facingYaw;
+						actor.root.rotation.y = actor.currentYaw;
+						onReturnedToDesk(actor.agentId);
+					}
+				}
+			}
+
 			// Spawn materialization pop-in
 			if (actor.spawnAnim < 1) {
 				actor.spawnAnim = Math.min(1, actor.spawnAnim + dt * 3.0);
@@ -425,116 +605,177 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 				actor.modelRoot.scale.set(s, s, s);
 			}
 
-			// Determine distance & facing toward player (only turn chair if alert/conversing/very close)
-			const dx = playerPos.x - actor.slot.seatPos.x;
-			const dz = playerPos.z - actor.slot.seatPos.z;
+			const dx = playerPos.x - actor.root.position.x;
+			const dz = playerPos.z - actor.root.position.z;
 			const dist = Math.hypot(dx, dz);
 			const playerAngle = Math.atan2(dx, dz);
-			const wantsLook = (isAlert && dist < 8.0) || talkAmp > 0.04 || dist < 2.9;
+			const wantsLook = isAtBoss ? dist < 8.5 : (isAlert && dist < 8.0) || talkAmp > 0.04 || dist < 2.9;
 
-			// Keep chair mostly facing terminal while typing; subtly turn toward player when conversing
-			let targetYaw = actor.slot.facingYaw;
-			if (talkAmp > 0.05 || (isAlert && dist < 4.5)) {
-				let diff = playerAngle - actor.slot.facingYaw;
-				while (diff > Math.PI) diff -= Math.PI * 2;
-				while (diff < -Math.PI) diff += Math.PI * 2;
-				targetYaw = actor.slot.facingYaw + Math.max(-0.55, Math.min(0.55, diff));
+			if (!isMoving) {
+				let targetYaw = isAtBoss ? Math.PI / 2 : actor.slot.facingYaw;
+				if (talkAmp > 0.05 || (isAlert && dist < 4.5) || (isAtBoss && dist < 3.8)) {
+					let diff = playerAngle - targetYaw;
+					while (diff > Math.PI) diff -= Math.PI * 2;
+					while (diff < -Math.PI) diff += Math.PI * 2;
+					targetYaw += Math.max(-0.55, Math.min(0.55, diff));
+				}
+				let dYaw = targetYaw - actor.currentYaw;
+				while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+				while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+				actor.currentYaw += dYaw * Math.min(1, dt * 4.5);
+				actor.root.rotation.y = actor.currentYaw;
 			}
-			let dYaw = targetYaw - actor.currentYaw;
-			while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-			while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-			actor.currentYaw += dYaw * Math.min(1, dt * 4.5);
-			actor.root.rotation.y = actor.currentYaw;
 
-			// --- Reset pose to rest before applying layered procedural seated animation ---
+			// --- Reset pose to rest before applying layered procedural animation ---
 			if (actor.bones.size > 0) {
 				for (const bRef of actor.bones.values()) {
 					bRef.bone.quaternion.copy(bRef.restQuat);
 				}
 				actor.root.updateMatrixWorld(true);
 
-				// 1. Seated legs: thighs horizontal forward (+Z), calves vertical down (-Y)
 				const lThigh = getBone(actor.bones, "Bip01 L Thigh");
 				const rThigh = getBone(actor.bones, "Bip01 R Thigh");
 				const lCalf = getBone(actor.bones, "Bip01 L Calf");
 				const rCalf = getBone(actor.bones, "Bip01 R Calf");
 				const lFoot = getBone(actor.bones, "Bip01 L Foot");
 				const rFoot = getBone(actor.bones, "Bip01 R Foot");
-
-				if (lThigh) {
-					tmpDir.set(0.06, 0.02, 0.99).normalize();
-					aimBoneInModelSpace(lThigh, actor.modelRoot, tmpDir, 1.0);
-				}
-				if (rThigh) {
-					tmpDir.set(-0.06, 0.02, 0.99).normalize();
-					aimBoneInModelSpace(rThigh, actor.modelRoot, tmpDir, 1.0);
-				}
-				if (lCalf) {
-					tmpDir.set(0.02, -0.99, 0.08).normalize();
-					aimBoneInModelSpace(lCalf, actor.modelRoot, tmpDir, 1.0);
-				}
-				if (rCalf) {
-					tmpDir.set(-0.02, -0.99, 0.08).normalize();
-					aimBoneInModelSpace(rCalf, actor.modelRoot, tmpDir, 1.0);
-				}
-				if (lFoot) lFoot.bone.quaternion.copy(lFoot.restQuat);
-				if (rFoot) rFoot.bone.quaternion.copy(rFoot.restQuat);
-
-				// 2. Subtle breathing spine posture (slight forward work lean in model space)
-				const breath = Math.sin(elapsed * 1.9 + actor.phase) * 0.014;
 				const spine1 = getBone(actor.bones, "Bip01 Spine1");
-				applyModelSpaceEulerOffset(spine1, actor.modelRoot, 0.05 + breath, 0, 0);
-
-				// 3. Arms: Elbows down near torso sides, forearms reaching forward over Dasher keyboard!
 				const lUpper = getBone(actor.bones, "Bip01 L UpperArm");
 				const rUpper = getBone(actor.bones, "Bip01 R UpperArm");
 				const lFore = getBone(actor.bones, "Bip01 L Forearm");
 				const rFore = getBone(actor.bones, "Bip01 R Forearm");
 
-				const typeSpeed = 9.5 + (actor.phase % 3.5);
-				const lTap = isBusy ? Math.sin(elapsed * typeSpeed + actor.phase) * 0.055 : 0;
-				const rTap = isBusy ? Math.sin(elapsed * typeSpeed * 1.13 + actor.phase + 2.1) * 0.055 : 0;
+				if (isMoving) {
+					const sprinting = actor.locomotion === "sprinting-back";
+					const sw = Math.sin(actor.stridePhase);
+					const amp = sprinting ? 0.68 : 0.38;
+					const bend = sprinting ? 0.55 : 0.22;
 
-				if (lUpper) {
-					tmpDir.set(0.20, -0.82, 0.54).normalize();
-					aimBoneInModelSpace(lUpper, actor.modelRoot, tmpDir, 1.0);
-				}
-				if (rUpper) {
-					if (isAlert && dist < 9.5) {
-						// Natural bent-elbow raise (not rigid stick straight up)
-						const wave = Math.sin(elapsed * 5.2 + actor.phase) * 0.12;
-						tmpDir.set(-0.56 - wave * 0.5, 0.28, 0.56).normalize();
-					} else {
-						tmpDir.set(-0.20, -0.82, 0.54).normalize();
+					// Alternating walk / sprint stride
+					if (lThigh) {
+						tmpDir.set(0.04, -0.95, sw * amp).normalize();
+						aimBoneInModelSpace(lThigh, actor.modelRoot, tmpDir, 1.0);
 					}
-					aimBoneInModelSpace(rUpper, actor.modelRoot, tmpDir, 1.0);
-				}
-				if (lFore) {
-					tmpDir.set(-0.24, -0.22 + lTap, 0.94).normalize();
-					aimBoneInModelSpace(lFore, actor.modelRoot, tmpDir, 1.0);
-				}
-				if (rFore) {
-					if (isAlert && dist < 9.5) {
-						const wave = Math.sin(elapsed * 5.2 + actor.phase) * 0.30;
-						tmpDir.set(-0.18 + wave, 0.92, 0.24).normalize();
-					} else {
-						tmpDir.set(0.24, -0.22 + rTap, 0.94).normalize();
+					if (rThigh) {
+						tmpDir.set(-0.04, -0.95, -sw * amp).normalize();
+						aimBoneInModelSpace(rThigh, actor.modelRoot, tmpDir, 1.0);
 					}
-					aimBoneInModelSpace(rFore, actor.modelRoot, tmpDir, 1.0);
+					if (lCalf) {
+						tmpDir.set(0.02, -0.92, -Math.max(0, -sw) * bend - (sprinting ? 0.2 : 0.04)).normalize();
+						aimBoneInModelSpace(lCalf, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rCalf) {
+						tmpDir.set(-0.02, -0.92, -Math.max(0, sw) * bend - (sprinting ? 0.2 : 0.04)).normalize();
+						aimBoneInModelSpace(rCalf, actor.modelRoot, tmpDir, 1.0);
+					}
+					// Forward sprint torso lean
+					applyModelSpaceEulerOffset(spine1, actor.modelRoot, sprinting ? 0.24 : 0.05, 0, 0);
+					// Left arm pumps naturally; right arm clutches the Lumon Work Folder against torso!
+					if (lUpper) {
+						tmpDir.set(0.18, -0.82, -sw * (sprinting ? 0.65 : 0.32)).normalize();
+						aimBoneInModelSpace(lUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (lFore) {
+						tmpDir.set(-0.10, -0.35, sprinting ? 0.90 : 0.45).normalize();
+						aimBoneInModelSpace(lFore, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rUpper) {
+						tmpDir.set(-0.16, -0.78, 0.54).normalize();
+						aimBoneInModelSpace(rUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rFore) {
+						tmpDir.set(0.32, 0.14, 0.92).normalize();
+						aimBoneInModelSpace(rFore, actor.modelRoot, tmpDir, 1.0);
+					}
+				} else if (isAtBoss) {
+					// Standing politely at Boss's walnut desk awaiting next directive
+					const breath = Math.sin(elapsed * 1.8 + actor.phase) * 0.012;
+					applyModelSpaceEulerOffset(spine1, actor.modelRoot, 0.02 + breath, 0, 0);
+					if (lUpper) {
+						tmpDir.set(0.14, -0.96, 0.18).normalize();
+						aimBoneInModelSpace(lUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rUpper) {
+						tmpDir.set(-0.14, -0.96, 0.18).normalize();
+						aimBoneInModelSpace(rUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (lFore) {
+						tmpDir.set(-0.26, -0.65, 0.72).normalize();
+						aimBoneInModelSpace(lFore, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rFore) {
+						tmpDir.set(0.26, -0.65, 0.72).normalize();
+						aimBoneInModelSpace(rFore, actor.modelRoot, tmpDir, 1.0);
+					}
+				} else {
+					// Seated typing / alert waving pose at desk
+					if (lThigh) {
+						tmpDir.set(0.06, 0.02, 0.99).normalize();
+						aimBoneInModelSpace(lThigh, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rThigh) {
+						tmpDir.set(-0.06, 0.02, 0.99).normalize();
+						aimBoneInModelSpace(rThigh, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (lCalf) {
+						tmpDir.set(0.02, -0.99, 0.08).normalize();
+						aimBoneInModelSpace(lCalf, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rCalf) {
+						tmpDir.set(-0.02, -0.99, 0.08).normalize();
+						aimBoneInModelSpace(rCalf, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (lFoot) lFoot.bone.quaternion.copy(lFoot.restQuat);
+					if (rFoot) rFoot.bone.quaternion.copy(rFoot.restQuat);
+
+					const breath = Math.sin(elapsed * 1.9 + actor.phase) * 0.014;
+					applyModelSpaceEulerOffset(spine1, actor.modelRoot, 0.05 + breath, 0, 0);
+
+					const typeSpeed = 9.5 + (actor.phase % 3.5);
+					const lTap = isBusy ? Math.sin(elapsed * typeSpeed + actor.phase) * 0.055 : 0;
+					const rTap = isBusy ? Math.sin(elapsed * typeSpeed * 1.13 + actor.phase + 2.1) * 0.055 : 0;
+
+					if (lUpper) {
+						tmpDir.set(0.20, -0.82, 0.54).normalize();
+						aimBoneInModelSpace(lUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rUpper) {
+						if (isAlert && dist < 9.5) {
+							const wave = Math.sin(elapsed * 5.2 + actor.phase) * 0.12;
+							tmpDir.set(-0.56 - wave * 0.5, 0.28, 0.56).normalize();
+						} else {
+							tmpDir.set(-0.20, -0.82, 0.54).normalize();
+						}
+						aimBoneInModelSpace(rUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (lFore) {
+						tmpDir.set(-0.24, -0.22 + lTap, 0.94).normalize();
+						aimBoneInModelSpace(lFore, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rFore) {
+						if (isAlert && dist < 9.5) {
+							const wave = Math.sin(elapsed * 5.2 + actor.phase) * 0.30;
+							tmpDir.set(-0.18 + wave, 0.92, 0.24).normalize();
+						} else {
+							tmpDir.set(0.24, -0.22 + rTap, 0.94).normalize();
+						}
+						aimBoneInModelSpace(rFore, actor.modelRoot, tmpDir, 1.0);
+					}
 				}
 
-				// 4. Head look-at IK in model space (never twists sideways!)
+				// Head look-at IK in model space
 				const head = getBone(actor.bones, "Bip01 Head");
 				if (head) {
 					let yawOff = 0;
-					// Slight positive pitch (+X) tilts head gently downward toward CRT monitor
-					let pitchOff = isBusy ? 0.14 + Math.sin(elapsed * 0.9 + actor.phase) * 0.035 : 0.04;
-					if (wantsLook) {
+					let pitchOff = !isMoving && !isAtBoss && isBusy
+						? 0.14 + Math.sin(elapsed * 0.9 + actor.phase) * 0.035
+						: 0.02;
+					if (wantsLook && !isMoving) {
 						let diff = playerAngle - actor.currentYaw;
 						while (diff > Math.PI) diff -= Math.PI * 2;
 						while (diff < -Math.PI) diff += Math.PI * 2;
 						yawOff = Math.max(-0.68, Math.min(0.68, diff));
-						pitchOff = -0.06;
+						pitchOff = -0.05;
 					}
 					if (talkAmp > 0.05) {
 						pitchOff += Math.sin(elapsed * 14) * talkAmp * 0.05;
@@ -543,34 +784,30 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 					head.bone.getWorldPosition(actor.headPos);
 				}
 
-				// 5. Real-time jaw bone lip-sync driven by spatial audio RMS!
 				const jaw = getBone(actor.bones, "Bip01 MJaw");
 				if (jaw) {
 					applyModelSpaceEulerOffset(jaw, actor.modelRoot, talkAmp * 0.22, 0, 0);
 				}
 			}
 
-			// Trigger spatialized mechanical Dasher keystroke clicks while busy
-			if (isBusy && dist < 13.5 && elapsed - actor.lastTypingTrigger > 0.09 + Math.random() * 0.14) {
+			// Trigger spatialized mechanical Dasher keystroke clicks while seated & busy
+			if (actor.locomotion === "seated" && isBusy && dist < 13.5 && elapsed - actor.lastTypingTrigger > 0.09 + Math.random() * 0.14) {
 				actor.lastTypingTrigger = elapsed;
 				tmpVec.set(actor.slot.terminalPos.x, 0.82, actor.slot.terminalPos.z);
 				onKeystroke(agent.id, tmpVec, dist);
 			}
 
-			// Refresh diegetic overhead status badge only when state changes (or pulsing alert)
-			const badgeKey = `${agent.name}:${agent.status}:${agent.needsYou?.reason ?? ""}:${agent.needsYou?.detail ?? ""}:${isAlert ? (pulse > 0.5 ? "1" : "0") : "0"}`;
+			const badgeKey = `${agent.name}:${agent.status}:${actor.locomotion}:${agent.needsYou?.reason ?? ""}:${isAlert ? (pulse > 0.5 ? "1" : "0") : "0"}`;
 			if (badgeKey !== actor.lastBadgeKey) {
 				actor.lastBadgeKey = badgeKey;
 				drawStatusBadge(actor.badgeCtx, 512, 128, agent, pulse);
 				actor.badgeTex.needsUpdate = true;
 			}
-			actor.badgeSprite.position.y = isAlert
-				? 1.56 + Math.sin(elapsed * 4.2 + actor.phase) * 0.035
-				: 1.48;
-			// Fade out nameplate when player is right behind the agent so it never obscures the face/CRT
-			const fade = isAlert ? 1.0 : Math.max(0, Math.min(1, (dist - 1.55) / 0.85));
+			const baseY = isMoving || isAtBoss ? 1.98 : isAlert ? 1.56 + Math.sin(elapsed * 4.2 + actor.phase) * 0.035 : 1.48;
+			actor.badgeSprite.position.y = baseY;
+			const fade = isAlert || isMoving ? 1.0 : Math.max(0, Math.min(1, (dist - 1.55) / 0.85));
 			actor.badgeSprite.material.opacity = fade;
-			actor.badgeSprite.visible = fade > 0.05 && (isAlert || dist < 10.5);
+			actor.badgeSprite.visible = fade > 0.05 && (isAlert || isMoving || dist < 10.5);
 		}
 	};
 
@@ -585,7 +822,18 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 	return {
 		group,
 		getActor: (id) => actors.get(id),
+		getAllPositions: () =>
+			[...actors.values()].map((a) => ({
+				agentId: a.agentId,
+				x: a.root.position.x,
+				z: a.root.position.z,
+				locomotion: a.locomotion,
+			})),
 		syncAgents,
+		startDeliverToBoss,
+		startSprintBackToDesk,
+		snapToBossWalkMidway,
+		snapAtBossDesk,
 		update,
 		dispose,
 	};

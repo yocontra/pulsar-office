@@ -1,5 +1,10 @@
 import * as THREE from "three";
-import type { OfficeAgent } from "../../../src/shared/types.ts";
+import type {
+	AgentWorkBoard,
+	OfficeAgent,
+	WorkChart,
+	WorkMediaItem,
+} from "../../../src/shared/types.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
 import { DESK_HEIGHT, type DeskSlot, type FloorLayout } from "./FloorLayout.ts";
 
@@ -58,33 +63,26 @@ const CRT_FRAGMENT = /* glsl */ `
 	varying vec2 vUv;
 
 	void main() {
-		// Minimal CRT barrel warp (keeps full screen edges crisp and readable)
 		vec2 cc = vUv - 0.5;
 		float dist = dot(cc, cc);
-		vec2 uv = vUv + cc * dist * 0.05;
+		vec2 uv = vUv + cc * dist * 0.04;
 		if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
 			gl_FragColor = vec4(0.01, 0.02, 0.02, 1.0);
 			return;
 		}
-		// Horizontal scanlines
-		float scan = 0.90 + 0.10 * sin(uv.y * 260.0 + uTime * 2.0);
-		// Fine rolling refresh bar
-		float roll = 0.95 + 0.06 * smoothstep(0.0, 0.08, abs(fract(uv.y + uTime * 0.18) - 0.5));
-		// Edge vignette
-		float vig = smoothstep(0.85, 0.18, dist);
+		float scan = 0.92 + 0.08 * sin(uv.y * 260.0 + uTime * 2.0);
+		float roll = 0.96 + 0.05 * smoothstep(0.0, 0.08, abs(fract(uv.y + uTime * 0.16) - 0.5));
+		float vig = smoothstep(0.92, 0.22, dist);
 
 		vec3 texCol = texture2D(uMap, uv).rgb;
-		// Boot horizontal collapse/expand animation
 		float openY = smoothstep(0.0, 1.0, uBoot);
 		float beamMask = smoothstep(openY * 0.55 + 0.01, openY * 0.55 - 0.02, abs(vUv.y - 0.5));
 		float flashLine = (1.0 - openY) * smoothstep(0.04, 0.0, abs(vUv.y - 0.5)) * 1.8;
 
-		// Subtle phosphor boost above 1.0 on bright text for gentle bloom
-		float boost = mix(1.22, 1.48, uAlert) * mix(1.0, 0.82, uEmpty);
+		float boost = mix(1.18, 1.42, uAlert) * mix(1.0, 0.85, uEmpty);
 		vec3 col = texCol * scan * roll * vig * boost * beamMask;
 		col += vec3(0.4, 1.0, 0.82) * flashLine;
 
-		// Subtle crimson tint border when agent needs attention
 		if (uAlert > 0.1) {
 			float pulse = 0.5 + 0.5 * sin(uTime * 6.0);
 			col += vec3(0.28, 0.02, 0.03) * uAlert * (1.0 - vig) * (0.6 + 0.4 * pulse);
@@ -92,6 +90,238 @@ const CRT_FRAGMENT = /* glsl */ `
 		gl_FragColor = vec4(col, 1.0);
 	}
 `;
+
+// Cached live HTMLImageElement & looping HTMLVideoElement pools for real-time 3D CRT playback!
+const imgCache = new Map<string, HTMLImageElement>();
+const videoCache = new Map<string, HTMLVideoElement>();
+
+function getMediaImage(url: string): HTMLImageElement | null {
+	let img = imgCache.get(url);
+	if (!img) {
+		img = new Image();
+		img.crossOrigin = "anonymous";
+		img.src = url;
+		imgCache.set(url, img);
+	}
+	return img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function getMediaVideo(url: string): HTMLVideoElement | null {
+	let vid = videoCache.get(url);
+	if (!vid) {
+		vid = document.createElement("video");
+		vid.crossOrigin = "anonymous";
+		vid.src = url;
+		vid.muted = true;
+		vid.loop = true;
+		vid.playsInline = true;
+		vid.autoplay = true;
+		vid.preload = "auto";
+		void vid.play().catch(() => {});
+		videoCache.set(url, vid);
+	} else if (vid.paused && vid.readyState >= 2) {
+		void vid.play().catch(() => {});
+	}
+	return vid.readyState >= 2 ? vid : null;
+}
+
+function drawChartOnCanvas(
+	ctx: CanvasRenderingContext2D,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	chart: WorkChart,
+	isAlert: boolean,
+) {
+	ctx.fillStyle = "rgba(4, 22, 18, 0.9)";
+	ctx.fillRect(x, y, w, h);
+	ctx.strokeStyle = isAlert ? "rgba(255,78,95,0.45)" : "rgba(74,218,174,0.42)";
+	ctx.lineWidth = 1.5;
+	ctx.strokeRect(x, y, w, h);
+
+	ctx.fillStyle = isAlert ? "#ffc7cd" : "#c8ffee";
+	ctx.font = '700 13px "SF Mono", Menlo, monospace';
+	ctx.textAlign = "left";
+	ctx.textBaseline = "top";
+	ctx.fillText(chart.title.toUpperCase().slice(0, 34), x + 10, y + 6);
+
+	const padL = 44;
+	const padR = 14;
+	const padT = 26;
+	const padB = 22;
+	const pw = w - padL - padR;
+	const ph = h - padT - padB;
+	const ox = x + padL;
+	const oy = y + padT;
+
+	let maxVal = chart.target ?? 1;
+	let minVal = 0;
+	for (const s of chart.series) {
+		for (const pt of s.points) {
+			if (pt.y > maxVal) maxVal = pt.y;
+			if (pt.y < minVal) minVal = pt.y;
+		}
+	}
+	const span = Math.max(0.01, (maxVal - minVal) * 1.15);
+	const yFor = (val: number) => oy + ph - ((val - minVal) / span) * ph;
+
+	// Horizontal grid + Y labels
+	ctx.strokeStyle = "rgba(94, 242, 194, 0.14)";
+	ctx.fillStyle = "#68bfa4";
+	ctx.font = '500 10px "SF Mono", Menlo, monospace';
+	ctx.textAlign = "right";
+	ctx.textBaseline = "middle";
+	for (let i = 0; i <= 2; i++) {
+		const frac = i / 2;
+		const v = minVal + frac * span;
+		const py = oy + ph - frac * ph;
+		ctx.beginPath();
+		ctx.moveTo(ox, py);
+		ctx.lineTo(ox + pw, py);
+		ctx.stroke();
+		ctx.fillText(`${v >= 10 ? v.toFixed(0) : v.toFixed(1)}`, ox - 6, py);
+	}
+
+	// Target budget dashed line
+	if (chart.target !== undefined) {
+		const ty = yFor(chart.target);
+		ctx.save();
+		ctx.strokeStyle = "#ffd166";
+		ctx.setLineDash([5, 4]);
+		ctx.beginPath();
+		ctx.moveTo(ox, ty);
+		ctx.lineTo(ox + pw, ty);
+		ctx.stroke();
+		ctx.restore();
+		ctx.textAlign = "right";
+		ctx.fillStyle = "#ffd166";
+		ctx.fillText(`budget ${chart.target}${chart.unit}`, ox + pw - 2, Math.max(oy + 7, ty - 7));
+	}
+
+	const palette = ["#5ef2c2", "#ffbe5c", "#74b9ff", "#ff5c6a"];
+	chart.series.forEach((s, si) => {
+		const col = s.color || palette[si % palette.length]!;
+		const n = s.points.length;
+		if (chart.kind === "bar") {
+			const bw = Math.max(6, (pw / Math.max(1, n)) * 0.68 / Math.max(1, chart.series.length));
+			ctx.fillStyle = col;
+			s.points.forEach((pt, pi) => {
+				const bx = ox + (pi / Math.max(1, n)) * pw + si * (bw + 2) + 4;
+				const by = yFor(pt.y);
+				ctx.fillRect(bx, by, bw, oy + ph - by);
+			});
+		} else {
+			ctx.strokeStyle = col;
+			ctx.lineWidth = 2.6;
+			ctx.beginPath();
+			s.points.forEach((pt, pi) => {
+				const px = ox + (pi / Math.max(1, n - 1)) * pw;
+				const py = yFor(pt.y);
+				if (pi === 0) ctx.moveTo(px, py);
+				else ctx.lineTo(px, py);
+			});
+			ctx.stroke();
+
+			// Glow dot on latest value
+			const last = s.points[n - 1]!;
+			const lx = ox + pw;
+			const ly = yFor(last.y);
+			ctx.fillStyle = col;
+			ctx.beginPath();
+			ctx.arc(lx, ly, 4, 0, Math.PI * 2);
+			ctx.fill();
+		}
+	});
+
+	// Legend + latest value at top right
+	const first = chart.series[0];
+	const latest = first?.points[first.points.length - 1];
+	if (latest) {
+		ctx.textAlign = "right";
+		ctx.textBaseline = "top";
+		ctx.fillStyle = "#5ef2c2";
+		ctx.font = '700 13px "SF Mono", Menlo, monospace';
+		ctx.fillText(
+			`${latest.y >= 10 ? latest.y.toFixed(0) : latest.y.toFixed(2)}${chart.unit}`,
+			x + w - 10,
+			y + 6,
+		);
+	}
+	// X labels
+	const firstX = chart.series[0]?.points[0]?.x;
+	const lastX = chart.series[0]?.points[chart.series[0].points.length - 1]?.x;
+	if (firstX !== undefined && lastX !== undefined) {
+		ctx.fillStyle = "#5c9e8b";
+		ctx.font = '500 10px "SF Mono", Menlo, monospace';
+		ctx.textBaseline = "bottom";
+		ctx.textAlign = "left";
+		ctx.fillText(String(firstX), ox, y + h - 4);
+		ctx.textAlign = "right";
+		ctx.fillText(String(lastX), ox + pw, y + h - 4);
+	}
+}
+
+function drawMediaOnCanvas(
+	ctx: CanvasRenderingContext2D,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	item: WorkMediaItem,
+	elapsed: number,
+) {
+	ctx.fillStyle = "#04120f";
+	ctx.fillRect(x, y, w, h);
+
+	let drawn = false;
+	if (item.kind === "video") {
+		const vid = getMediaVideo(item.url);
+		if (vid) {
+			ctx.drawImage(vid, x + 2, y + 2, w - 4, h - 26);
+			drawn = true;
+		}
+	} else {
+		const img = getMediaImage(item.url);
+		if (img) {
+			ctx.drawImage(img, x + 2, y + 2, w - 4, h - 26);
+			drawn = true;
+		}
+	}
+
+	if (!drawn) {
+		// Clean wireframe / loading card
+		ctx.strokeStyle = "rgba(94, 242, 194, 0.28)";
+		ctx.strokeRect(x + 12, y + 12, w - 24, h - 46);
+		ctx.fillStyle = "#76d6b8";
+		ctx.textAlign = "center";
+		ctx.textBaseline = "middle";
+		ctx.font = '600 15px "SF Mono", Menlo, monospace';
+		ctx.fillText(
+			item.kind === "video" ? "▶ STREAMING VIDEO..." : item.kind === "model" ? "◇ 3D ASSET PREVIEW" : "LOADING ARTIFACT...",
+			x + w * 0.5,
+			y + (h - 24) * 0.5,
+		);
+	}
+
+	// Bottom caption strip inside CRT media frame
+	ctx.fillStyle = "rgba(6, 24, 19, 0.92)";
+	ctx.fillRect(x, y + h - 24, w, 24);
+	ctx.textAlign = "left";
+	ctx.textBaseline = "middle";
+	ctx.font = '700 11px "SF Mono", Menlo, monospace';
+	ctx.fillStyle = item.kind === "video" ? "#ffbe5c" : "#5ef2c2";
+	const badge = item.kind === "video" ? (Math.floor(elapsed * 2) % 2 === 0 ? "● LIVE VID" : "○ LIVE VID") : item.kind === "model" ? "◇ 3D ASSET" : "▣ SCREENSHOT";
+	ctx.fillText(badge, x + 8, y + h - 12);
+
+	ctx.fillStyle = "#dffaf0";
+	ctx.font = '500 12px "SF Mono", Menlo, monospace';
+	ctx.fillText(item.title.slice(0, 32), x + 98, y + h - 12);
+
+	ctx.strokeStyle = "rgba(94, 242, 194, 0.48)";
+	ctx.lineWidth = 1.5;
+	ctx.strokeRect(x, y, w, h);
+}
 
 function renderCrtCanvas(
 	ctx: CanvasRenderingContext2D,
@@ -128,80 +358,124 @@ function renderCrtCanvas(
 
 	const isAlert = agent.status === "needs-you" || agent.needsYou !== null;
 	const isBusy = agent.status === "busy";
+	const board: AgentWorkBoard | undefined = agent.workBoard;
+
 	ctx.fillStyle = isAlert ? "#1d0609" : "#041612";
 	ctx.fillRect(0, 0, w, h);
 
-	// Top status header band
+	// Header band
 	ctx.fillStyle = isAlert ? "#6e0f1c" : "#0c352c";
-	ctx.fillRect(0, 0, w, 46);
+	ctx.fillRect(0, 0, w, 42);
 	ctx.strokeStyle = isAlert ? "#ff4e5f" : "#3bc49d";
 	ctx.lineWidth = 2;
 	ctx.beginPath();
-	ctx.moveTo(0, 46);
-	ctx.lineTo(w, 46);
+	ctx.moveTo(0, 42);
+	ctx.lineTo(w, 42);
 	ctx.stroke();
 
 	ctx.textAlign = "left";
 	ctx.textBaseline = "middle";
 	ctx.fillStyle = isAlert ? "#ffe2e5" : "#c8ffee";
-	ctx.font = '700 18px "SF Mono", Menlo, monospace';
-	ctx.fillText(`${agent.name.toUpperCase()} · ${agent.harness.toUpperCase()}`, 14, 24);
+	ctx.font = '700 17px "SF Mono", Menlo, monospace';
+	ctx.fillText(`${agent.name.toUpperCase()} · ${agent.harness.toUpperCase()}`, 14, 21);
 
 	ctx.textAlign = "right";
-	ctx.fillStyle = isAlert ? "#ff5c6a" : isBusy ? "#66ffd0" : "#9ec8ba";
+	ctx.fillStyle = isAlert ? "#ff5c6a" : isBusy ? "#66ffd0" : "#ffd166";
 	ctx.fillText(
-		isAlert ? "! NEEDS YOU" : isBusy ? "● REFINING" : "○ IDLE",
+		isAlert ? "! NEEDS YOU" : isBusy ? "● REFINING" : "✓ DONE / REPORT",
 		w - 14,
-		24,
+		21,
 	);
 
-	// Sub-header branch / activity line
+	// Summary bar right under header so shoulder-surfing immediately shows what they're working on!
+	const summary = (board?.summary ?? agent.activity ?? roomLabel).slice(0, 62);
 	ctx.textAlign = "left";
-	ctx.font = '500 13px "SF Mono", Menlo, monospace';
-	ctx.fillStyle = isAlert ? "#ff9ca6" : "#61bfa2";
-	const meta = `${roomLabel.toUpperCase()}${agent.branch ? `  git:${agent.branch}` : ""}${agent.subagentsRunning > 0 ? `  sub:${agent.subagentsRunning}` : ""}`;
-	ctx.fillText(meta.slice(0, 56), 14, 66);
+	ctx.font = '600 13px "Helvetica Neue", Helvetica, Arial, sans-serif';
+	ctx.fillStyle = isAlert ? "#ffadb5" : "#d8ffee";
+	ctx.fillText(summary, 14, 60);
 
-	// Raw scrolling context lines
-	const contentLines =
-		lines.length > 0
-			? lines.slice(-14)
-			: [
-					`> session attached (${agent.id.slice(0, 8)})`,
-					agent.activity ? `> ${agent.activity}` : "> awaiting next instruction...",
-					isAlert && agent.needsYou?.detail ? `! ${agent.needsYou.detail}` : "",
-				].filter(Boolean);
-
-	ctx.font = '500 14px "SF Mono", Menlo, monospace';
-	let y = 94;
-	for (const raw of contentLines) {
-		const line = raw.slice(0, 58);
-		if (line.startsWith("+") || line.startsWith("✓")) {
-			ctx.fillStyle = "#7bffb0";
-		} else if (line.startsWith("-") || line.startsWith("!")) {
-			ctx.fillStyle = "#ff7c87";
-		} else if (line.startsWith("$") || line.startsWith(">")) {
-			ctx.fillStyle = "#d9fff1";
-		} else if (line.startsWith("[tool]") || line.startsWith("→")) {
-			ctx.fillStyle = "#ffd980";
-		} else {
-			ctx.fillStyle = isAlert ? "#ffb8bf" : "#6ae0b9";
+	// Metric chips row (up to 3 compact pills)
+	let contentTop = 76;
+	if (board && board.metrics.length > 0) {
+		let cx = 14;
+		for (const m of board.metrics.slice(0, 3)) {
+			const chipW = 156;
+			ctx.fillStyle = m.status === "bad" ? "rgba(160,18,32,0.55)" : m.status === "warn" ? "rgba(140,95,12,0.45)" : "rgba(16,68,54,0.68)";
+			ctx.fillRect(cx, contentTop, chipW, 30);
+			ctx.strokeStyle = m.status === "bad" ? "#ff4e5f" : m.status === "warn" ? "#ffd166" : "#3dc49c";
+			ctx.lineWidth = 1;
+			ctx.strokeRect(cx, contentTop, chipW, 30);
+			ctx.fillStyle = "#8fd4be";
+			ctx.font = '600 10px "SF Mono", Menlo, monospace';
+			ctx.fillText(m.label.toUpperCase().slice(0, 12), cx + 7, contentTop + 15);
+			ctx.textAlign = "right";
+			ctx.fillStyle = "#eafff7";
+			ctx.font = '700 13px "SF Mono", Menlo, monospace';
+			ctx.fillText(`${m.value}`.slice(0, 9), cx + chipW - 7, contentTop + 15);
+			ctx.textAlign = "left";
+			cx += chipW + 8;
 		}
-		ctx.fillText(line, 14, y);
-		y += 20;
-		if (y > h - 38) break;
+		contentTop += 38;
 	}
 
-	// Footer prompt + blinking phosphor block cursor
+	// Visual Main Panel: Chart OR Live Video OR Screenshot/Asset Preview!
+	const panelH = board && (board.charts.length > 0 || board.media.length > 0) ? 186 : 0;
+	if (board && panelH > 0) {
+		const hasChart = board.charts.length > 0;
+		const hasMedia = board.media.length > 0;
+		if (hasChart && hasMedia) {
+			// Cycle smoothly every 6 seconds between chart and media preview
+			const showChart = Math.floor(elapsed / 6) % 2 === 0;
+			if (showChart) {
+				drawChartOnCanvas(ctx, 14, contentTop, w - 28, panelH, board.charts[0]!, isAlert);
+			} else {
+				drawMediaOnCanvas(ctx, 14, contentTop, w - 28, panelH, board.media[0]!, elapsed);
+			}
+		} else if (hasChart) {
+			drawChartOnCanvas(ctx, 14, contentTop, w - 28, panelH, board.charts[0]!, isAlert);
+		} else if (hasMedia) {
+			const idx = Math.floor(elapsed / 6) % board.media.length;
+			drawMediaOnCanvas(ctx, 14, contentTop, w - 28, panelH, board.media[idx]!, elapsed);
+		}
+		contentTop += panelH + 8;
+	}
+
+	// Bottom raw context ticker lines
+	const remainingH = h - 32 - contentTop;
+	const maxLines = Math.max(2, Math.floor(remainingH / 16));
+	const contentLines =
+		lines.length > 0
+			? lines.slice(-maxLines)
+			: [
+					`> session ${agent.id.slice(0, 8)}`,
+					isAlert && agent.needsYou?.detail ? `! ${agent.needsYou.detail}` : "> live telemetry nominal",
+				];
+	ctx.font = '500 12px "SF Mono", Menlo, monospace';
+	let y = contentTop + 6;
+	for (const raw of contentLines) {
+		const line = raw.slice(0, 62);
+		ctx.fillStyle = line.startsWith("+") || line.startsWith("✓")
+			? "#7bffb0"
+			: line.startsWith("-") || line.startsWith("!")
+				? "#ff7c87"
+				: line.startsWith("[tool]") || line.startsWith("→")
+					? "#ffd980"
+					: "#6ae0b9";
+		ctx.fillText(line, 14, y);
+		y += 16;
+		if (y > h - 34) break;
+	}
+
+	// Footer prompt
 	const blink = Math.floor(elapsed * 2.5) % 2 === 0;
 	ctx.fillStyle = isAlert ? "#ff5c6a" : "#44c29c";
-	ctx.fillRect(0, h - 30, w, 2);
-	ctx.font = '600 14px "SF Mono", Menlo, monospace';
+	ctx.fillRect(0, h - 28, w, 2);
+	ctx.font = '600 13px "SF Mono", Menlo, monospace';
 	ctx.fillStyle = isAlert ? "#ffdfe2" : "#9effdf";
 	const footer = isAlert
-		? "[V] RESPOND  ·  [F] APPROVE / INSPECT"
-		: `[V] TALK  ·  [F] INSPECT CONTEXT ${blink ? "█" : ""}`;
-	ctx.fillText(footer, 14, h - 14);
+		? "[V] RESPOND  ·  [F] APPROVE / INSPECT ARTIFACTS"
+		: `[F] OPEN ARTIFACTS & CONTEXT  ·  [V] TALK ${blink ? "█" : ""}`;
+	ctx.fillText(footer, 14, h - 13);
 }
 
 export function buildWorkstations(
@@ -229,7 +503,6 @@ export function buildWorkstations(
 	});
 	disposables.push(orbGeo, orbMat);
 
-	// Shared Poly Haven scanned walnut material for diamond desk trims & pedestals
 	const deskWalnutMat = new THREE.MeshStandardMaterial({
 		map: assets.textures.walnut.albedo,
 		normalMap: assets.textures.walnut.normal,
@@ -240,7 +513,6 @@ export function buildWorkstations(
 	disposables.push(deskWalnutMat);
 
 	for (const room of layout.rooms) {
-		// Instantiate 4-pod diamond desks
 		for (const cc of room.clusterCenters) {
 			if (assets.models.diamondDesk) {
 				const deskMesh = assets.models.diamondDesk.scene.clone(true);
@@ -257,24 +529,19 @@ export function buildWorkstations(
 			}
 		}
 
-		// Instantiate chairs, Dasher terminals & live CRT displays per desk slot
 		for (const slot of room.desks) {
 			const deskGroup = new THREE.Group();
 			deskGroup.name = `Desk_${slot.key}`;
 			deskGroup.userData = { deskKey: slot.key, roomId: room.id };
 
-			// Swivel chair placed at seatPos, facing terminal (facingYaw)
 			const chairGroup = new THREE.Group();
 			chairGroup.position.set(slot.seatPos.x, 0, slot.seatPos.z);
 			chairGroup.rotation.y = slot.facingYaw;
 			if (assets.models.officeChair) {
-				const chairModel = assets.models.officeChair.scene.clone(true);
-				// Blender office chair faces +Z in glTF, matching facingYaw (+Z forward)
-				chairGroup.add(chairModel);
+				chairGroup.add(assets.models.officeChair.scene.clone(true));
 			}
 			deskGroup.add(chairGroup);
 
-			// Dasher D2 CRT Terminal placed on desk surface facing sitter (yaw + PI)
 			const terminalGroup = new THREE.Group();
 			terminalGroup.position.set(slot.terminalPos.x, DESK_HEIGHT, slot.terminalPos.z);
 			terminalGroup.rotation.y = slot.facingYaw + Math.PI;
@@ -308,7 +575,6 @@ export function buildWorkstations(
 						(obj as THREE.Mesh).material = crtMat;
 						(obj as THREE.Mesh).castShadow = false;
 						(obj as THREE.Mesh).receiveShadow = false;
-						// Pull CRT glass cleanly in front of the MonitorBody plane so corners never clip!
 						obj.position.z += 0.024;
 					}
 					obj.userData = { deskKey: slot.key, interactType: "terminal" };
@@ -322,7 +588,6 @@ export function buildWorkstations(
 
 			deskGroup.add(terminalGroup);
 
-			// Subtle floor interaction highlight ring (visible when targeted or empty desk hover)
 			const ringMat = new THREE.MeshBasicMaterial({
 				color: 0x5ef2c2,
 				transparent: true,
@@ -334,7 +599,6 @@ export function buildWorkstations(
 			deskGroup.add(highlightRing);
 			disposables.push(ringMat);
 
-			// Subagent side-process indicator orb tucked neatly beside CRT (never blocks agent faces!)
 			const subagentOrbGroup = new THREE.Group();
 			const sideOffX = Math.cos(slot.facingYaw) * 0.34;
 			const sideOffZ = -Math.sin(slot.facingYaw) * 0.34;
@@ -403,6 +667,7 @@ export function buildWorkstations(
 		for (const di of desks.values()) {
 			const agent = di.slot.agentId ? agentsById.get(di.slot.agentId) ?? null : null;
 			const isAlert = agent ? agent.status === "needs-you" || agent.needsYou !== null : false;
+			const hasVideo = Boolean(agent?.workBoard?.media.some((m) => m.kind === "video"));
 			di.crt.mat.uniforms.uTime!.value = elapsed;
 			di.crt.mat.uniforms.uAlert!.value += ((isAlert ? 1 : 0) - di.crt.mat.uniforms.uAlert!.value) * Math.min(1, dt * 6);
 			di.crt.mat.uniforms.uEmpty!.value = agent ? 0 : 1;
@@ -417,8 +682,9 @@ export function buildWorkstations(
 			}
 			di.crt.mat.uniforms.uBoot!.value = di.crt.bootAnim;
 
-			// Throttle CPU CanvasTexture redraws to ~4 Hz per CRT for rock-solid 60 fps
-			if (elapsed - di.crt.lastDrawAt > (isAlert ? 0.2 : 0.32)) {
+			// Faster refresh (~12 Hz) when displaying live video, ~4 Hz for charts/logs
+			const redrawInterval = hasVideo ? 0.085 : isAlert ? 0.2 : 0.28;
+			if (elapsed - di.crt.lastDrawAt > redrawInterval) {
 				di.crt.lastDrawAt = elapsed;
 				const lines = agent ? transcriptMap.get(agent.id) ?? [] : [];
 				renderCrtCanvas(
@@ -433,14 +699,12 @@ export function buildWorkstations(
 				di.crt.tex.needsUpdate = true;
 			}
 
-			// Highlight ring
 			const ringMat = di.highlightRing.material as THREE.MeshBasicMaterial;
 			const isHover = hoveredDeskKey === di.slot.key;
 			ringMat.color.setHex(isAlert ? 0xff2b3e : agent ? 0x5ef2c2 : 0xffe08a);
 			const targetOpacity = isHover ? 0.72 : isAlert ? 0.28 + 0.18 * Math.sin(elapsed * 5) : 0.0;
 			ringMat.opacity += (targetOpacity - ringMat.opacity) * Math.min(1, dt * 9);
 
-			// Subagent floating indicator orb
 			const subCount = agent?.subagentsRunning ?? 0;
 			di.subagentOrbGroup.visible = subCount > 0;
 			if (subCount > 0) {

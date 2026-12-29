@@ -47,20 +47,13 @@ const waitFrames = async (page: any, count = 2) => {
 };
 
 interface Keyframe {
-	t: number; // 0..1 within segment
+	t: number;
 	pos: [number, number, number];
 	look: [number, number, number];
 }
-
-function lerp(a: number, b: number, t: number): number {
-	return a + (b - a) * t;
-}
-
-function smoothstep(t: number): number {
-	return t * t * (3 - 2 * t);
-}
-
-function samplePath(keys: Keyframe[], u: number): { pos: [number, number, number]; look: [number, number, number] } {
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const smoothstep = (t: number) => t * t * (3 - 2 * t);
+function samplePath(keys: Keyframe[], u: number) {
 	if (u <= keys[0]!.t) return { pos: keys[0]!.pos, look: keys[0]!.look };
 	for (let i = 0; i < keys.length - 1; i++) {
 		const a = keys[i]!;
@@ -68,8 +61,8 @@ function samplePath(keys: Keyframe[], u: number): { pos: [number, number, number
 		if (u <= b.t) {
 			const local = smoothstep((u - a.t) / (b.t - a.t));
 			return {
-				pos: [lerp(a.pos[0], b.pos[0], local), lerp(a.pos[1], b.pos[1], local), lerp(a.pos[2], b.pos[2], local)],
-				look: [lerp(a.look[0], b.look[0], local), lerp(a.look[1], b.look[1], local), lerp(a.look[2], b.look[2], local)],
+				pos: [lerp(a.pos[0], b.pos[0], local), lerp(a.pos[1], b.pos[1], local), lerp(a.pos[2], b.pos[2], local)] as [number, number, number],
+				look: [lerp(a.look[0], b.look[0], local), lerp(a.look[1], b.look[1], local), lerp(a.look[2], b.look[2], local)] as [number, number, number],
 			};
 		}
 	}
@@ -88,29 +81,41 @@ try {
 			: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"];
 
 	const browser = await chromium.launch({ headless: true, args: gpuArgs });
-	const context = await browser.newContext({
-		viewport: { width: 1280, height: 720 },
-		deviceScaleFactor: 1,
-	});
+	const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
 	const page = await context.newPage();
 
 	await page.goto(url, { waitUntil: "domcontentloaded" });
 	await page.waitForFunction(() => Boolean((window as any).__PULSAR_OFFICE_DEBUG__?.getLayout()), { timeout: 30_000 });
 	await page.waitForSelector(".office-loading", { state: "detached", timeout: 30_000 }).catch(() => {});
-	await waitFrames(page, 6);
+	await waitFrames(page, 10);
 
 	const layout = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getLayout());
 	const rooms = layout.rooms as any[];
 	const pulsarRoom = rooms.find((r) => r.id === "pulsar") ?? rooms[0];
-	const occupiedDesk = pulsarRoom.desks.find((d: any) => d.agentId) ?? rooms[0].desks.find((d: any) => d.agentId);
+	const macroRoom = rooms.find((r) => r.id === "macrodata") ?? rooms[0];
+	const irvingDesk = pulsarRoom.desks.find((d: any) => d.agentId === "demo-irving") ?? pulsarRoom.desks.find((d: any) => d.agentId);
+	const dylanDesk = macroRoom.desks.find((d: any) => d.agentId === "demo-dylan") ?? macroRoom.desks.find((d: any) => d.agentId);
 	const alertRoom = rooms.find((r) => r.hasAlert) ?? rooms[0];
+	const boss = layout.bossOffice;
+	const weapons = layout.weaponsRoom;
 
-	// 1. Save crisp showcase JPEG screenshots for README / mobile viewing
+	const overShoulder = (desk: any) => {
+		const yaw = desk.facingYaw;
+		return {
+			pos: [
+				desk.seatPos.x + Math.cos(yaw) * 0.56 - Math.sin(yaw) * 0.72,
+				1.32,
+				desk.seatPos.z - Math.sin(yaw) * 0.56 - Math.cos(yaw) * 0.72,
+			] as [number, number, number],
+			look: [desk.terminalPos.x, 0.96, desk.terminalPos.z] as [number, number, number],
+		};
+	};
+
 	const shots: Array<[string, () => Promise<void>]> = [
 		[
 			"01-lobby.jpg",
 			async () => {
-				await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.setCamera([1.8, 1.72, 4.1], [0, 1.35, -3.5]));
+				await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.setCamera([1.2, 1.72, 4.2], [0.0, 1.45, -4.5]));
 			},
 		],
 		[
@@ -137,80 +142,161 @@ try {
 			},
 		],
 		[
-			"04-agent-closeup.jpg",
+			"04-crt-perf-chart.jpg",
 			async () => {
-				const yaw = occupiedDesk.facingYaw;
-				const sideX = Math.cos(yaw) * 0.72 - Math.sin(yaw) * 0.92;
-				const sideZ = -Math.sin(yaw) * 0.72 - Math.cos(yaw) * 0.92;
+				const os = overShoulder(irvingDesk);
 				await page.evaluate(
-					([cx, cy, cz, lx, ly, lz]: number[]) => (window as any).__PULSAR_OFFICE_DEBUG__.setCamera([cx, cy, cz], [lx, ly, lz]),
-					[occupiedDesk.seatPos.x + sideX, 1.38, occupiedDesk.seatPos.z + sideZ, occupiedDesk.terminalPos.x, 0.96, occupiedDesk.terminalPos.z],
+					([px, py, pz, lx, ly, lz]: number[]) => (window as any).__PULSAR_OFFICE_DEBUG__.setCamera([px, py, pz], [lx, ly, lz]),
+					[...os.pos, ...os.look],
 				);
 			},
 		],
 		[
-			"05-floorplan.jpg",
+			"05-crt-video.jpg",
 			async () => {
-				await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.openMap(true));
+				const os = overShoulder(dylanDesk);
+				await page.evaluate(
+					([px, py, pz, lx, ly, lz]: number[]) => (window as any).__PULSAR_OFFICE_DEBUG__.setCamera([px, py, pz], [lx, ly, lz]),
+					[...os.pos, ...os.look],
+				);
+			},
+		],
+		[
+			"06-boss-office.jpg",
+			async () => {
+				await page.evaluate(
+					([vx, vz, lx, lz]: number[]) => (window as any).__PULSAR_OFFICE_DEBUG__.setCamera([vx, 1.72, vz], [lx, 0.92, lz]),
+					[boss.vantagePos.x, boss.vantagePos.z, boss.deskPos.x, boss.deskPos.z],
+				);
+			},
+		],
+		[
+			"07-agent-sprint.jpg",
+			async () => {
+				await page.evaluate(() => {
+					(window as any).__PULSAR_OFFICE_DEBUG__.triggerSprintBack("demo-mark", 0.56);
+				});
+				await waitFrames(page, 2);
+				await page.evaluate(() => {
+					const pos = (window as any).__PULSAR_OFFICE_DEBUG__
+						.getAgentPositions()
+						.find((p: any) => p.agentId === "demo-mark");
+					if (pos) {
+						const camZ = Math.min(-5.2, pos.z + 2.8);
+						(window as any).__PULSAR_OFFICE_DEBUG__.setCamera(
+							[pos.x + 0.55, 1.56, camZ],
+							[pos.x, 1.05, pos.z],
+						);
+					}
+				});
+			},
+		],
+		[
+			"08-inspector-artifacts.jpg",
+			async () => {
+				await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.openInspector("demo-irving"));
+			},
+		],
+		[
+			"09-floorplan.jpg",
+			async () => {
+				await page.evaluate(() => {
+					(window as any).__PULSAR_OFFICE_DEBUG__.openInspector(null);
+					(window as any).__PULSAR_OFFICE_DEBUG__.openMap(true);
+				});
+			},
+		],
+		[
+			"10-weapons-room.jpg",
+			async () => {
+				await page.evaluate(
+					([vx, vz, lx, lz]: number[]) => {
+						(window as any).__PULSAR_OFFICE_DEBUG__.openMap(false);
+						(window as any).__PULSAR_OFFICE_DEBUG__.equipWeapon("gun");
+						(window as any).__PULSAR_OFFICE_DEBUG__.setCamera([vx, 1.58, vz], [lx, 1.24, lz]);
+					},
+					[weapons.vantagePos.x + 0.25, weapons.vantagePos.z - 0.5, weapons.vantageLookAt.x, weapons.vantageLookAt.z],
+				);
+			},
+		],
+		[
+			"11-manager-webui.jpg",
+			async () => {
+				await page.evaluate(
+					([vx, vz, lx, lz]: number[]) => {
+						(window as any).__PULSAR_OFFICE_DEBUG__.equipWeapon(null);
+						(window as any).__PULSAR_OFFICE_DEBUG__.setCamera([vx, 1.72, vz], [lx, 0.92, lz]);
+						(window as any).__PULSAR_OFFICE_DEBUG__.openManagerWebUi(true);
+					},
+					[boss.vantagePos.x, boss.vantagePos.z, boss.deskPos.x, boss.deskPos.z],
+				);
 			},
 		],
 	];
 
 	for (const [name, fn] of shots) {
 		await fn();
-		await waitFrames(page, name === "03-mdr-room.jpg" ? 12 : 4);
+		await waitFrames(page, name === "05-crt-video.jpg" ? 16 : 6);
 		await page.screenshot({ path: join(MEDIA_DIR, name), type: "jpeg", quality: 88 });
 		console.log("Saved screenshot:", name);
 	}
-	await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.openMap(false));
+	await page.evaluate(() => {
+		(window as any).__PULSAR_OFFICE_DEBUG__.openMap(false);
+		(window as any).__PULSAR_OFFICE_DEBUG__.openManagerWebUi(false);
+		(window as any).__PULSAR_OFFICE_DEBUG__.equipWeapon(null);
+	});
 
-	// 2. Record smooth cinematic walkthrough (24 fps x 11s = 264 frames)
+	// Record smooth cinematic walkthrough showcasing Boss's Office, sprint-back, perf CRT, & alert corridor!
 	const dz = alertRoom.door.pos.z;
-	const roomVantage: [number, number, number] = [pulsarRoom.vantagePos.x, 1.9, pulsarRoom.vantagePos.z];
-	const roomLook: [number, number, number] = [pulsarRoom.vantageLookAt.x, 1.05, pulsarRoom.vantageLookAt.z];
-	const yaw = occupiedDesk.facingYaw;
-	const closePos: [number, number, number] = [
-		occupiedDesk.seatPos.x + Math.cos(yaw) * 0.72 - Math.sin(yaw) * 0.92,
-		1.38,
-		occupiedDesk.seatPos.z - Math.sin(yaw) * 0.72 - Math.cos(yaw) * 0.92,
-	];
-	const closeLook: [number, number, number] = [occupiedDesk.terminalPos.x, 0.96, occupiedDesk.terminalPos.z];
+	const irv = overShoulder(irvingDesk);
+	const roomV: [number, number, number] = [pulsarRoom.vantagePos.x, 1.9, pulsarRoom.vantagePos.z];
+	const roomL: [number, number, number] = [pulsarRoom.vantageLookAt.x, 1.05, pulsarRoom.vantageLookAt.z];
 
-	const segments: Array<{ frames: number; keys: Keyframe[]; triggerMsgAt?: number }> = [
+	const segments: Array<{ frames: number; keys: Keyframe[]; onStart?: () => Promise<void> }> = [
 		{
-			frames: 68, // ~2.8s lobby -> corridor entrance past droplet
+			frames: 60,
 			keys: [
-				{ t: 0, pos: [2.2, 1.78, 4.2], look: [0, 1.32, -3.5] },
-				{ t: 0.65, pos: [0.4, 1.68, 0.8], look: [0, 1.55, -7.0] },
-				{ t: 1.0, pos: [0.0, 1.68, -4.6], look: [0, 1.85, -16.0] },
+				{ t: 0, pos: [1.4, 1.72, 4.0], look: [-0.8, 1.4, -3.5] },
+				{ t: 0.45, pos: [-4.2, 1.66, 0.8], look: [weapons.minX + 0.7, 1.2, 0] },
+				{ t: 1.0, pos: [weapons.vantagePos.x, 1.62, weapons.vantagePos.z - 0.6], look: [weapons.minX + 0.7, 1.2, 0] },
 			],
 		},
 		{
-			frames: 72, // ~3.0s down clinical corridor past red alert door + overhead tube
-			triggerMsgAt: 10,
+			frames: 60,
 			keys: [
-				{ t: 0, pos: [0.15, 1.68, -5.2], look: [0.4, 2.0, -16.0] },
-				{ t: 0.55, pos: [-0.35, 1.70, dz + 5.2], look: [alertRoom.door.pos.x, 2.15, dz] },
+				{ t: 0, pos: [2.0, 1.75, 4.0], look: [1.5, 1.35, -2.5] },
+				{ t: 0.55, pos: [4.2, 1.68, 1.2], look: [boss.deskPos.x, 1.05, 0] },
+				{ t: 1.0, pos: [boss.vantagePos.x, 1.70, boss.vantagePos.z], look: [boss.deskPos.x, 0.92, 0] },
+			],
+		},
+		{
+			frames: 68,
+			onStart: async () => {
+				await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.triggerSprintBack("demo-mark", 0.35));
+			},
+			keys: [
+				{ t: 0, pos: [0.35, 1.68, -4.6], look: [0, 1.35, -16] },
+				{ t: 0.55, pos: [-0.25, 1.70, dz + 5.2], look: [alertRoom.door.pos.x, 2.0, dz] },
 				{ t: 1.0, pos: [0.1, 1.68, dz + 1.5], look: [alertRoom.door.pos.x, 1.9, dz - 0.5] },
 			],
 		},
 		{
-			frames: 112, // ~4.7s wide MDR room -> smooth push-in over Mark-S's CRT while Helly waves
-			triggerMsgAt: 24,
+			frames: 96,
+			onStart: async () => {
+				await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.triggerMessage());
+			},
 			keys: [
-				{ t: 0, pos: roomVantage, look: roomLook },
-				{ t: 0.45, pos: [(roomVantage[0] + closePos[0]) * 0.5, 1.65, (roomVantage[2] + closePos[2]) * 0.5], look: roomLook },
-				{ t: 1.0, pos: closePos, look: closeLook },
+				{ t: 0, pos: roomV, look: roomL },
+				{ t: 0.5, pos: [(roomV[0] + irv.pos[0]) * 0.5, 1.6, (roomV[2] + irv.pos[2]) * 0.5], look: irv.look },
+				{ t: 1.0, pos: irv.pos, look: irv.look },
 			],
 		},
 	];
 
 	let frameIdx = 0;
 	for (const seg of segments) {
+		if (seg.onStart) await seg.onStart();
 		for (let f = 0; f < seg.frames; f++) {
-			if (seg.triggerMsgAt === f) {
-				await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.triggerMessage());
-			}
 			const u = seg.frames > 1 ? f / (seg.frames - 1) : 1;
 			const pose = samplePath(seg.keys, u);
 			await page.evaluate(
@@ -218,8 +304,11 @@ try {
 				[...pose.pos, ...pose.look],
 			);
 			await waitFrames(page, 1);
-			const fname = join(FRAMES_DIR, `frame-${String(frameIdx).padStart(4, "0")}.jpg`);
-			await page.screenshot({ path: fname, type: "jpeg", quality: 88 });
+			await page.screenshot({
+				path: join(FRAMES_DIR, `frame-${String(frameIdx).padStart(4, "0")}.jpg`),
+				type: "jpeg",
+				quality: 86,
+			});
 			frameIdx++;
 		}
 		console.log(`Segment done (total frames: ${frameIdx})`);
@@ -227,53 +316,28 @@ try {
 
 	await browser.close();
 
-	// Encode crisp H.264 MP4 compatible with iPhone Safari, GitHub, Slack, etc.
 	const mp4Path = join(MEDIA_DIR, "walkthrough.mp4");
 	const ff = Bun.spawn(
 		[
-			"ffmpeg",
-			"-y",
-			"-framerate",
-			"24",
-			"-i",
-			join(FRAMES_DIR, "frame-%04d.jpg"),
-			"-c:v",
-			"libx264",
-			"-preset",
-			"medium",
-			"-crf",
-			"23",
-			"-pix_fmt",
-			"yuv420p",
-			"-movflags",
-			"+faststart",
-			mp4Path,
+			"ffmpeg", "-y", "-framerate", "24",
+			"-i", join(FRAMES_DIR, "frame-%04d.jpg"),
+			"-c:v", "libx264", "-preset", "medium", "-crf", "24",
+			"-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4Path,
 		],
 		{ stdout: "pipe", stderr: "pipe" },
 	);
-	const exit = await ff.exited;
-	if (exit !== 0) {
-		console.error(await new Response(ff.stderr).text());
-		throw new Error(`ffmpeg failed with code ${exit}`);
-	}
+	if ((await ff.exited) !== 0) throw new Error(await new Response(ff.stderr).text());
 
-	// Also generate a lightweight looping preview GIF for instant inline README rendering
-	const gifPath = join(MEDIA_DIR, "walkthrough.gif");
 	const gif = Bun.spawn(
 		[
-			"ffmpeg",
-			"-y",
-			"-i",
-			mp4Path,
-			"-vf",
-			"fps=10,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer",
-			gifPath,
+			"ffmpeg", "-y", "-i", mp4Path,
+			"-vf", "fps=8,scale=560:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer",
+			join(MEDIA_DIR, "walkthrough.gif"),
 		],
 		{ stdout: "pipe", stderr: "pipe" },
 	);
 	await gif.exited;
-
-	console.log("Encoded walkthrough.mp4 & walkthrough.gif cleanly!");
+	console.log("Encoded updated walkthrough.mp4 & walkthrough.gif!");
 } finally {
 	await rm(FRAMES_DIR, { recursive: true, force: true }).catch(() => {});
 	server.kill();

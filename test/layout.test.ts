@@ -1,9 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import type { OfficeAgent } from "../src/shared/types.ts";
 import {
+	buildAgentWalkPath,
 	buildFloorLayout,
 	buildMessageTubeSpline,
 	findRoomContaining,
+	isInsideBossOffice,
+	isInsideWeaponsRoom,
 	isOccludedByWall,
 	PLAYER_RADIUS,
 	resolvePlayerCollision,
@@ -84,5 +87,32 @@ describe("FloorLayout", () => {
 		expect(spline.length).toBeGreaterThanOrEqual(5);
 		expect(isOccludedByWall(layout, r1.center.x, r1.center.z, r2.center.x, r2.center.z)).toBe(true);
 		expect(isOccludedByWall(layout, r1.center.x, r1.center.z, r1.center.x + 1, r1.center.z)).toBe(false);
+	});
+
+	it("builds Boss's Office with Manager PC, folder slots, and wall-free walk paths", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "PULSAR", "busy")]);
+		const b = layout.bossOffice;
+		expect(b.folderSlots.length).toBe(6);
+		expect(b.managerPcPos.z).toBeGreaterThan(0.4);
+		expect(isInsideBossOffice(layout, b.deskPos.x, b.deskPos.z)).toBe(true);
+		expect(isInsideBossOffice(layout, 0, 0)).toBe(false);
+		const slot = layout.desksByAgent.get("a1")!;
+		const toBoss = buildAgentWalkPath(layout, slot.standPos, b.dropStandPos);
+		expect(toBoss.length).toBeGreaterThanOrEqual(4);
+		expect(toBoss[toBoss.length - 1]!.x).toBeCloseTo(b.dropStandPos.x, 1);
+		const back = buildAgentWalkPath(layout, b.dropStandPos, slot.standPos);
+		expect(back.length).toBeGreaterThanOrEqual(4);
+		expect(back[back.length - 1]!.x).toBeCloseTo(slot.standPos.x, 1);
+	});
+
+	it("builds Weapons Room off West side of Lobby with 3 weapon pickups", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "PULSAR", "busy")]);
+		const w = layout.weaponsRoom;
+		expect(w.maxX).toBeLessThan(layout.lobby.minX);
+		expect(w.pickups.map((p) => p.kind)).toEqual(["bat", "saw", "gun"]);
+		expect(isInsideWeaponsRoom(layout, w.center.x, w.center.z)).toBe(true);
+		expect(isInsideWeaponsRoom(layout, 0, 0)).toBe(false);
+		expect(layout.bounds.minX).toBeLessThanOrEqual(w.minX);
+		expect(layout.lobby.fleetBoardYaw).toBe(0);
 	});
 });

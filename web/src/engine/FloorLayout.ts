@@ -1,4 +1,5 @@
 import type { OfficeAgent } from "../../../src/shared/types.ts";
+import { WEAPON_LABELS, type WeaponKind } from "../../../src/shared/firing.ts";
 
 export interface Vec3 {
 	x: number;
@@ -99,6 +100,44 @@ export interface WallSegment {
 	kind: "corridor" | "room" | "lobby" | "trim";
 }
 
+export interface WeaponPickupSpec {
+	kind: WeaponKind;
+	label: string;
+	pos: Vec3;
+}
+
+export interface WeaponsRoomSpec {
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	ceilingY: number;
+	center: Vec3;
+	door: DoorSpec;
+	pickups: WeaponPickupSpec[];
+	vantagePos: Vec3;
+	vantageLookAt: Vec3;
+}
+
+export interface BossOfficeSpec {
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	ceilingY: number;
+	center: Vec3;
+	door: DoorSpec;
+	deskPos: Vec3;
+	/** Manager's Computer terminal on top of the walnut executive desk */
+	managerPcPos: Vec3;
+	/** Standing point directly in front of the Boss's desk where agents place/take folders */
+	dropStandPos: Vec3;
+	/** 6 physical work-folder drop slots resting on top of the walnut executive desk */
+	folderSlots: Vec3[];
+	vantagePos: Vec3;
+	vantageLookAt: Vec3;
+}
+
 export interface FloorLayout {
 	lobby: {
 		minX: number;
@@ -113,6 +152,8 @@ export interface FloorLayout {
 		fleetBoardPos: Vec3;
 		fleetBoardYaw: number;
 	};
+	bossOffice: BossOfficeSpec;
+	weaponsRoom: WeaponsRoomSpec;
 	corridor: {
 		minX: number;
 		maxX: number;
@@ -446,15 +487,147 @@ export function buildFloorLayout(
 	// Far North dead-end wall of corridor
 	addWall(walls, colliders, 0, corrEndZ - WALL_THICKNESS / 2, CORRIDOR_WIDTH + WALL_THICKNESS * 2, CORRIDOR_CEILING_Y, WALL_THICKNESS, "corridor");
 
-	// Lobby walls (10.4m wide x 10m deep, opening north to corridor)
+	// Lobby walls (10.4m wide x 10m deep, opening north to corridor, west to Weapons Room & east to Boss's Office!)
 	const lobbyWallH = 3.4;
-	addWall(walls, colliders, -lobbyHalfX - WALL_THICKNESS / 2, 0, WALL_THICKNESS, lobbyWallH, lobbyMaxZ - lobbyMinZ, "lobby");
-	addWall(walls, colliders, lobbyHalfX + WALL_THICKNESS / 2, 0, WALL_THICKNESS, lobbyWallH, lobbyMaxZ - lobbyMinZ, "lobby");
+	const lobbyDoorZ = 0;
+	const lobbyDoorHalf = DOOR_WIDTH * 0.5;
+	// West lobby wall split around the Weapons Room doorway (z in [-0.62, 0.62])
+	const weaponsWestWallX = -lobbyHalfX - WALL_THICKNESS / 2;
+	const weaponsNorthWallLen = lobbyDoorZ - lobbyDoorHalf - lobbyMinZ;
+	addWall(walls, colliders, weaponsWestWallX, lobbyMinZ + weaponsNorthWallLen * 0.5, WALL_THICKNESS, lobbyWallH, weaponsNorthWallLen, "lobby");
+	const weaponsSouthWallLen = lobbyMaxZ - (lobbyDoorZ + lobbyDoorHalf);
+	addWall(walls, colliders, weaponsWestWallX, lobbyDoorZ + lobbyDoorHalf + weaponsSouthWallLen * 0.5, WALL_THICKNESS, lobbyWallH, weaponsSouthWallLen, "lobby");
+	walls.push({
+		cx: weaponsWestWallX,
+		cz: lobbyDoorZ,
+		width: WALL_THICKNESS,
+		height: lobbyWallH - DOOR_HEIGHT,
+		depth: DOOR_WIDTH + 0.04,
+		kind: "lobby",
+	});
+
+	// East lobby wall split around the Boss's Office doorway (z in [-0.62, 0.62])
+	const bossDoorZ = 0;
+	const bossDoorHalf = DOOR_WIDTH * 0.5;
+	const bossEastWallX = lobbyHalfX + WALL_THICKNESS / 2;
+	const bossNorthWallLen = bossDoorZ - bossDoorHalf - lobbyMinZ;
+	addWall(walls, colliders, bossEastWallX, lobbyMinZ + bossNorthWallLen * 0.5, WALL_THICKNESS, lobbyWallH, bossNorthWallLen, "lobby");
+	const bossSouthWallLen = lobbyMaxZ - (bossDoorZ + bossDoorHalf);
+	addWall(walls, colliders, bossEastWallX, bossDoorZ + bossDoorHalf + bossSouthWallLen * 0.5, WALL_THICKNESS, lobbyWallH, bossSouthWallLen, "lobby");
+	// Header lintel above Boss's Office door (no collider so players & agents walk right through!)
+	walls.push({
+		cx: bossEastWallX,
+		cz: bossDoorZ,
+		width: WALL_THICKNESS,
+		height: lobbyWallH - DOOR_HEIGHT,
+		depth: DOOR_WIDTH + 0.04,
+		kind: "lobby",
+	});
+
 	addWall(walls, colliders, 0, lobbyMaxZ + WALL_THICKNESS / 2, lobbyHalfX * 2 + WALL_THICKNESS * 2, lobbyWallH, WALL_THICKNESS, "lobby");
 	// North lobby shoulders flanking corridor opening
 	const shoulderW = lobbyHalfX - corrHalfX;
 	addWall(walls, colliders, -corrHalfX - shoulderW * 0.5, lobbyMinZ - WALL_THICKNESS / 2, shoulderW, lobbyWallH, WALL_THICKNESS, "lobby");
 	addWall(walls, colliders, corrHalfX + shoulderW * 0.5, lobbyMinZ - WALL_THICKNESS / 2, shoulderW, lobbyWallH, WALL_THICKNESS, "lobby");
+
+	// --- Severance Armory / Weapons Room directly off West side of Reception Lobby ---
+	const weaponsMaxX = -lobbyHalfX - WALL_THICKNESS;
+	const weaponsMinX = weaponsMaxX - 7.2;
+	const weaponsMinZ = -4.6;
+	const weaponsMaxZ = 4.6;
+	const weaponsCeilingY = 3.25;
+	addWall(walls, colliders, weaponsMinX - WALL_THICKNESS / 2, 0, WALL_THICKNESS, weaponsCeilingY, weaponsMaxZ - weaponsMinZ + WALL_THICKNESS * 2, "room");
+	addWall(walls, colliders, (weaponsMinX + weaponsMaxX) * 0.5, weaponsMinZ - WALL_THICKNESS / 2, weaponsMaxX - weaponsMinX, weaponsCeilingY, WALL_THICKNESS, "room");
+	addWall(walls, colliders, (weaponsMinX + weaponsMaxX) * 0.5, weaponsMaxZ + WALL_THICKNESS / 2, weaponsMaxX - weaponsMinX, weaponsCeilingY, WALL_THICKNESS, "room");
+	// Steel workbench collider along far west wall
+	colliders.push({
+		minX: weaponsMinX + 0.1,
+		maxX: weaponsMinX + 1.05,
+		minZ: -2.4,
+		maxZ: 2.4,
+		label: "weapons-bench",
+	});
+	const weaponsRoom: WeaponsRoomSpec = {
+		minX: weaponsMinX,
+		maxX: weaponsMaxX,
+		minZ: weaponsMinZ,
+		maxZ: weaponsMaxZ,
+		ceilingY: weaponsCeilingY,
+		center: { x: (weaponsMinX + weaponsMaxX) * 0.5, y: 0, z: 0 },
+		door: {
+			roomId: "weapons-room",
+			project: "WEAPONS ROOM",
+			pos: { x: -lobbyHalfX, y: 0, z: lobbyDoorZ },
+			normalX: 1,
+			normalZ: 0,
+			yaw: Math.PI / 2,
+			width: DOOR_WIDTH,
+			height: DOOR_HEIGHT,
+			signPos: { x: -lobbyHalfX + 0.06, y: 2.58, z: lobbyDoorZ },
+			approachPos: { x: -lobbyHalfX + 1.8, y: 0, z: lobbyDoorZ },
+		},
+		pickups: [
+			{ kind: "bat", label: WEAPON_LABELS.bat, pos: { x: weaponsMinX + 0.68, y: 1.08, z: -1.35 } },
+			{ kind: "saw", label: WEAPON_LABELS.saw, pos: { x: weaponsMinX + 0.68, y: 1.08, z: 0.0 } },
+			{ kind: "gun", label: WEAPON_LABELS.gun, pos: { x: weaponsMinX + 0.68, y: 1.08, z: 1.35 } },
+		],
+		vantagePos: { x: weaponsMaxX - 1.35, y: 0, z: 2.4 },
+		vantageLookAt: { x: weaponsMinX + 0.7, y: 1.15, z: 0 },
+	};
+
+	// --- Executive Boss's Office directly off East side of Reception Lobby ---
+	const bossMinX = lobbyHalfX + WALL_THICKNESS;
+	const bossMaxX = bossMinX + 7.2;
+	const bossMinZ = -4.6;
+	const bossMaxZ = 4.6;
+	const bossCeilingY = 3.25;
+	const bossDeskPos = { x: bossMinX + 4.3, y: 0, z: 0 };
+	const managerPcPos = { x: bossDeskPos.x + 0.08, y: 0.77, z: 0.68 };
+	addWall(walls, colliders, bossMaxX + WALL_THICKNESS / 2, 0, WALL_THICKNESS, bossCeilingY, bossMaxZ - bossMinZ + WALL_THICKNESS * 2, "room");
+	addWall(walls, colliders, (bossMinX + bossMaxX) * 0.5, bossMinZ - WALL_THICKNESS / 2, bossMaxX - bossMinX, bossCeilingY, WALL_THICKNESS, "room");
+	addWall(walls, colliders, (bossMinX + bossMaxX) * 0.5, bossMaxZ + WALL_THICKNESS / 2, bossMaxX - bossMinX, bossCeilingY, WALL_THICKNESS, "room");
+	colliders.push({
+		minX: bossDeskPos.x - 0.58,
+		maxX: bossDeskPos.x + 0.58,
+		minZ: bossDeskPos.z - 1.32,
+		maxZ: bossDeskPos.z + 1.32,
+		label: "boss-desk",
+	});
+	// 6 neatly arranged manila work-folder drop slots across the west edge of the Boss's walnut desk (clear of Manager PC at z=+0.68)
+	const folderSlots: Vec3[] = [
+		{ x: bossDeskPos.x - 0.24, y: 0.785, z: -0.92 },
+		{ x: bossDeskPos.x - 0.24, y: 0.785, z: -0.44 },
+		{ x: bossDeskPos.x - 0.24, y: 0.785, z: 0.04 },
+		{ x: bossDeskPos.x + 0.14, y: 0.785, z: -0.92 },
+		{ x: bossDeskPos.x + 0.14, y: 0.785, z: -0.44 },
+		{ x: bossDeskPos.x + 0.14, y: 0.785, z: 0.04 },
+	];
+	const bossOffice: BossOfficeSpec = {
+		minX: bossMinX,
+		maxX: bossMaxX,
+		minZ: bossMinZ,
+		maxZ: bossMaxZ,
+		ceilingY: bossCeilingY,
+		center: { x: (bossMinX + bossMaxX) * 0.5, y: 0, z: 0 },
+		door: {
+			roomId: "boss-office",
+			project: "BOSS'S OFFICE",
+			pos: { x: lobbyHalfX, y: 0, z: bossDoorZ },
+			normalX: -1,
+			normalZ: 0,
+			yaw: -Math.PI / 2,
+			width: DOOR_WIDTH,
+			height: DOOR_HEIGHT,
+			signPos: { x: lobbyHalfX - 0.06, y: 2.58, z: bossDoorZ },
+			approachPos: { x: lobbyHalfX - 1.8, y: 0, z: bossDoorZ },
+		},
+		deskPos: bossDeskPos,
+		managerPcPos,
+		dropStandPos: { x: bossDeskPos.x - 1.08, y: 0, z: 0 },
+		folderSlots,
+		vantagePos: { x: bossMinX + 1.3, y: 0, z: 2.9 },
+		vantageLookAt: { x: bossDeskPos.x, y: 0.95, z: 0 },
+	};
 
 	// Lobby focal furniture colliders
 	const receptionDeskPos = { x: 0, y: 0, z: -0.6 };
@@ -475,8 +648,8 @@ export function buildFloorLayout(
 	});
 
 	// Overall world bounds
-	let minX = -lobbyHalfX;
-	let maxX = lobbyHalfX;
+	let minX = weaponsMinX;
+	let maxX = bossMaxX;
 	for (const r of rooms) {
 		minX = Math.min(minX, r.minX);
 		maxX = Math.max(maxX, r.maxX);
@@ -498,9 +671,11 @@ export function buildFloorLayout(
 			spawnYaw: 0, // Facing -Z (reception desk -> sapphire droplet -> main corridor)
 			receptionDeskPos,
 			dropletPos,
-			fleetBoardPos: { x: -lobbyHalfX + 0.08, y: 1.85, z: -0.2 },
-			fleetBoardYaw: Math.PI / 2,
+			fleetBoardPos: { x: -3.35, y: 1.82, z: lobbyMinZ + 0.08 },
+			fleetBoardYaw: 0,
 		},
+		bossOffice,
+		weaponsRoom,
 		corridor: {
 			minX: -corrHalfX,
 			maxX: corrHalfX,
@@ -643,4 +818,82 @@ export function isOccludedByWall(
 	const otherZ = r1 ? z2 : z1;
 	const distToDoor = Math.hypot(otherX - room.door.pos.x, otherZ - room.door.pos.z);
 	return distToDoor > 2.4;
+}
+
+export function isInsideBossOffice(layout: FloorLayout, x: number, z: number): boolean {
+	const b = layout.bossOffice;
+	return x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ;
+}
+
+export function isInsideWeaponsRoom(layout: FloorLayout, x: number, z: number): boolean {
+	const w = layout.weaponsRoom;
+	return x >= w.minX && x <= w.maxX && z >= w.minZ && z <= w.maxZ;
+}
+
+/**
+ * Pure deterministic waypoint pathfinder between a project desk and the Boss's Office desk.
+ * Routes cleanly around diamond desk clusters, straight through doorways, down the corridor
+ * spine, across the lobby north of the reception desk, and into the Boss's Office.
+ */
+export function buildAgentWalkPath(
+	layout: FloorLayout,
+	fromPos: Vec3,
+	toPos: Vec3,
+): Vec3[] {
+	const pts: Vec3[] = [];
+	const push = (x: number, z: number) => {
+		const prev = pts[pts.length - 1];
+		if (!prev || Math.hypot(prev.x - x, prev.z - z) > 0.18) {
+			pts.push({ x, y: 0, z });
+		}
+	};
+
+	const fromRoom = findRoomContaining(layout, fromPos.x, fromPos.z);
+	const toRoom = findRoomContaining(layout, toPos.x, toPos.z);
+	const fromBoss = isInsideBossOffice(layout, fromPos.x, fromPos.z);
+	const toBoss = isInsideBossOffice(layout, toPos.x, toPos.z);
+
+	push(fromPos.x, fromPos.z);
+
+	if (fromRoom) {
+		const inDoorX = fromRoom.side === "west" ? fromRoom.maxX - 0.65 : fromRoom.minX + 0.65;
+		// Walk around desk cluster along the room's clear perimeter aisle
+		if (Math.abs(fromPos.x - inDoorX) > 1.8) {
+			const aisleZ = fromPos.z >= fromRoom.center.z ? fromRoom.maxZ - 1.3 : fromRoom.minZ + 1.3;
+			push(fromPos.x, aisleZ);
+			push(inDoorX, aisleZ);
+		}
+		push(inDoorX, fromRoom.door.pos.z);
+		push(0, fromRoom.door.pos.z);
+	} else if (fromBoss) {
+		push(layout.bossOffice.door.pos.x + 0.85, 0);
+		push(layout.bossOffice.door.pos.x - 1.1, 0);
+		push(2.6, 0.9);
+		push(0.4, 1.5);
+	}
+
+	if (toBoss) {
+		// Route down corridor spine -> lobby east aisle (avoiding reception desk & droplet!) -> boss door
+		push(0, layout.lobby.minZ + 0.45);
+		push(2.35, layout.lobby.minZ + 0.65);
+		push(2.85, 0);
+		push(layout.bossOffice.door.pos.x - 0.8, 0);
+		push(layout.bossOffice.door.pos.x + 0.85, 0);
+	} else if (toRoom) {
+		if (fromBoss) {
+			push(2.6, layout.lobby.minZ + 0.65);
+			push(0, layout.lobby.minZ + 0.45);
+		}
+		push(0, toRoom.door.pos.z);
+		const inDoorX = toRoom.side === "west" ? toRoom.maxX - 0.65 : toRoom.minX + 0.65;
+		push(inDoorX, toRoom.door.pos.z);
+		if (Math.abs(toPos.x - inDoorX) > 1.8) {
+			const aisleZ = toPos.z >= toRoom.center.z ? toRoom.maxZ - 1.3 : toRoom.minZ + 1.3;
+			push(inDoorX, aisleZ);
+			push(toPos.x, aisleZ);
+		}
+	}
+
+	push(toPos.x, toPos.z);
+	return pts;
 }

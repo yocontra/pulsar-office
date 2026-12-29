@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import type { BossFolderItem } from "../../../src/shared/types.ts";
+import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { cloneTextureRepeat, type OfficeAssets } from "./AssetLoader.ts";
 import {
 	CORRIDOR_CEILING_Y,
@@ -7,6 +9,7 @@ import {
 	ROOM_CEILING_Y,
 	type RoomSpec,
 } from "./FloorLayout.ts";
+import { createWeaponMesh } from "./Weapons.ts";
 
 export interface DoorController {
 	spec: DoorSpec;
@@ -39,7 +42,15 @@ export interface OfficeArchitecture {
 	doors: DoorController[];
 	fleetBoard: FleetBoardController;
 	alertLights: THREE.PointLight[];
-	update(dt: number, elapsed: number, playerPos: THREE.Vector3, rooms: RoomSpec[]): void;
+	updateBossFolders(folders: BossFolderItem[]): void;
+	setWeaponRackVisible(kind: WeaponKind, visible: boolean): void;
+	update(
+		dt: number,
+		elapsed: number,
+		playerPos: THREE.Vector3,
+		rooms: RoomSpec[],
+		movingAgentPositions?: Array<{ x: number; z: number }>,
+	): void;
 	dispose(): void;
 }
 
@@ -50,6 +61,9 @@ function drawDoorSign(
 	title: string,
 	agentCount: number,
 	alertCount: number,
+	overrideSub?: string,
+	overrideBadge?: string,
+	accent?: "default" | "brass" | "amber",
 ) {
 	ctx.clearRect(0, 0, w, h);
 	// Backlit clinical acrylic background
@@ -58,6 +72,14 @@ function drawDoorSign(
 		bg.addColorStop(0, "#4a060e");
 		bg.addColorStop(0.5, "#7d0b18");
 		bg.addColorStop(1, "#3b050b");
+	} else if (accent === "amber") {
+		bg.addColorStop(0, "#2f1206");
+		bg.addColorStop(0.5, "#4a1b08");
+		bg.addColorStop(1, "#210c04");
+	} else if (accent === "brass") {
+		bg.addColorStop(0, "#1d1a10");
+		bg.addColorStop(0.5, "#2d2614");
+		bg.addColorStop(1, "#16130b");
 	} else {
 		bg.addColorStop(0, "#0b241f");
 		bg.addColorStop(0.5, "#11362e");
@@ -66,19 +88,24 @@ function drawDoorSign(
 	ctx.fillStyle = bg;
 	ctx.fillRect(0, 0, w, h);
 
+	const strokeHex = alertCount > 0 ? "#ff4d5c" : accent === "amber" ? "#ff9248" : accent === "brass" ? "#d4af62" : "#67c7ad";
+	const dotHex = alertCount > 0 ? "#ff2a3c" : accent === "amber" ? "#ff7b3b" : accent === "brass" ? "#e5c372" : "#5ef2c2";
+	const textHex = alertCount > 0 ? "#ffe3e6" : accent === "amber" ? "#ffece0" : accent === "brass" ? "#fdf4dc" : "#e3fbf2";
+	const subHex = alertCount > 0 ? "#ff9ba3" : accent === "amber" ? "#f5b084" : accent === "brass" ? "#d8bf84" : "#80d4bc";
+
 	// Crisp border hairline
-	ctx.strokeStyle = alertCount > 0 ? "#ff4d5c" : "#67c7ad";
+	ctx.strokeStyle = strokeHex;
 	ctx.lineWidth = 4;
 	ctx.strokeRect(8, 8, w - 16, h - 16);
 
 	// Left status dot + Lumon drop emblem
-	ctx.fillStyle = alertCount > 0 ? "#ff2a3c" : "#5ef2c2";
+	ctx.fillStyle = dotHex;
 	ctx.beginPath();
 	ctx.arc(46, h * 0.5, 13, 0, Math.PI * 2);
 	ctx.fill();
 
 	// Room name in crisp Severance grotesque caps
-	ctx.fillStyle = alertCount > 0 ? "#ffe3e6" : "#e3fbf2";
+	ctx.fillStyle = textHex;
 	ctx.textBaseline = "middle";
 	const display = title.toUpperCase().slice(0, 18);
 	const fontSize = display.length > 12 ? 40 : 48;
@@ -88,18 +115,19 @@ function drawDoorSign(
 
 	// Subtle department sublabel
 	ctx.font = `500 18px "SF Mono", Menlo, monospace`;
-	ctx.fillStyle = alertCount > 0 ? "#ff9ba3" : "#80d4bc";
+	ctx.fillStyle = subHex;
 	const sub =
-		alertCount > 0
+		overrideSub ??
+		(alertCount > 0
 			? `ACTION REQUIRED · ${alertCount} ALERT${alertCount === 1 ? "" : "S"} · ${agentCount} REFINER${agentCount === 1 ? "" : "S"}`
-			: `MACRODATA WING · ${agentCount} ACTIVE REFINER${agentCount === 1 ? "" : "S"}`;
+			: `MACRODATA WING · ${agentCount} ACTIVE REFINER${agentCount === 1 ? "" : "S"}`);
 	ctx.fillText(sub, 82, h * 0.78);
 
 	// Right department badge
 	ctx.textAlign = "right";
 	ctx.font = `700 22px "SF Mono", Menlo, monospace`;
-	ctx.fillStyle = alertCount > 0 ? "#ff4f5e" : "#5ef2c2";
-	ctx.fillText(alertCount > 0 ? "! ALERT" : "NOMINAL", w - 28, h * 0.48);
+	ctx.fillStyle = dotHex;
+	ctx.fillText(overrideBadge ?? (alertCount > 0 ? "! ALERT" : "NOMINAL"), w - 28, h * 0.48);
 }
 
 function drawFleetBoard(
@@ -336,6 +364,44 @@ export function buildArchitecture(
 		group.add(floor);
 	}
 
+	// Boss's Office deep executive slate-emerald carpet
+	const boss = layout.bossOffice;
+	const bossCarpetMat = new THREE.MeshStandardMaterial({
+		color: 0x0f3b2c,
+		roughness: 0.94,
+		metalness: 0.0,
+		normalMap: cloneTextureRepeat(assets.textures.fabric.normal, 14, 16),
+		normalScale: new THREE.Vector2(0.55, 0.55),
+	});
+	disposables.push(bossCarpetMat);
+	const bossFloor = new THREE.Mesh(
+		new THREE.PlaneGeometry(boss.maxX - boss.minX + 0.3, boss.maxZ - boss.minZ + 0.3),
+		bossCarpetMat,
+	);
+	bossFloor.rotation.x = -Math.PI / 2;
+	bossFloor.position.set(boss.center.x, 0, boss.center.z);
+	bossFloor.receiveShadow = true;
+	group.add(bossFloor);
+
+	// Weapons Room dark industrial slate tile floor
+	const weapons = layout.weaponsRoom;
+	const weaponsFloorMat = new THREE.MeshStandardMaterial({
+		color: 0x1b2122,
+		roughness: 0.62,
+		metalness: 0.15,
+		normalMap: cloneTextureRepeat(assets.textures.metal.normal, 8, 10),
+		normalScale: new THREE.Vector2(0.18, 0.18),
+	});
+	disposables.push(weaponsFloorMat);
+	const weaponsFloor = new THREE.Mesh(
+		new THREE.PlaneGeometry(weapons.maxX - weapons.minX + 0.3, weapons.maxZ - weapons.minZ + 0.3),
+		weaponsFloorMat,
+	);
+	weaponsFloor.rotation.x = -Math.PI / 2;
+	weaponsFloor.position.set(weapons.center.x, 0, weapons.center.z);
+	weaponsFloor.receiveShadow = true;
+	group.add(weaponsFloor);
+
 	// --- Walls + Architectural Baseboards + Top Aluminum Shadow Gap ---
 	const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 	disposables.push(boxGeo);
@@ -494,6 +560,32 @@ export function buildArchitecture(
 			2,
 		);
 	}
+	// Boss's Office coffered ceiling
+	buildCeilingGrid(
+		boss.minX,
+		boss.maxX,
+		boss.minZ,
+		boss.maxZ,
+		boss.ceilingY,
+		lightPanelMat,
+		1.5,
+		1.5,
+		2,
+		2,
+	);
+	// Weapons Room ceiling grid
+	buildCeilingGrid(
+		weapons.minX,
+		weapons.maxX,
+		weapons.minZ,
+		weapons.maxZ,
+		weapons.ceilingY,
+		lightPanelMat,
+		1.5,
+		1.5,
+		2,
+		2,
+	);
 
 	// --- Lobby Centerpieces: Lumon Elevator, Reception Desk, Sapphire Droplet, Live Fleet Board ---
 	// Brushed stainless elevator doors behind player spawn (+Z wall)
@@ -634,7 +726,7 @@ export function buildArchitecture(
 	fbTex.colorSpace = THREE.SRGBColorSpace;
 	fbTex.anisotropy = 8;
 	drawFleetBoard(fbCtx, fbCanvas.width, fbCanvas.height, layout, 0, 0);
-	const fbFrame = new THREE.Mesh(new THREE.BoxGeometry(3.75, 2.15, 0.09), brassFrameMat);
+	const fbFrame = new THREE.Mesh(new THREE.BoxGeometry(3.05, 1.72, 0.09), brassFrameMat);
 	fbFrame.position.set(
 		layout.lobby.fleetBoardPos.x,
 		layout.lobby.fleetBoardPos.y,
@@ -643,7 +735,7 @@ export function buildArchitecture(
 	fbFrame.rotation.y = layout.lobby.fleetBoardYaw;
 	group.add(fbFrame);
 	const fbScreen = new THREE.Mesh(
-		new THREE.PlaneGeometry(3.55, 1.98),
+		new THREE.PlaneGeometry(2.88, 1.56),
 		new THREE.MeshStandardMaterial({
 			map: fbTex,
 			emissiveMap: fbTex,
@@ -683,8 +775,8 @@ export function buildArchitecture(
 		group.add(pGroup);
 	};
 
-	// Lobby hero painting on east wall opposite Fleet Board
-	mountPainting({ x: layout.lobby.maxX - 0.06, y: 1.85, z: -0.2 }, -Math.PI / 2, 0, 2.8, 1.58);
+	// Lobby hero painting on north-east lobby shoulder (clear of Boss's Office & Weapons Room doorways!)
+	mountPainting({ x: 3.35, y: 1.82, z: layout.lobby.minZ + 0.08 }, 0, 0, 2.35, 1.32);
 
 	// Room paintings
 	for (const room of layout.rooms) {
@@ -693,18 +785,382 @@ export function buildArchitecture(
 		}
 	}
 
+	// --- Executive Boss's Office furnishings (Walnut Desk, Chair, Brass Lamp, Painting, Work Folders) ---
+	const bossWalnutMat = new THREE.MeshStandardMaterial({
+		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
+		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
+		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
+		roughness: 0.42,
+		metalness: 0.03,
+	});
+	disposables.push(bossWalnutMat);
+	const bossDeskGroup = new THREE.Group();
+	bossDeskGroup.position.set(boss.deskPos.x, 0, boss.deskPos.z);
+	// Executive walnut desk slab & sculpted side panels
+	const bTop = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.065, 2.55), bossWalnutMat);
+	bTop.position.set(0, 0.74, 0);
+	bTop.castShadow = true;
+	bTop.receiveShadow = true;
+	bossDeskGroup.add(bTop);
+	const bBase = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.71, 2.38), bossWalnutMat);
+	bBase.position.set(0.05, 0.355, 0);
+	bBase.castShadow = true;
+	bBase.receiveShadow = true;
+	bossDeskGroup.add(bBase);
+	// Brass inlay strip along front edge facing doorway
+	const bTrim = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.024, 2.56), brassFrameMat);
+	bTrim.position.set(-0.562, 0.74, 0);
+	bossDeskGroup.add(bTrim);
+	// Leather desk blotter pad
+	const blotter = new THREE.Mesh(
+		new THREE.BoxGeometry(0.46, 0.008, 0.82),
+		new THREE.MeshStandardMaterial({ color: 0x11241f, roughness: 0.65 }),
+	);
+	blotter.position.set(0.24, 0.777, 0);
+	bossDeskGroup.add(blotter);
+	// Executive brass banker lamp
+	const bLampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.03, 24), brassFrameMat);
+	bLampBase.position.set(0.26, 0.79, -1.0);
+	bossDeskGroup.add(bLampBase);
+	const bLampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.36, 12), brassFrameMat);
+	bLampStem.position.set(0.26, 0.97, -1.0);
+	bossDeskGroup.add(bLampStem);
+	const bLampShade = new THREE.Mesh(
+		new THREE.BoxGeometry(0.14, 0.08, 0.24),
+		new THREE.MeshStandardMaterial({ color: 0x1b7a53, emissive: 0x3ef0a8, emissiveIntensity: 0.45, roughness: 0.22 }),
+	);
+	bLampShade.position.set(0.22, 1.15, -1.0);
+	bossDeskGroup.add(bLampShade);
+	// Boss chair behind desk
+	if (assets.models.officeChair) {
+		const bChair = assets.models.officeChair.scene.clone(true);
+		bChair.position.set(0.95, 0, 0);
+		bChair.rotation.y = -Math.PI / 2;
+		bChair.scale.setScalar(1.06);
+		bossDeskGroup.add(bChair);
+	}
+	group.add(bossDeskGroup);
+
+	// Hero painting behind Boss's desk
+	mountPainting({ x: boss.maxX - 0.06, y: 1.85, z: 0 }, -Math.PI / 2, 1, 2.7, 1.52);
+
+	// --- Manager's Computer Terminal (Embedded Live Pulsar Web UI) on Boss's walnut desk ---
+	const mgrCanvas = document.createElement("canvas");
+	mgrCanvas.width = 512;
+	mgrCanvas.height = 384;
+	const mctx = mgrCanvas.getContext("2d")!;
+	mctx.fillStyle = "#041612";
+	mctx.fillRect(0, 0, 512, 384);
+	mctx.strokeStyle = "#5ef2c2";
+	mctx.lineWidth = 4;
+	mctx.strokeRect(12, 12, 488, 360);
+	mctx.fillStyle = "#0f352b";
+	mctx.fillRect(14, 14, 484, 58);
+	mctx.fillStyle = "#d8f8ed";
+	mctx.font = '700 24px "SF Mono", Menlo, monospace';
+	mctx.fillText("PULSAR COMMAND CENTER", 32, 50);
+	mctx.fillStyle = "#5ef2c2";
+	mctx.font = '600 18px "SF Mono", Menlo, monospace';
+	mctx.fillText("● LIVE WEB UI READY", 32, 118);
+	mctx.fillStyle = "#c9a65a";
+	mctx.font = '600 20px "Helvetica Neue", Arial, sans-serif';
+	mctx.fillText("EMBEDDED CONSOLE (/p/web/)", 32, 168);
+	mctx.fillStyle = "rgba(216, 248, 237, 0.85)";
+	mctx.font = '500 16px "SF Mono", Menlo, monospace';
+	mctx.fillText("• FULL FLEET & INBOX CONTROL", 32, 214);
+	mctx.fillText("• LIVE AGENT TRANSCRIPTS", 32, 244);
+	mctx.fillText("• APPROVALS & PR TRACKING", 32, 274);
+	mctx.fillStyle = "#165242";
+	mctx.fillRect(32, 306, 448, 44);
+	mctx.fillStyle = "#e8fff6";
+	mctx.font = '700 20px "SF Mono", Menlo, monospace';
+	mctx.textAlign = "center";
+	mctx.fillText("[F] OPEN MANAGER WEB UI", 256, 335);
+	const mgrTex = new THREE.CanvasTexture(mgrCanvas);
+	mgrTex.colorSpace = THREE.SRGBColorSpace;
+	disposables.push(mgrTex);
+
+	if (assets.models.dasherTerminal) {
+		const mgrTerm = assets.models.dasherTerminal.scene.clone(true);
+		mgrTerm.position.set(boss.managerPcPos.x, boss.managerPcPos.y, boss.managerPcPos.z);
+		mgrTerm.rotation.y = -Math.PI * 0.62;
+		mgrTerm.scale.setScalar(0.94);
+		const mgrScreenMat = new THREE.MeshStandardMaterial({
+			map: mgrTex,
+			emissiveMap: mgrTex,
+			emissive: 0xffffff,
+			emissiveIntensity: 1.05,
+			roughness: 0.14,
+			metalness: 0.08,
+		});
+		disposables.push(mgrScreenMat);
+		mgrTerm.traverse((obj) => {
+			if ((obj as THREE.Mesh).isMesh && obj.name.includes("CRT_Screen")) {
+				const m = obj as THREE.Mesh;
+				m.material = mgrScreenMat;
+				m.position.z += 0.024;
+			}
+		});
+		group.add(mgrTerm);
+	}
+
+	// --- Severance Armory / Weapons Room (Steel pegboard, workbench, gallery track light & 3 pickable weapons) ---
+	const benchMat = new THREE.MeshStandardMaterial({
+		color: 0x3a4245,
+		roughness: 0.34,
+		metalness: 0.86,
+		normalMap: cloneTextureRepeat(assets.textures.metal.normal, 2, 1),
+		normalScale: new THREE.Vector2(0.22, 0.22),
+	});
+	const pegMat = new THREE.MeshStandardMaterial({
+		color: 0x202728,
+		roughness: 0.68,
+		metalness: 0.45,
+	});
+	const redAccentMat = new THREE.MeshStandardMaterial({
+		color: 0xd93a49,
+		emissive: 0xff2a3c,
+		emissiveIntensity: 0.9,
+		roughness: 0.25,
+	});
+	disposables.push(benchMat, pegMat, redAccentMat);
+
+	const weaponsGroup = new THREE.Group();
+	weaponsGroup.name = "WeaponsRoomRack";
+	// Workbench along west wall
+	const wBenchTop = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.07, 4.8), benchMat);
+	wBenchTop.position.set(weapons.minX + 0.56, 0.82, 0);
+	wBenchTop.castShadow = true;
+	wBenchTop.receiveShadow = true;
+	weaponsGroup.add(wBenchTop);
+	for (const lz of [-2.15, 0, 2.15]) {
+		const leg = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.79, 0.10), pegMat);
+		leg.position.set(weapons.minX + 0.56, 0.395, lz);
+		leg.castShadow = true;
+		weaponsGroup.add(leg);
+	}
+	// Vertical steel pegboard rack behind workbench
+	const pegboard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.58, 4.76), pegMat);
+	pegboard.position.set(weapons.minX + 0.14, 1.66, 0);
+	pegboard.receiveShadow = true;
+	weaponsGroup.add(pegboard);
+	const pegTrim = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 4.82), brassFrameMat);
+	pegTrim.position.set(weapons.minX + 0.15, 2.46, 0);
+	weaponsGroup.add(pegTrim);
+	// Overhead amber/warm armory track rail sign
+	const armCanvas = document.createElement("canvas");
+	armCanvas.width = 768;
+	armCanvas.height = 128;
+	const armCtx = armCanvas.getContext("2d")!;
+	armCtx.fillStyle = "#1d0c09";
+	armCtx.fillRect(0, 0, 768, 128);
+	armCtx.strokeStyle = "#ff8547";
+	armCtx.lineWidth = 4;
+	armCtx.strokeRect(8, 8, 752, 112);
+	armCtx.fillStyle = "#ffece0";
+	armCtx.font = '700 44px "Helvetica Neue", Helvetica, Arial, sans-serif';
+	armCtx.textAlign = "center";
+	armCtx.textBaseline = "middle";
+	armCtx.fillText("SEVERANCE ARMORY", 384, 52);
+	armCtx.fillStyle = "#ffb38a";
+	armCtx.font = '600 18px "SF Mono", Menlo, monospace';
+	armCtx.fillText("[E] EQUIP WEAPON  ·  [1/2/3] SWITCH  ·  [CLICK / X] SEVER AGENT", 384, 96);
+	const armTex = new THREE.CanvasTexture(armCanvas);
+	armTex.colorSpace = THREE.SRGBColorSpace;
+	disposables.push(armTex);
+	const armSign = new THREE.Mesh(
+		new THREE.PlaneGeometry(3.2, 0.54),
+		new THREE.MeshStandardMaterial({
+			map: armTex,
+			emissiveMap: armTex,
+			emissive: 0xffffff,
+			emissiveIntensity: 0.9,
+			roughness: 0.25,
+		}),
+	);
+	armSign.position.set(weapons.minX + 0.19, 2.82, 0);
+	armSign.rotation.y = Math.PI / 2;
+	weaponsGroup.add(armSign);
+
+	// Build rack cradles & crisp 3D pickable weapon props
+	const weaponRackMeshes = new Map<WeaponKind, THREE.Group>();
+	const weaponPlaqueMats = new Map<WeaponKind, THREE.MeshStandardMaterial>();
+	for (const p of weapons.pickups) {
+		const slot = new THREE.Group();
+		slot.position.set(p.pos.x, p.pos.y, p.pos.z);
+
+		// Cradle pedestals on workbench
+		const stand = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.62), pegMat);
+		stand.position.set(-0.08, -0.21, 0);
+		slot.add(stand);
+		const strip = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.02, 0.58), redAccentMat);
+		strip.position.set(0.08, -0.19, 0);
+		slot.add(strip);
+
+		// Small weapon name plaque facing east
+		const pc = document.createElement("canvas");
+		pc.width = 256;
+		pc.height = 64;
+		const pctx = pc.getContext("2d")!;
+		pctx.fillStyle = "#161b1d";
+		pctx.fillRect(0, 0, 256, 64);
+		pctx.strokeStyle = "#ff8547";
+		pctx.lineWidth = 3;
+		pctx.strokeRect(4, 4, 248, 56);
+		pctx.fillStyle = "#fff1e8";
+		pctx.font = '700 22px "SF Mono", Menlo, monospace';
+		pctx.textAlign = "center";
+		pctx.textBaseline = "middle";
+		pctx.fillText(`[E] ${p.kind.toUpperCase()}`, 128, 34);
+		const pTex = new THREE.CanvasTexture(pc);
+		pTex.colorSpace = THREE.SRGBColorSpace;
+		disposables.push(pTex);
+		const pMat = new THREE.MeshStandardMaterial({
+			map: pTex,
+			emissiveMap: pTex,
+			emissive: 0xffffff,
+			emissiveIntensity: 0.72,
+			roughness: 0.28,
+		});
+		weaponPlaqueMats.set(p.kind, pMat);
+		const plaque = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.135), pMat);
+		plaque.position.set(0.09, -0.13, 0);
+		plaque.rotation.y = Math.PI / 2;
+		slot.add(plaque);
+
+		// Actual 3D weapon prop floating slightly angled above cradle / pegboard
+		const wMesh = createWeaponMesh(p.kind);
+		if (p.kind === "bat") {
+			wMesh.position.set(-0.28, 0.36, 0);
+			wMesh.rotation.set(Math.PI * 0.42, 0.08, -0.04);
+			wMesh.scale.setScalar(1.38);
+		} else if (p.kind === "saw") {
+			wMesh.position.set(-0.28, 0.36, 0);
+			wMesh.rotation.set(0, Math.PI / 2, 0.06);
+			wMesh.scale.setScalar(1.42);
+		} else {
+			wMesh.position.set(-0.26, 0.36, 0);
+			wMesh.rotation.set(0, Math.PI / 2, 0);
+			wMesh.scale.setScalar(1.95);
+		}
+		slot.add(wMesh);
+		weaponRackMeshes.set(p.kind, wMesh);
+		weaponsGroup.add(slot);
+	}
+	group.add(weaponsGroup);
+
+	const setWeaponRackVisible = (kind: WeaponKind, visible: boolean) => {
+		const m = weaponRackMeshes.get(kind);
+		if (m) m.visible = visible;
+		const pm = weaponPlaqueMats.get(kind);
+		if (pm) pm.emissiveIntensity = visible ? 0.72 : 0.18;
+	};
+
+	// Physical 3D Work Folder container on the Boss's walnut desk
+	const folderGroup = new THREE.Group();
+	folderGroup.name = "BossDeskFolders";
+	group.add(folderGroup);
+
+	const makeFolderMesh = (f: BossFolderItem, slotPos: { x: number; y: number; z: number }) => {
+		const fg = new THREE.Group();
+		fg.position.set(slotPos.x, slotPos.y, slotPos.z);
+		fg.rotation.y = -Math.PI / 2 + (f.slotIndex % 2 === 0 ? 0.06 : -0.05);
+		const tabColor =
+			f.category === "perf"
+				? 0x2ec492
+				: f.category === "gameplay"
+					? 0xffbe5c
+					: f.category === "assets"
+						? 0x74b9ff
+						: 0xd9c598;
+		const cover = new THREE.Mesh(
+			new THREE.BoxGeometry(0.32, 0.022, 0.24),
+			new THREE.MeshStandardMaterial({ color: 0xe6d4ab, roughness: 0.72 }),
+		);
+		cover.castShadow = true;
+		cover.receiveShadow = true;
+		fg.add(cover);
+		const papers = new THREE.Mesh(
+			new THREE.BoxGeometry(0.30, 0.016, 0.22),
+			new THREE.MeshStandardMaterial({ color: 0xf7f7f2, roughness: 0.85 }),
+		);
+		papers.position.y = 0.002;
+		fg.add(papers);
+		const stripe = new THREE.Mesh(
+			new THREE.BoxGeometry(0.06, 0.025, 0.245),
+			new THREE.MeshStandardMaterial({ color: tabColor, roughness: 0.5 }),
+		);
+		stripe.position.x = -0.13;
+		fg.add(stripe);
+
+		// Crisp CanvasTexture dossier label printed directly on folder cover
+		const fc = document.createElement("canvas");
+		fc.width = 256;
+		fc.height = 192;
+		const fctx = fc.getContext("2d")!;
+		fctx.fillStyle = "#efe0bc";
+		fctx.fillRect(0, 0, 256, 192);
+		fctx.fillStyle = "#0e3b30";
+		fctx.fillRect(0, 0, 256, 38);
+		fctx.fillStyle = "#d9fff0";
+		fctx.font = '700 18px "SF Mono", Menlo, monospace';
+		fctx.fillText(`LUMON · ${f.category.toUpperCase()}`, 12, 24);
+		fctx.fillStyle = "#182420";
+		fctx.font = '700 22px "Helvetica Neue", Arial, sans-serif';
+		fctx.fillText(f.agentName.toUpperCase().slice(0, 14), 12, 74);
+		fctx.font = '600 14px "SF Mono", Menlo, monospace';
+		fctx.fillStyle = "#31544a";
+		fctx.fillText(f.project.toUpperCase().slice(0, 22), 12, 102);
+		fctx.font = '500 13px "Helvetica Neue", Arial, sans-serif';
+		fctx.fillStyle = "#2b3330";
+		fctx.fillText(f.summary.slice(0, 30), 12, 140);
+		fctx.fillText(f.summary.slice(30, 60), 12, 160);
+		const fTex = new THREE.CanvasTexture(fc);
+		fTex.colorSpace = THREE.SRGBColorSpace;
+		const label = new THREE.Mesh(
+			new THREE.PlaneGeometry(0.28, 0.21),
+			new THREE.MeshStandardMaterial({ map: fTex, roughness: 0.78 }),
+		);
+		label.rotation.x = -Math.PI / 2;
+		label.position.set(0.015, 0.0125, 0);
+		fg.add(label);
+		fg.userData = { folderAgentId: f.agentId, fTex };
+		return fg;
+	};
+
+	const updateBossFolders = (folders: BossFolderItem[]) => {
+		while (folderGroup.children.length > 0) {
+			const c = folderGroup.children[0]!;
+			folderGroup.remove(c);
+			(c.userData.fTex as THREE.Texture | undefined)?.dispose();
+		}
+		folders.forEach((f) => {
+			if (f.pickedUp) return;
+			const slot = boss.folderSlots[f.slotIndex % boss.folderSlots.length]!;
+			folderGroup.add(makeFolderMesh(f, slot));
+		});
+	};
+
 	// --- Project Doors + Backlit Red/Green Overhead Door Signs + Corridor Alert Beacons ---
 	const doors: DoorController[] = [];
 	const alertLights: THREE.PointLight[] = [];
 
-	for (const room of layout.rooms) {
-		const d = room.door;
+	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" }> = [
+		...layout.rooms.map((r) => ({ spec: r.door })),
+		{ spec: boss.door, special: "boss" },
+		{ spec: weapons.door, special: "weapons" },
+	];
+
+	for (const { spec: d, special } of allDoors) {
+		const room = special ? undefined : layout.rooms.find((r) => r.id === d.roomId);
+		const hasAlert = special ? false : Boolean(room?.hasAlert);
+		const agentCount = room?.agentCount ?? 0;
+		const alertCount = room?.alertCount ?? 0;
 		const doorGroup = new THREE.Group();
 		doorGroup.position.set(d.pos.x, 0, d.pos.z);
 		doorGroup.rotation.y = d.yaw;
 
 		const pivot = new THREE.Object3D();
-		// Left hinge pivot offset inside frame
 		pivot.position.set(-0.58, 0, 0);
 
 		let readerLed = new THREE.MeshStandardMaterial({
@@ -715,7 +1171,6 @@ export function buildArchitecture(
 
 		if (assets.models.severanceDoor) {
 			const cloned = assets.models.severanceDoor.scene.clone(true);
-			// Separate door leaf onto pivot so it smoothly swings open into the room!
 			const leafParts: THREE.Object3D[] = [];
 			cloned.traverse((obj) => {
 				if (
@@ -730,7 +1185,6 @@ export function buildArchitecture(
 				}
 			});
 			doorGroup.add(cloned);
-			// Re-parent door leaf parts onto hinge pivot keeping local coords
 			for (const part of leafParts) {
 				part.position.x += 0.58;
 				pivot.add(part);
@@ -738,12 +1192,26 @@ export function buildArchitecture(
 			doorGroup.add(pivot);
 		}
 
-		// Overhead backlit project lightbox sign mounted above doorway facing corridor
+		// Overhead backlit project lightbox sign mounted above doorway facing corridor/lobby
 		const sCanvas = document.createElement("canvas");
 		sCanvas.width = 768;
 		sCanvas.height = 176;
 		const sCtx = sCanvas.getContext("2d")!;
-		drawDoorSign(sCtx, sCanvas.width, sCanvas.height, room.displayName, room.agentCount, room.alertCount);
+		drawDoorSign(
+			sCtx,
+			sCanvas.width,
+			sCanvas.height,
+			special === "boss" ? "BOSS'S OFFICE" : special === "weapons" ? "WEAPONS ROOM" : room!.displayName,
+			agentCount,
+			alertCount,
+			special === "boss"
+				? "EXECUTIVE SUITE · MANAGER TERMINAL & REPORTS"
+				: special === "weapons"
+					? "SEVERANCE ARMORY · BAT · SAW · SIDEARM"
+					: undefined,
+			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : undefined,
+			special === "boss" ? "brass" : special === "weapons" ? "amber" : "default",
+		);
 		const sTex = new THREE.CanvasTexture(sCanvas);
 		sTex.colorSpace = THREE.SRGBColorSpace;
 		sTex.anisotropy = 8;
@@ -752,7 +1220,7 @@ export function buildArchitecture(
 			map: sTex,
 			emissiveMap: sTex,
 			emissive: 0xffffff,
-			emissiveIntensity: room.hasAlert ? 1.75 : 0.95,
+			emissiveIntensity: hasAlert ? 1.75 : 0.95,
 			roughness: 0.18,
 		});
 		const housing = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.42, 0.11), alumTrimMat);
@@ -765,9 +1233,9 @@ export function buildArchitecture(
 
 		// Small cylindrical corridor warning beacon beside the door sign (glows crimson on alert!)
 		const beaconBulb = new THREE.MeshStandardMaterial({
-			color: room.hasAlert ? 0xff1e32 : 0x2c6b58,
-			emissive: room.hasAlert ? 0xff1e32 : 0x164a3b,
-			emissiveIntensity: room.hasAlert ? 3.2 : 0.3,
+			color: hasAlert ? 0xff1e32 : 0x2c6b58,
+			emissive: hasAlert ? 0xff1e32 : 0x164a3b,
+			emissiveIntensity: hasAlert ? 3.2 : 0.3,
 			roughness: 0.12,
 		});
 		const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.12, 16), beaconBulb);
@@ -775,9 +1243,8 @@ export function buildArchitecture(
 		beacon.rotation.x = Math.PI / 2;
 		doorGroup.add(beacon);
 
-		// Real point light casting rich crimson bounce light onto the white corridor walls when alert is active!
-		const beaconLight = new THREE.PointLight(0xff1026, room.hasAlert ? 14.0 : 0, 15.0, 1.6);
-		beaconLight.visible = room.hasAlert;
+		const beaconLight = new THREE.PointLight(0xff1026, hasAlert ? 14.0 : 0, 15.0, 1.6);
+		beaconLight.visible = hasAlert;
 		beaconLight.position.set(0, 2.65, 0.85);
 		doorGroup.add(beaconLight);
 		alertLights.push(beaconLight);
@@ -796,10 +1263,10 @@ export function buildArchitecture(
 			beaconLight,
 			beaconBulb,
 			readerLed,
-			lastAlert: room.hasAlert,
-			lastCount: room.agentCount,
-			lastAlertCount: room.alertCount,
-			isAlert: room.hasAlert,
+			lastAlert: hasAlert,
+			lastCount: agentCount,
+			lastAlertCount: alertCount,
+			isAlert: hasAlert,
 		});
 	}
 
@@ -818,21 +1285,24 @@ export function buildArchitecture(
 		elapsed: number,
 		playerPos: THREE.Vector3,
 		rooms: RoomSpec[],
+		movingAgentPositions: Array<{ x: number; z: number }> = [],
 	) => {
 		const roomMap = new Map(rooms.map((r) => [r.id, r]));
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.8);
 
 		for (const dc of doors) {
-			const room = roomMap.get(dc.spec.roomId);
+			const isSpecial = dc.spec.roomId === "boss-office" || dc.spec.roomId === "weapons-room";
+			const room = isSpecial ? undefined : roomMap.get(dc.spec.roomId);
 			const agentCount = room?.agentCount ?? 0;
 			const alertCount = room?.alertCount ?? 0;
-			const isAlert = alertCount > 0;
+			const isAlert = isSpecial ? false : alertCount > 0;
 			dc.isAlert = isAlert;
 
 			if (
-				dc.lastAlert !== isAlert ||
-				dc.lastCount !== agentCount ||
-				dc.lastAlertCount !== alertCount
+				!isSpecial &&
+				(dc.lastAlert !== isAlert ||
+					dc.lastCount !== agentCount ||
+					dc.lastAlertCount !== alertCount)
 			) {
 				drawDoorSign(
 					dc.signCtx,
@@ -870,11 +1340,18 @@ export function buildArchitecture(
 				dc.readerLed.emissiveIntensity = 1.8;
 			}
 
-			// Smooth automatic pneumatic door open when player approaches
-			const dist = Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z);
-			dc.targetOpen = dist < 2.65 ? 1 : 0;
+			// Smooth automatic pneumatic door open when player OR any walking/sprinting agent approaches!
+			let near = Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z) < 2.65;
+			if (!near) {
+				for (const ap of movingAgentPositions) {
+					if (Math.hypot(ap.x - dc.spec.pos.x, ap.z - dc.spec.pos.z) < 2.4) {
+						near = true;
+						break;
+					}
+				}
+			}
+			dc.targetOpen = near ? 1 : 0;
 			dc.openAmount += (dc.targetOpen - dc.openAmount) * Math.min(1, dt * 6.5);
-			// Swing inward into the project room
 			dc.pivot.rotation.y = -dc.openAmount * 1.48;
 		}
 	};
@@ -891,5 +1368,5 @@ export function buildArchitecture(
 		archTex.dispose();
 	};
 
-	return { group, doors, fleetBoard, alertLights, update, dispose };
+	return { group, doors, fleetBoard, alertLights, updateBossFolders, setWeaponRackVisible, update, dispose };
 }
