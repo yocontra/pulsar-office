@@ -266,18 +266,21 @@ function drawFleetBoard(
 		46,
 	);
 
-	// Room rows — automatically switch to 2-column grid when > 6 wings so nothing is truncated
-	const topY = 122;
-	const twoCol = layout.rooms.length > 6;
-	const maxVisible = twoCol ? 12 : 6;
-	const rowH = twoCol ? 64 : 68;
-	const gapY = twoCol ? 12 : 14;
-	const colW = twoCol ? (w - 92) * 0.5 : w - 72;
+	// Room rows — automatically switch to 2-column (7..12) or 3-column (13..24) grid
+	const topY = 116;
+	const nRooms = layout.rooms.length;
+	const cols = nRooms > 12 ? 3 : nRooms > 6 ? 2 : 1;
+	const rows = cols === 3 ? 8 : 6;
+	const maxVisible = cols * rows;
+	const rowH = cols === 3 ? 52 : cols === 2 ? 64 : 68;
+	const gapY = cols === 3 ? 9 : cols === 2 ? 12 : 14;
+	const gapX = cols === 3 ? 14 : 20;
+	const colW = (w - 72 - gapX * (cols - 1)) / cols;
 
 	layout.rooms.slice(0, maxVisible).forEach((room, idx) => {
-		const col = twoCol ? idx % 2 : 0;
-		const row = twoCol ? Math.floor(idx / 2) : idx;
-		const x = 36 + col * (colW + 20);
+		const col = idx % cols;
+		const row = Math.floor(idx / cols);
+		const x = 36 + col * (colW + gapX);
 		const y = topY + row * (rowH + gapY);
 
 		ctx.fillStyle = room.hasAlert ? "rgba(180, 16, 34, 0.24)" : "rgba(22, 66, 56, 0.35)";
@@ -288,15 +291,15 @@ function drawFleetBoard(
 
 		ctx.fillStyle = room.hasAlert ? "#ff3b4d" : "#5ef2c2";
 		ctx.beginPath();
-		ctx.arc(x + 28, y + rowH * 0.5, 8, 0, Math.PI * 2);
+		ctx.arc(x + (cols === 3 ? 20 : 28), y + rowH * 0.5, cols === 3 ? 6 : 8, 0, Math.PI * 2);
 		ctx.fill();
 
 		ctx.textAlign = "left";
 		ctx.fillStyle = room.hasAlert ? "#ffe6e9" : "#d8f8ed";
-		ctx.font = `600 ${twoCol ? 20 : 26}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
-		ctx.fillText(room.displayName.slice(0, twoCol ? 14 : 22), x + 48, y + rowH * 0.5);
+		ctx.font = `600 ${cols === 3 ? 16 : cols === 2 ? 20 : 26}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+		ctx.fillText(room.displayName.slice(0, cols === 3 ? 12 : cols === 2 ? 14 : 22), x + (cols === 3 ? 34 : 48), y + rowH * 0.5);
 
-		if (!twoCol) {
+		if (cols === 1) {
 			ctx.font = '500 20px "SF Mono", Menlo, monospace';
 			ctx.fillStyle = room.hasAlert ? "#ff9ba3" : "#7dc8b2";
 			ctx.fillText(
@@ -304,18 +307,22 @@ function drawFleetBoard(
 				x + colW * 0.38,
 				y + rowH * 0.5,
 			);
-		} else {
+		} else if (cols === 2) {
 			ctx.font = '500 15px "SF Mono", Menlo, monospace';
 			ctx.fillStyle = room.hasAlert ? "#ff9ba3" : "#7dc8b2";
 			ctx.fillText(`${room.busyCount} BUSY · ${room.agentCount}/${room.desks.length}`, x + colW * 0.48, y + rowH * 0.5);
+		} else {
+			ctx.font = '500 13px "SF Mono", Menlo, monospace';
+			ctx.fillStyle = room.hasAlert ? "#ff9ba3" : "#7dc8b2";
+			ctx.fillText(`${room.agentCount}/${room.desks.length}`, x + colW * 0.56, y + rowH * 0.5);
 		}
 
 		ctx.textAlign = "right";
-		ctx.font = `700 ${twoCol ? 15 : 20}px "SF Mono", Menlo, monospace`;
+		ctx.font = `700 ${cols === 3 ? 13 : cols === 2 ? 15 : 20}px "SF Mono", Menlo, monospace`;
 		ctx.fillStyle = room.hasAlert ? "#ff4e5e" : "#5ef2c2";
 		ctx.fillText(
-			room.hasAlert ? `! ${room.alertCount} ALERT` : "OK",
-			x + colW - 22,
+			room.hasAlert ? `! ${room.alertCount}` : "OK",
+			x + colW - (cols === 3 ? 14 : 22),
 			y + rowH * 0.5,
 		);
 	});
@@ -323,7 +330,11 @@ function drawFleetBoard(
 	ctx.textAlign = "left";
 	ctx.font = '500 15px "SF Mono", Menlo, monospace';
 	ctx.fillStyle = "rgba(140, 200, 182, 0.72)";
-	ctx.fillText("CMD+K QUICK-JUMP · [G] NEXT BLOCKER · [O] OVERVIEW · [V] VOICE · [F] CRT/PC · [TAB] MAP", 36, h - 26);
+	const overflowCount = Math.max(0, nRooms - maxVisible);
+	const footerLeft = overflowCount > 0
+		? `+${overflowCount} MORE WINGS · [⌘K] / [TAB] TO VIEW ALL`
+		: "CMD+K QUICK-JUMP · [G] NEXT BLOCKER · [O] OVERVIEW · [V] VOICE · [F] CRT/PC · [TAB] MAP";
+	ctx.fillText(footerLeft, 36, h - 26);
 }
 
 const SIGN_SCALE = 2;
@@ -473,11 +484,20 @@ export function buildArchitecture(
 	corrFloor.receiveShadow = true;
 	group.add(corrFloor);
 
-	// Project room emerald turf carpets
+	// Project room emerald turf carpets (UV-scaled so weave stays uniform from 9.8m to 45m+)
 	for (const room of layout.rooms) {
 		const rw = room.maxX - room.minX;
 		const rd = room.maxZ - room.minZ;
-		const floor = new THREE.Mesh(new THREE.PlaneGeometry(rw, rd), roomCarpetMat);
+		const floorGeo = new THREE.PlaneGeometry(rw, rd);
+		const uv = floorGeo.attributes.uv as THREE.BufferAttribute;
+		const su = rw / 11.4;
+		const sv = rd / 11.4;
+		for (let i = 0; i < uv.count; i++) {
+			uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+		}
+		uv.needsUpdate = true;
+		disposables.push(floorGeo);
+		const floor = new THREE.Mesh(floorGeo, roomCarpetMat);
 		floor.rotation.x = -Math.PI / 2;
 		floor.position.set(room.center.x, 0, room.center.z);
 		floor.receiveShadow = true;

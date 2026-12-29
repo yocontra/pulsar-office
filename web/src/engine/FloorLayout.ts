@@ -73,6 +73,8 @@ export interface RoomSpec {
 	center: Vec3;
 	door: DoorSpec;
 	clusterCenters: Vec3[];
+	gridCols: number;
+	gridRows: number;
 	desks: DeskSlot[];
 	/** Painting mount spots on interior walls */
 	paintings: Array<{
@@ -212,6 +214,7 @@ export interface FloorLayout {
 export const PLAYER_EYE_HEIGHT = 1.68;
 export const PLAYER_RADIUS = 0.36;
 export const DESK_HEIGHT = 0.74;
+export const CLUSTER_PITCH = 6.8;
 export const CORRIDOR_WIDTH = 3.0;
 export const CORRIDOR_CEILING_Y = 2.95;
 export const ROOM_CEILING_Y = 3.25;
@@ -239,6 +242,7 @@ export function buildFloorLayout(
 	agents: OfficeAgent[],
 	extraProjects: string[] = [],
 	deskOverrides: Record<string, string> = {},
+	roomOrder: string[] = [],
 ): FloorLayout {
 	// Group agents by project
 	const projectMap = new Map<string, { name: string; cwd: string | null; agents: OfficeAgent[] }>();
@@ -259,45 +263,78 @@ export function buildFloorLayout(
 			projectMap.set(id, { name: ep, cwd: null, agents: [] });
 		}
 	}
-	// Guarantee at least 2 project wings so empty Pulsar installs still show a rich office!
+	// Show 2 starter wings only when no real projects or agents exist yet
 	if (projectMap.size === 0) {
 		projectMap.set("engineering", { name: "ENGINEERING", cwd: null, agents: [] });
 		projectMap.set("research", { name: "SYSTEMS", cwd: null, agents: [] });
-	} else if (projectMap.size === 1) {
-		projectMap.set("overflow", { name: "RESEARCH", cwd: null, agents: [] });
 	}
 
-	const entries = [...projectMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+	const orderIndex = new Map(roomOrder.map((id, idx) => [id, idx]));
+	const entries = [...projectMap.entries()].sort((a, b) => {
+		const ia = orderIndex.get(a[0]);
+		const ib = orderIndex.get(b[0]);
+		if (ia !== undefined && ib !== undefined) return ia - ib;
+		if (ia !== undefined) return -1;
+		if (ib !== undefined) return 1;
+		return a[0].localeCompare(b[0]);
+	});
 
-	// Central Lumon Elevator & Reception Lobby at z in [-5, 5], x in [-5, 5]
+	// Central Reception Lobby at z in [-5, 5], x in [-5.2, 5.2]
 	const lobbyHalfX = 5.2;
 	const lobbyMinZ = -5.0;
 	const lobbyMaxZ = 5.0;
 	const corrHalfX = CORRIDOR_WIDTH * 0.5; // 1.5 m -> 3.0 m wide corridor
 	const corrStartZ = lobbyMinZ; // Corridor runs north (-Z) from lobby
 
-	const roomSpacingZ = 12.6; // Compact spacing cuts walking tax while leaving clean 1.2m separation between wings
+	// Coffee Room sits off East corridor north of Lobby (-5.8 .. -14.0)
+	const coffeeMaxZ = corrStartZ - 0.8;
+	const coffeeMinZ = coffeeMaxZ - 8.2;
+
+	// Precompute each wing's balanced 2D cluster grid (1 agent -> compact 9.8m studio; 100 agents -> 6x5 hall)
+	const entryMeta = entries.map(([id, bucket], i) => {
+		const numClusters = Math.max(1, Math.ceil((bucket.agents.length + 1) / 4));
+		const gridRows = numClusters <= 2 ? 1 : Math.max(2, Math.floor(Math.sqrt(numClusters)));
+		const gridCols = Math.ceil(numClusters / gridRows);
+		const roomDepthX =
+			numClusters === 1
+				? bucket.agents.length <= 1
+					? 9.8
+					: 11.4
+				: 11.4 + (gridCols - 1) * CLUSTER_PITCH;
+		const roomLengthZ =
+			numClusters === 1
+				? bucket.agents.length <= 1
+					? 9.8
+					: 11.4
+				: 11.4 + (gridRows - 1) * CLUSTER_PITCH;
+		const side: "west" | "east" = i % 2 === 0 ? "west" : "east";
+		return { id, bucket, side, numClusters, gridCols, gridRows, roomDepthX, roomLengthZ };
+	});
+
+	const rowCentersZ = new Array<number>(entryMeta.length);
+	let cursorMaxZ = coffeeMinZ - 1.4; // >= 0.96m outer air gap north of Coffee Room
+	for (let r = 0; r < entryMeta.length; r += 2) {
+		const west = entryMeta[r]!;
+		const east = entryMeta[r + 1];
+		const rowLenZ = Math.max(west.roomLengthZ, east?.roomLengthZ ?? 0);
+		const rowCenterZ = cursorMaxZ - rowLenZ * 0.5;
+		rowCentersZ[r] = rowCenterZ;
+		if (east) rowCentersZ[r + 1] = rowCenterZ;
+		cursorMaxZ -= rowLenZ + 1.4;
+	}
+
 	const rooms: RoomSpec[] = [];
 	const desksByKey = new Map<string, DeskSlot>();
 	const desksByAgent = new Map<string, DeskSlot>();
 	const colliders: AABB[] = [];
 	const walls: WallSegment[] = [];
 
-	const numRows = Math.ceil(entries.length / 2);
-	const coffeeOffsetZ = 8.2; // Leaves clean room for the Coffee Room off East corridor north of Lobby
-	const corrEndZ = corrStartZ - coffeeOffsetZ - numRows * roomSpacingZ - 3.6;
+	const corrEndZ = cursorMaxZ - 2.2;
 
 	// Build each project room paired West / East along main clinical white corridor
-	for (let i = 0; i < entries.length; i++) {
-		const [id, bucket] = entries[i]!;
-		const row = Math.floor(i / 2);
-		const side: "west" | "east" = i % 2 === 0 ? "west" : "east";
-		const roomCenterZ = corrStartZ - 16.4 - row * roomSpacingZ;
-
-		// Expand room width when project has >4 agents (additional diamond clusters)
-		const numClusters = Math.max(1, Math.ceil((bucket.agents.length + 1) / 4));
-		const roomDepthX = numClusters === 1 ? 11.6 : 11.6 + (numClusters - 1) * 7.2;
-		const roomLengthZ = 11.4;
+	for (let i = 0; i < entryMeta.length; i++) {
+		const { id, bucket, side, numClusters, gridCols, gridRows, roomDepthX, roomLengthZ } = entryMeta[i]!;
+		const roomCenterZ = rowCentersZ[i]!;
 
 		const doorX = side === "west" ? -corrHalfX : corrHalfX;
 		const minX = side === "west" ? -corrHalfX - WALL_THICKNESS - roomDepthX : corrHalfX + WALL_THICKNESS;
@@ -328,17 +365,29 @@ export function buildFloorLayout(
 			},
 		};
 
-		// Place 4-desk diamond clusters centered in room
+		// Place 4-desk diamond clusters on a balanced 2D grid, filling cells closest to the door first
+		const colStart = (gridCols - 1) * 0.5;
+		const rowStart = (gridRows - 1) * 0.5;
+		const roomCenterX = (minX + maxX) * 0.5;
+		const gridCells: Array<{ col: number; row: number; score: number }> = [];
+		for (let col = 0; col < gridCols; col++) {
+			for (let row = 0; row < gridRows; row++) {
+				gridCells.push({ col, row, score: col * 1.25 + Math.abs(row - rowStart) });
+			}
+		}
+		gridCells.sort((a, b) => a.score - b.score || a.row - b.row);
+
 		const clusterCenters: Vec3[] = [];
 		const desks: DeskSlot[] = [];
 		for (let c = 0; c < numClusters; c++) {
+			const cell = gridCells[c]!;
 			const cx =
 				numClusters === 1
-					? (minX + maxX) * 0.5
+					? roomCenterX
 					: side === "west"
-						? maxX - 5.8 - c * 7.0
-						: minX + 5.8 + c * 7.0;
-			const cz = roomCenterZ;
+						? roomCenterX + (colStart - cell.col) * CLUSTER_PITCH
+						: roomCenterX + (cell.col - colStart) * CLUSTER_PITCH;
+			const cz = roomCenterZ + (cell.row - rowStart) * CLUSTER_PITCH;
 			clusterCenters.push({ x: cx, y: 0, z: cz });
 
 			// 4 seats facing inward toward diamond desk center
@@ -475,7 +524,7 @@ export function buildFloorLayout(
 		const vantagePos = {
 			x: side === "west" ? maxX - 1.65 : minX + 1.65,
 			y: 0,
-			z: maxZ - 1.85,
+			z: Math.min(maxZ - 1.65, roomCenterZ + 2.4),
 		};
 		const vantageLookAt = {
 			x: clusterCenters[0]!.x,
@@ -497,6 +546,8 @@ export function buildFloorLayout(
 			center: { x: (minX + maxX) * 0.5, y: 0, z: roomCenterZ },
 			door,
 			clusterCenters,
+			gridCols,
+			gridRows,
 			desks,
 			paintings,
 			vantagePos,
@@ -511,8 +562,6 @@ export function buildFloorLayout(
 	// --- Severance Coffee Room / Break Lounge off East side of corridor north of Lobby ---
 	const coffeeMinX = corrHalfX + WALL_THICKNESS;
 	const coffeeMaxX = coffeeMinX + 8.6;
-	const coffeeMaxZ = corrStartZ - 0.8; // -5.8 (clear of Boss's Office north wall -4.82)
-	const coffeeMinZ = coffeeMaxZ - 8.2; // -14.0 (clear of Room 0 maxZ -15.7)
 	const coffeeCenterZ = (coffeeMinZ + coffeeMaxZ) * 0.5;
 	const coffeeCeilingY = 3.25;
 	const coffeeDoorHalf = DOOR_WIDTH * 0.5;
@@ -1016,6 +1065,9 @@ export function buildMessageTubeSpline(
 		{ x: fromPos.x, y: y - 0.12, z: fromPos.z },
 	];
 	if (fromRoom) {
+		if (Math.abs(fromPos.z - fromRoom.door.pos.z) > 0.2) {
+			pts.push({ x: fromPos.x, y, z: fromRoom.door.pos.z });
+		}
 		pts.push({ x: fromRoom.door.pos.x * 0.4, y, z: fromRoom.door.pos.z });
 	}
 	const midFromZ = fromRoom ? fromRoom.door.pos.z : fromPos.z;
@@ -1026,6 +1078,9 @@ export function buildMessageTubeSpline(
 	}
 	if (toRoom) {
 		pts.push({ x: toRoom.door.pos.x * 0.4, y, z: toRoom.door.pos.z });
+		if (Math.abs(toPos.z - toRoom.door.pos.z) > 0.2) {
+			pts.push({ x: toPos.x, y, z: toRoom.door.pos.z });
+		}
 	}
 	pts.push({ x: toPos.x, y: y - 0.12, z: toPos.z });
 	pts.push({ x: toPos.x, y: DESK_HEIGHT + 0.56, z: toPos.z });
@@ -1096,6 +1151,28 @@ export function floorSurfaceAt(layout: FloorLayout, x: number, z: number): "carp
 	return "carpet";
 }
 
+function nearestRoomHorizontalAisleZ(room: RoomSpec, z: number): number {
+	if (room.gridRows <= 1) {
+		return z >= room.center.z ? room.maxZ - 1.3 : room.minZ + 1.3;
+	}
+	const candidates = [room.minZ + 1.3, room.maxZ - 1.3];
+	const rowStart = (room.gridRows - 1) * 0.5;
+	for (let r = 0; r < room.gridRows - 1; r++) {
+		candidates.push(room.center.z + (r + 0.5 - rowStart) * CLUSTER_PITCH);
+	}
+	let best = candidates[0]!;
+	let bestDist = Math.abs(best - z);
+	for (let i = 1; i < candidates.length; i++) {
+		const c = candidates[i]!;
+		const d = Math.abs(c - z);
+		if (d < bestDist) {
+			best = c;
+			bestDist = d;
+		}
+	}
+	return best;
+}
+
 /**
  * Pure deterministic waypoint pathfinder between project desks, Boss's Office, Coffee Room,
  * Conference Room, and the Lobby elevator. Routes cleanly around diamond desk clusters,
@@ -1130,11 +1207,28 @@ export function buildAgentWalkPath(
 
 	push(fromPos.x, fromPos.z);
 
+	if (fromRoom && toRoom && fromRoom.id === toRoom.id) {
+		const inDoorX = fromRoom.side === "west" ? fromRoom.maxX - 0.65 : fromRoom.minX + 0.65;
+		const fromAisleZ = nearestRoomHorizontalAisleZ(fromRoom, fromPos.z);
+		const toAisleZ = nearestRoomHorizontalAisleZ(toRoom, toPos.z);
+		if (Math.abs(fromAisleZ - toAisleZ) < 0.25) {
+			push(fromPos.x, fromAisleZ);
+			push(toPos.x, toAisleZ);
+		} else {
+			push(fromPos.x, fromAisleZ);
+			push(inDoorX, fromAisleZ);
+			push(inDoorX, toAisleZ);
+			push(toPos.x, toAisleZ);
+		}
+		push(toPos.x, toPos.z);
+		return pts;
+	}
+
 	if (fromRoom) {
 		const inDoorX = fromRoom.side === "west" ? fromRoom.maxX - 0.65 : fromRoom.minX + 0.65;
-		// Walk around desk cluster along the room's clear perimeter aisle
+		// Walk around desk cluster(s) along the nearest clear horizontal aisle
 		if (Math.abs(fromPos.x - inDoorX) > 1.8) {
-			const aisleZ = fromPos.z >= fromRoom.center.z ? fromRoom.maxZ - 1.3 : fromRoom.minZ + 1.3;
+			const aisleZ = nearestRoomHorizontalAisleZ(fromRoom, fromPos.z);
 			push(fromPos.x, aisleZ);
 			push(inDoorX, aisleZ);
 		}
@@ -1204,7 +1298,7 @@ export function buildAgentWalkPath(
 		const inDoorX = toRoom.side === "west" ? toRoom.maxX - 0.65 : toRoom.minX + 0.65;
 		push(inDoorX, toRoom.door.pos.z);
 		if (Math.abs(toPos.x - inDoorX) > 1.8) {
-			const aisleZ = toPos.z >= toRoom.center.z ? toRoom.maxZ - 1.3 : toRoom.minZ + 1.3;
+			const aisleZ = nearestRoomHorizontalAisleZ(toRoom, toPos.z);
 			push(inDoorX, aisleZ);
 			push(toPos.x, aisleZ);
 		}

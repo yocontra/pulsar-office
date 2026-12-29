@@ -186,19 +186,59 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		{ x: 0, y: TUBE_Y, z: layout.corridor.minZ + 1.4 },
 	]);
 
-	// Branch overhead glass tubes into every project room & down to every diamond desk cluster
+	// Branch clean orthogonal overhead glass manifold into every project room & down to each cluster
 	for (const room of layout.rooms) {
+		if (room.clusterCenters.length === 0) continue;
+		const doorZ = room.door.pos.z;
 		const tee = new THREE.Mesh(teeGeo, brassMat);
-		tee.position.set(0, TUBE_Y, room.door.pos.z);
+		tee.position.set(0, TUBE_Y, doorZ);
 		group.add(tee);
+
+		// Group clusters by column X so multi-row rooms share one room header and one sub-header per column
+		const byCol = new Map<number, { x: number; clusters: Vec3[] }>();
+		let farX = 0;
 		for (const cc of room.clusterCenters) {
-			const branchPts: Vec3[] = [{ x: 0, y: TUBE_Y, z: room.door.pos.z }];
-			if (Math.abs(cc.z - room.door.pos.z) > 0.1) {
-				branchPts.push({ x: cc.x, y: TUBE_Y, z: room.door.pos.z });
+			if (Math.abs(cc.x) > Math.abs(farX)) farX = cc.x;
+			const key = Math.round(cc.x * 10);
+			let col = byCol.get(key);
+			if (!col) {
+				col = { x: cc.x, clusters: [] };
+				byCol.set(key, col);
 			}
-			branchPts.push({ x: cc.x, y: TUBE_Y, z: cc.z });
-			branchPts.push({ x: cc.x, y: DESK_HEIGHT + 0.56, z: cc.z });
-			addTubeRun(branchPts);
+			col.clusters.push(cc);
+		}
+
+		// Single horizontal header from corridor spine to farthest column X
+		if (Math.abs(farX) > 0.1) {
+			addTubeRun([
+				{ x: 0, y: TUBE_Y, z: doorZ },
+				{ x: farX, y: TUBE_Y, z: doorZ },
+			]);
+		}
+
+		for (const col of byCol.values()) {
+			let minZ = doorZ;
+			let maxZ = doorZ;
+			for (const cc of col.clusters) {
+				if (cc.z < minZ) minZ = cc.z;
+				if (cc.z > maxZ) maxZ = cc.z;
+			}
+			if (maxZ - minZ > 0.2) {
+				const colTee = new THREE.Mesh(teeGeo, brassMat);
+				colTee.rotation.y = Math.PI / 2;
+				colTee.position.set(col.x, TUBE_Y, doorZ);
+				group.add(colTee);
+				addTubeRun([
+					{ x: col.x, y: TUBE_Y, z: minZ },
+					{ x: col.x, y: TUBE_Y, z: maxZ },
+				]);
+			}
+			for (const cc of col.clusters) {
+				addTubeRun([
+					{ x: cc.x, y: TUBE_Y, z: cc.z },
+					{ x: cc.x, y: DESK_HEIGHT + 0.56, z: cc.z },
+				]);
+			}
 		}
 	}
 

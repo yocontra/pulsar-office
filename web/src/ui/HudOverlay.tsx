@@ -215,7 +215,7 @@ export function HudOverlay(props: HudOverlayProps) {
 					<div className="hud-alerts-header">
 						{alertAgents.length} ACTIVE BLOCKER{alertAgents.length === 1 ? "" : "S"} · [G] NEXT
 					</div>
-					{alertAgents.map((a) => (
+					{alertAgents.slice(0, 4).map((a) => (
 						<div
 							key={a.id}
 							className="hud-alert-toast"
@@ -249,6 +249,17 @@ export function HudOverlay(props: HudOverlayProps) {
 							</div>
 						</div>
 					))}
+					{alertAgents.length > 4 && (
+						<button
+							type="button"
+							className="hud-alert-toast"
+							style={{ cursor: "pointer", textAlign: "center", fontSize: 10, letterSpacing: "0.08em", padding: "6px 10px" }}
+							onClick={() => props.onTeleportToAgent(alertAgents[4]!.id)}
+							title={`Jump to ${alertAgents[4]!.name}`}
+						>
+							+{alertAgents.length - 4} MORE BLOCKER{alertAgents.length - 4 === 1 ? "" : "S"} · [G] NEXT
+						</button>
+					)}
 				</div>
 			)}
 

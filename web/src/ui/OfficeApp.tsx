@@ -57,6 +57,7 @@ declare global {
 			triggerAlert(): void;
 			triggerDeliverFolder(agentId: string, snapMidway?: number): void;
 			triggerSprintBack(agentId: string, snapMidway?: number): void;
+			injectAgents(agents: OfficeAgent[], snapSeated?: boolean): void;
 		};
 	}
 }
@@ -406,6 +407,7 @@ export function OfficeApp() {
 					speakAgentText(speakerId, line, false, "chatter");
 				}
 			},
+			onTopologyChange: (msg) => flashToast(msg),
 		});
 		engineRef.current = engine;
 
@@ -646,6 +648,11 @@ export function OfficeApp() {
 			triggerAlert: () => bridge.triggerDemoAlert(),
 			triggerDeliverFolder: (id, snap) => engine.triggerDeliverFolder(id, snap),
 			triggerSprintBack: (id, snap) => engine.triggerSprintBack(id, snap),
+			injectAgents: (next, snapSeated = false) => {
+				bridge.dispose();
+				setAgents(next);
+				engine.updateAgents(next, undefined, undefined, undefined, snapSeated);
+			},
 		};
 
 		return () => {

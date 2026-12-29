@@ -27,6 +27,9 @@ import {
 	isInsideConferenceRoom,
 	isInsideWeaponsRoom,
 	isOccludedByWall,
+	PLAYER_RADIUS,
+	resolvePlayerCollision,
+	slugifyProject,
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
@@ -43,6 +46,7 @@ export interface EngineCallbacks {
 	onRoomChange: (roomLabel: string, hasAlert: boolean, roomId: string | null) => void;
 	onPointerLockChange: (locked: boolean) => void;
 	onCoffeeChatter?: (speakerId: string, line: string) => void;
+	onTopologyChange?: (message: string) => void;
 }
 
 export interface EngineStats {
@@ -94,6 +98,7 @@ export class OfficeEngine {
 	private savedFirstPerson: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
 	private lastAgentStatus = new Map<string, string>();
 	private deskOverrides: Record<string, string> = {};
+	private knownRoomOrder: string[] = [];
 	private hasLoadedWorld = false;
 	private totalMessages = 0;
 	private rafId = 0;
@@ -321,11 +326,58 @@ export class OfficeEngine {
 		}
 	}
 
+	private syncRoomOrder(agents: OfficeAgent[]): void {
+		if (agents.length === 0) return;
+		const activeIds = new Set<string>();
+		const added: string[] = [];
+		for (const a of agents) {
+			const id = slugifyProject(a.project?.trim() || "GENERAL");
+			if (!activeIds.has(id)) {
+				activeIds.add(id);
+				if (!this.knownRoomOrder.includes(id)) added.push(id);
+			}
+		}
+		this.knownRoomOrder = this.knownRoomOrder.filter((id) => activeIds.has(id));
+		added.sort((a, b) => a.localeCompare(b));
+		this.knownRoomOrder.push(...added);
+	}
+
+	private roomStructureKey(layout: FloorLayout): string {
+		return layout.rooms
+			.map(
+				(r) =>
+					`${r.id}:${r.side}:${r.desks.length}:${r.minX.toFixed(1)},${r.maxX.toFixed(1)},${r.minZ.toFixed(1)},${r.maxZ.toFixed(1)}`,
+			)
+			.join("|");
+	}
+
+	private applyCameraRangeForLayout(): void {
+		const layout = this.layout;
+		if (!layout) return;
+		const b = layout.bounds;
+		const worldSpan = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+		if (this.overviewActive) {
+			this.camera.near = 1.0;
+			this.camera.far = Math.max(260, worldSpan * 2.8);
+			if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.density = 0;
+			this.camera.updateProjectionMatrix();
+			this.positionOverviewCamera();
+		} else {
+			this.camera.near = 0.15;
+			this.camera.far = Math.max(120, worldSpan * 1.45);
+			if (this.scene.fog instanceof THREE.FogExp2) {
+				this.scene.fog.density = worldSpan > 70 ? 0.0065 : 0.011;
+			}
+			this.camera.updateProjectionMatrix();
+		}
+	}
+
 	updateAgents(
 		agents: OfficeAgent[],
 		bossFolders?: BossFolderItem[],
 		handoffs?: HandoffLink[],
 		projectMedia?: Record<string, WorkMediaItem[]>,
+		snapSeated = false,
 	): void {
 		const prevStatus = new Map(this.lastAgentStatus);
 		this.agentsById = new Map(agents.map((a) => [a.id, a]));
@@ -344,19 +396,18 @@ export class OfficeEngine {
 		}
 		if (!this.assets) return;
 		if (!this.layout) {
-			this.rebuildWorld(agents);
+			this.rebuildWorld(agents, snapSeated);
 			this.ensureStarted();
 			return;
 		}
-		const nextLayout = buildFloorLayout(agents, [], this.deskOverrides);
+		this.syncRoomOrder(agents);
+		const nextLayout = buildFloorLayout(agents, [], this.deskOverrides, this.knownRoomOrder);
 		for (const [id, slot] of nextLayout.desksByAgent) {
 			this.deskOverrides[id] = slot.key;
 		}
-		const structureKey = nextLayout.rooms
-			.map((r) => `${r.id}:${r.desks.length}`)
-			.join("|");
+		const structureKey = this.roomStructureKey(nextLayout);
 		if (structureKey !== this.lastRoomStructureKey) {
-			this.rebuildWorld(agents);
+			this.rebuildWorld(agents, snapSeated);
 			return;
 		}
 		// Fast live update without tearing down the 3D scene
@@ -407,9 +458,14 @@ export class OfficeEngine {
 		this.weapons.setAiming(on);
 	}
 
-	private rebuildWorld(agents: OfficeAgent[]): void {
+	private rebuildWorld(agents: OfficeAgent[], snapSeated = false): void {
 		if (!this.assets) return;
-		const prevSnapshots = this.hasLoadedWorld ? (this.characters?.exportSnapshots() ?? []) : [];
+		const prevLayout = this.layout;
+		const prevRoom = prevLayout ? findRoomContaining(prevLayout, this.player.pos.x, this.player.pos.z) : null;
+		const prevInConf = prevLayout ? isInsideConferenceRoom(prevLayout, this.player.pos.x, this.player.pos.z) : false;
+		const prevRoomDesks = prevLayout ? new Map(prevLayout.rooms.map((r) => [r.id, r.desks.length])) : null;
+		const prevRoomNames = prevLayout ? new Map(prevLayout.rooms.map((r) => [r.id, r.displayName])) : null;
+		const prevSnapshots = this.hasLoadedWorld && !snapSeated ? (this.characters?.exportSnapshots() ?? []) : [];
 		if (this.arch) {
 			this.scene.remove(this.arch.group);
 			this.arch.dispose();
@@ -428,14 +484,13 @@ export class OfficeEngine {
 		}
 
 		this.agentsById = new Map(agents.map((a) => [a.id, a]));
-		const layout = buildFloorLayout(agents, [], this.deskOverrides);
+		this.syncRoomOrder(agents);
+		const layout = buildFloorLayout(agents, [], this.deskOverrides, this.knownRoomOrder);
 		for (const [id, slot] of layout.desksByAgent) {
 			this.deskOverrides[id] = slot.key;
 		}
 		this.layout = layout;
-		this.lastRoomStructureKey = layout.rooms
-			.map((r) => `${r.id}:${r.desks.length}`)
-			.join("|");
+		this.lastRoomStructureKey = this.roomStructureKey(layout);
 
 		const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
 		this.arch = buildArchitecture(layout, this.assets, maxAniso);
@@ -444,18 +499,22 @@ export class OfficeEngine {
 		}
 		this.scene.add(this.arch.group);
 
-		// Record room/corridor fill anchors and drive them through the 4 pooled PointLights
+		// Record per-cluster room fill anchors and drive them through the 4 pooled PointLights
 		this.fillAnchors = [];
 		for (const room of layout.rooms) {
-			this.fillAnchors.push({
-				x: room.center.x,
-				y: room.ceilingY - 0.35,
-				z: room.center.z,
-				color: 0xf3faf7,
-				intensity: 13.5,
-				distance: 16.5,
-				decay: 1.35,
-			});
+			const stride = room.clusterCenters.length > 9 ? 2 : 1;
+			for (let ci = 0; ci < room.clusterCenters.length; ci += stride) {
+				const cc = room.clusterCenters[ci]!;
+				this.fillAnchors.push({
+					x: cc.x,
+					y: room.ceilingY - 0.35,
+					z: cc.z,
+					color: 0xf3faf7,
+					intensity: room.clusterCenters.length > 1 ? 15.0 : 13.5,
+					distance: room.clusterCenters.length > 1 ? 19.0 : 16.5,
+					decay: 1.32,
+				});
+			}
 		}
 		this.fillAnchors.push({
 			x: layout.bossOffice.center.x,
@@ -514,7 +573,7 @@ export class OfficeEngine {
 		this.scene.add(this.workstations.group);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
-		this.characters.syncAgents(agents, layout.desksByAgent, layout, !this.hasLoadedWorld);
+		this.characters.syncAgents(agents, layout.desksByAgent, layout, snapSeated || !this.hasLoadedWorld);
 		this.scene.add(this.characters.group);
 
 		if (prevSnapshots.length > 0) {
@@ -551,9 +610,52 @@ export class OfficeEngine {
 		}
 
 		this.arch.fleetBoard.update(layout, agents.length, this.totalMessages);
+		this.applyCameraRangeForLayout();
 
-		// On first spawn, put player in Reception facing Lumon droplet & main corridor
-		if (this.player.pos.lengthSq() < 15 && this.player.pos.z === 3.4) {
+		// Preserve safe player position across live topology changes & emit concise toast
+		if (prevLayout && prevRoomDesks && prevRoomNames && this.callbacks.onTopologyChange) {
+			const opened = layout.rooms.find((r) => !prevRoomDesks.has(r.id));
+			const grown = layout.rooms.find((r) => {
+				const oldN = prevRoomDesks.get(r.id);
+				return oldN !== undefined && r.desks.length > oldN;
+			});
+			const closedId = [...prevRoomDesks.keys()].find((id) => !layout.rooms.some((r) => r.id === id));
+			if (opened) {
+				this.callbacks.onTopologyChange(`NEW WING OPENED: ${opened.displayName}`);
+			} else if (grown) {
+				this.callbacks.onTopologyChange(`${grown.displayName} WING EXPANDED TO ${grown.desks.length} DESKS`);
+			} else if (closedId) {
+				this.callbacks.onTopologyChange(`${prevRoomNames.get(closedId) ?? closedId.toUpperCase()} WING CLOSED`);
+			}
+		}
+
+		if (prevLayout && !this.overviewActive) {
+			if (prevRoom) {
+				const nextRoom = layout.rooms.find((r) => r.id === prevRoom.id);
+				if (nextRoom) {
+					const dx = this.player.pos.x - prevRoom.door.pos.x;
+					const dz = this.player.pos.z - prevRoom.door.pos.z;
+					const clampedX = Math.max(nextRoom.minX + 0.65, Math.min(nextRoom.maxX - 0.65, nextRoom.door.pos.x + dx));
+					const clampedZ = Math.max(nextRoom.minZ + 0.65, Math.min(nextRoom.maxZ - 0.65, nextRoom.door.pos.z + dz));
+					const safe = resolvePlayerCollision({ x: clampedX, y: this.player.pos.y, z: clampedZ }, PLAYER_RADIUS, layout.colliders);
+					this.player.pos.set(safe.x, safe.y, safe.z);
+				} else {
+					this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
+				}
+			} else if (prevInConf) {
+				const shiftZ = layout.conferenceRoom.center.z - prevLayout.conferenceRoom.center.z;
+				const safe = resolvePlayerCollision(
+					{ x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z + shiftZ },
+					PLAYER_RADIUS,
+					layout.colliders,
+				);
+				this.player.pos.set(safe.x, safe.y, safe.z);
+			} else {
+				const safe = resolvePlayerCollision(this.player.pos, PLAYER_RADIUS, layout.colliders);
+				this.player.pos.set(safe.x, safe.y, safe.z);
+			}
+		} else if (!prevLayout && this.player.pos.lengthSq() < 15 && this.player.pos.z === 3.4) {
+			// On first spawn, put player in Reception facing droplet & main corridor
 			this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
 		}
 	}
@@ -797,22 +899,15 @@ export class OfficeEngine {
 			};
 			this.arch?.setCeilingsVisible(false);
 			this.player.setEnabled(false);
-			if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.density = 0;
 			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0x111d1b);
 			this.camera.fov = 44;
-			this.camera.near = 1.0;
-			this.camera.far = 240;
-			this.camera.updateProjectionMatrix();
-			this.positionOverviewCamera();
+			this.applyCameraRangeForLayout();
 		} else {
 			this.arch?.setCeilingsVisible(true);
 			this.player.setEnabled(true);
-			if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.density = 0.011;
 			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0xd9e1dd);
 			this.camera.fov = 62;
-			this.camera.near = 0.15;
-			this.camera.far = 120;
-			this.camera.updateProjectionMatrix();
+			this.applyCameraRangeForLayout();
 			if (this.savedFirstPerson) {
 				this.player.teleport(
 					this.savedFirstPerson.pos.x,
@@ -1057,6 +1152,7 @@ export class OfficeEngine {
 						this.audio.playAgentFootstep(id, pos, floorSurfaceAt(this.layout, pos.x, pos.z), sprinting, dist);
 					}
 				},
+				this.overviewActive,
 			);
 			if (this.characters) {
 				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
@@ -1123,10 +1219,12 @@ export class OfficeEngine {
 				}
 			}
 
-			// Update per-agent LIVE 3D audio position and strict wall occlusion
+			// Update per-agent LIVE 3D audio position and wall occlusion only within earshot (<=24m)
 			for (const id of this.agentsById.keys()) {
 				const head = this.getAgentHeadPos(id);
 				if (!head) continue;
+				const dAudio = Math.hypot(head.x - this.player.pos.x, head.z - this.player.pos.z);
+				if (dAudio > 24 && this.audio.getSpeakingAmplitude(id) <= 0.02) continue;
 				this.audio.updateAgentPosition(id, head);
 				const occ = isOccludedByWall(
 					this.layout,

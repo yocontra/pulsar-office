@@ -34,6 +34,35 @@ function makeAgent(id: string, project: string, status: OfficeAgent["status"] = 
 	};
 }
 
+function findWallOverlaps(layout: ReturnType<typeof buildFloorLayout>): string[] {
+	const overlaps: string[] = [];
+	for (let i = 0; i < layout.walls.length; i++) {
+		const a = layout.walls[i]!;
+		const aMinX = a.cx - a.width * 0.5;
+		const aMaxX = a.cx + a.width * 0.5;
+		const aMinZ = a.cz - a.depth * 0.5;
+		const aMaxZ = a.cz + a.depth * 0.5;
+		const aMinY = a.baseY ?? 0;
+		const aMaxY = aMinY + a.height;
+		for (let j = i + 1; j < layout.walls.length; j++) {
+			const b = layout.walls[j]!;
+			const bMinX = b.cx - b.width * 0.5;
+			const bMaxX = b.cx + b.width * 0.5;
+			const bMinZ = b.cz - b.depth * 0.5;
+			const bMaxZ = b.cz + b.depth * 0.5;
+			const bMinY = b.baseY ?? 0;
+			const bMaxY = bMinY + b.height;
+			const ox = Math.min(aMaxX, bMaxX) - Math.max(aMinX, bMinX);
+			const oy = Math.min(aMaxY, bMaxY) - Math.max(aMinY, bMinY);
+			const oz = Math.min(aMaxZ, bMaxZ) - Math.max(aMinZ, bMinZ);
+			if (ox > 1e-4 && oy > 1e-4 && oz > 1e-4) {
+				overlaps.push(`(${i} ${a.kind} cx=${a.cx.toFixed(2)} cz=${a.cz.toFixed(2)} w=${a.width.toFixed(2)} d=${a.depth.toFixed(2)} y=${aMinY.toFixed(2)}..${aMaxY.toFixed(2)}) vs (${j} ${b.kind} cx=${b.cx.toFixed(2)} cz=${b.cz.toFixed(2)} w=${b.width.toFixed(2)} d=${b.depth.toFixed(2)} y=${bMinY.toFixed(2)}..${bMaxY.toFixed(2)})`);
+			}
+		}
+	}
+	return overlaps;
+}
+
 describe("FloorLayout", () => {
 	it("creates at least 2 project wings when no agents exist", () => {
 		const layout = buildFloorLayout([]);
@@ -148,6 +177,123 @@ describe("FloorLayout", () => {
 		expect(back[back.length - 1]!.x).toBeCloseTo(desk.standPos.x, 1);
 	});
 
+	it("builds a compact single project wing with no fake overflow room for 1 agent", () => {
+		const layout = buildFloorLayout([makeAgent("solo-1", "SOLO", "busy")]);
+		expect(layout.rooms.length).toBe(1);
+		const room = layout.rooms[0]!;
+		expect(room.id).toBe("solo");
+		expect(room.gridCols).toBe(1);
+		expect(room.gridRows).toBe(1);
+		expect(room.desks.length).toBe(4);
+		expect(room.maxX - room.minX).toBeCloseTo(9.8, 3);
+		expect(room.maxZ - room.minZ).toBeCloseTo(9.8, 3);
+		expect(layout.desksByAgent.size).toBe(1);
+		expect(findWallOverlaps(layout)).toEqual([]);
+	});
+
+	it("scales 100 agents in one room into a balanced 2D grid with clear walk paths and zero overlaps", () => {
+		const agents = Array.from({ length: 100 }, (_, i) =>
+			makeAgent(`m-${i}`, "MEGA", i % 5 === 0 ? "needs-you" : i % 2 === 0 ? "busy" : "idle"),
+		);
+		const layout = buildFloorLayout(agents);
+		expect(layout.rooms.length).toBe(1);
+		const mega = layout.rooms[0]!;
+		expect(mega.clusterCenters.length).toBe(26);
+		expect(mega.gridCols).toBe(6);
+		expect(mega.gridRows).toBe(5);
+		expect(mega.desks.length).toBe(104);
+		expect(layout.desksByAgent.size).toBe(100);
+		expect(mega.maxX - mega.minX).toBeCloseTo(45.4, 2);
+		expect(mega.maxZ - mega.minZ).toBeCloseTo(38.6, 2);
+		expect(layout.conferenceRoom.maxZ).toBeLessThan(mega.minZ);
+		expect(layout.coffeeRoom.minZ).toBeGreaterThan(mega.maxZ);
+		expect(findWallOverlaps(layout)).toEqual([]);
+
+		// Verify every single occupied desk can walk to Boss's Office and back without clipping any desk cluster
+		const deskBoxes = layout.colliders.filter((c) => c.label?.startsWith("desk-"));
+		const segHitsBox = (
+			ax: number,
+			az: number,
+			bx: number,
+			bz: number,
+			box: { minX: number; maxX: number; minZ: number; maxZ: number },
+		) => {
+			const steps = Math.max(4, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.25));
+			for (let s = 0; s <= steps; s++) {
+				const t = s / steps;
+				const px = ax + (bx - ax) * t;
+				const pz = az + (bz - az) * t;
+				if (px > box.minX + 0.05 && px < box.maxX - 0.05 && pz > box.minZ + 0.05 && pz < box.maxZ - 0.05) {
+					return true;
+				}
+			}
+			return false;
+		};
+		for (const agent of agents) {
+			const slot = layout.desksByAgent.get(agent.id)!;
+			for (const path of [
+				buildAgentWalkPath(layout, slot.standPos, layout.bossOffice.dropStandPos),
+				buildAgentWalkPath(layout, layout.bossOffice.dropStandPos, slot.standPos),
+			]) {
+				for (let i = 0; i < path.length - 1; i++) {
+					const a = path[i]!;
+					const b = path[i + 1]!;
+					for (const box of deskBoxes) {
+						expect(segHitsBox(a.x, a.z, b.x, b.z, box)).toBe(false);
+					}
+				}
+			}
+		}
+	});
+
+	it("handles mixed 1-agent, 100-agent, 20-agent, and 2-agent wings with zero overlaps", () => {
+		const agents = [
+			makeAgent("tiny-0", "TINY", "busy"),
+			...Array.from({ length: 100 }, (_, i) => makeAgent(`giant-${i}`, "GIANT", "busy")),
+			...Array.from({ length: 20 }, (_, i) => makeAgent(`mid-${i}`, "MEDIUM", "idle")),
+			makeAgent("duo-0", "DUO", "busy"),
+			makeAgent("duo-1", "DUO", "idle"),
+		];
+		const layout = buildFloorLayout(agents);
+		expect(layout.rooms.length).toBe(4);
+		expect(findWallOverlaps(layout)).toEqual([]);
+		for (const r of layout.rooms) {
+			expect(layout.conferenceRoom.maxZ).toBeLessThan(r.minZ);
+			expect(layout.coffeeRoom.minZ).toBeGreaterThan(r.maxZ);
+		}
+	});
+
+	it("keeps existing rooms pinned in place when a new alphabetically-earlier project joins", () => {
+		const initial = buildFloorLayout([
+			makeAgent("b1", "BETA", "busy"),
+			makeAgent("g1", "GAMMA", "idle"),
+		]);
+		const order = initial.rooms.map((r) => r.id);
+		const betaBefore = initial.rooms.find((r) => r.id === "beta")!;
+		const gammaBefore = initial.rooms.find((r) => r.id === "gamma")!;
+
+		const next = buildFloorLayout(
+			[
+				makeAgent("a1", "AAA-NEW", "busy"),
+				makeAgent("b1", "BETA", "busy"),
+				makeAgent("g1", "GAMMA", "idle"),
+			],
+			[],
+			{},
+			order,
+		);
+		const betaAfter = next.rooms.find((r) => r.id === "beta")!;
+		const gammaAfter = next.rooms.find((r) => r.id === "gamma")!;
+		const newRoom = next.rooms.find((r) => r.id === "aaa-new")!;
+
+		expect(betaAfter.side).toBe(betaBefore.side);
+		expect(betaAfter.center.z).toBeCloseTo(betaBefore.center.z, 3);
+		expect(gammaAfter.side).toBe(gammaBefore.side);
+		expect(gammaAfter.center.z).toBeCloseTo(gammaBefore.center.z, 3);
+		expect(newRoom.maxZ).toBeLessThan(betaAfter.minZ);
+		expect(findWallOverlaps(next)).toEqual([]);
+	});
+
 	it("has zero overlapping 3D wall or lintel volumes across layouts", () => {
 		const scenarios: OfficeAgent[][] = [
 			[],
@@ -155,33 +301,7 @@ describe("FloorLayout", () => {
 			Array.from({ length: 10 }, (_, i) => makeAgent(`a${i}`, `WING-${i % 4}`, i % 2 === 0 ? "busy" : "idle")),
 		];
 		for (const agents of scenarios) {
-			const layout = buildFloorLayout(agents);
-			const overlaps: string[] = [];
-			for (let i = 0; i < layout.walls.length; i++) {
-				const a = layout.walls[i]!;
-				const aMinX = a.cx - a.width * 0.5;
-				const aMaxX = a.cx + a.width * 0.5;
-				const aMinZ = a.cz - a.depth * 0.5;
-				const aMaxZ = a.cz + a.depth * 0.5;
-				const aMinY = a.baseY ?? 0;
-				const aMaxY = aMinY + a.height;
-				for (let j = i + 1; j < layout.walls.length; j++) {
-					const b = layout.walls[j]!;
-					const bMinX = b.cx - b.width * 0.5;
-					const bMaxX = b.cx + b.width * 0.5;
-					const bMinZ = b.cz - b.depth * 0.5;
-					const bMaxZ = b.cz + b.depth * 0.5;
-					const bMinY = b.baseY ?? 0;
-					const bMaxY = bMinY + b.height;
-					const ox = Math.min(aMaxX, bMaxX) - Math.max(aMinX, bMinX);
-					const oy = Math.min(aMaxY, bMaxY) - Math.max(aMinY, bMinY);
-					const oz = Math.min(aMaxZ, bMaxZ) - Math.max(aMinZ, bMinZ);
-					if (ox > 1e-4 && oy > 1e-4 && oz > 1e-4) {
-						overlaps.push(`(${i} ${a.kind} cx=${a.cx.toFixed(2)} cz=${a.cz.toFixed(2)} w=${a.width.toFixed(2)} d=${a.depth.toFixed(2)} y=${aMinY.toFixed(2)}..${aMaxY.toFixed(2)}) vs (${j} ${b.kind} cx=${b.cx.toFixed(2)} cz=${b.cz.toFixed(2)} w=${b.width.toFixed(2)} d=${b.depth.toFixed(2)} y=${bMinY.toFixed(2)}..${bMaxY.toFixed(2)})`);
-					}
-				}
-			}
-			expect(overlaps).toEqual([]);
+			expect(findWallOverlaps(buildFloorLayout(agents))).toEqual([]);
 		}
 	});
 

@@ -6,6 +6,7 @@ import type { OfficeAssets } from "./AssetLoader.ts";
 import { CHARACTER_CLIPS, type CharacterClipName } from "./characterClips.generated.ts";
 import {
 	buildAgentWalkPath,
+	resolvePlayerCollision,
 	type DeskSlot,
 	type FloorLayout,
 	type Vec3,
@@ -37,6 +38,7 @@ export interface ActorSnapshot {
 	folderSlotIndex: number;
 	carryFolder: boolean;
 	conferenceTargetYaw: number;
+	conferenceSlotIndex: number;
 }
 
 const CLIP_NAMES = Object.keys(CHARACTER_CLIPS.clips) as CharacterClipName[];
@@ -73,6 +75,9 @@ interface AgentActor {
 	badgeCanvas: HTMLCanvasElement;
 	badgeCtx: CanvasRenderingContext2D;
 	badgeTex: THREE.CanvasTexture;
+	badgeScale: number;
+	actorIndex: number;
+	castingShadow: boolean;
 	folderMesh: THREE.Group;
 	mugMesh: THREE.Mesh;
 	lastBadgeKey: string;
@@ -92,6 +97,7 @@ interface AgentActor {
 	coffeeFacingYaw: number;
 	carryFolder: boolean;
 	conferenceTargetYaw: number;
+	conferenceSlotIndex: number;
 	lastStepCount: number;
 	dyingTimer: number;
 	dyingDuration: number;
@@ -118,6 +124,10 @@ interface AgentActor {
 	meetingYaw?: number;
 	/** Unique stature scale computed by applyUniqueAppearance; preserved across spawnAnim. */
 	baseScale: THREE.Vector3;
+	/** Deterministic low-poly seated LOD colors matching unique suit/skin/hair appearance. */
+	suitColor: THREE.Color;
+	skinColor: THREE.Color;
+	hairColor: THREE.Color;
 	/** Actor-owned GPU resources (cloned materials, lanyard, folder, fallback meshes) safe to dispose on release. */
 	disposables: Array<{ dispose: () => void }>;
 }
@@ -159,6 +169,7 @@ export interface AgentCharacterSystem {
 		onFolderDropped: (agentId: string, slotIndex: number) => void,
 		onReturnedToDesk: (agentId: string) => void,
 		onFootstep?: (agentId: string, pos: THREE.Vector3, sprinting: boolean, dist: number) => void,
+		overviewMode?: boolean,
 	): void;
 	dispose(): void;
 }
@@ -386,6 +397,8 @@ const SUIT_PALETTES = [
 	0x464a4f, // Graphite
 	0x2f3352, // Deep indigo
 ];
+const SKIN_PALETTES = [0xd8b094, 0xc7997a, 0x8f6248, 0xe2c2aa];
+const HAIR_PALETTES = [0x1b1614, 0x3b2a1e, 0x6b4c32, 0x252228];
 
 const LANYARD_COLORS = [0x5ef2c2, 0x74b9ff, 0xffbe5c, 0xff6b81, 0xa29bfe, 0x55efc4];
 
@@ -490,12 +503,53 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	const group = new THREE.Group();
 	group.name = "LumonAgents";
 	const actors = new Map<string, AgentActor>();
+	let nextActorIndex = 0;
 	let mixerFrame = 0;
 	let coffeeSpeakerId: string | null = null;
 
 	// Reusable temp math objects (zero per-frame GC allocations!)
 	const tmpVec = new THREE.Vector3();
 	const tmpDir = new THREE.Vector3();
+
+	// Shared instanced seated LOD proxies for distant (>18m) or mega-overview actors
+	const MAX_LOD = 256;
+	const lodDisposables: Array<{ dispose: () => void }> = [];
+	const lodSuitMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 });
+	const lodSkinMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62 });
+	const lodHairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+	const lodTorsoGeo = new THREE.CylinderGeometry(0.165, 0.145, 0.48, 10);
+	const lodLegsGeo = new THREE.BoxGeometry(0.32, 0.16, 0.36);
+	const lodArmsGeo = new THREE.BoxGeometry(0.38, 0.11, 0.34);
+	const lodHeadGeo = new THREE.SphereGeometry(0.105, 10, 8);
+	const lodHairGeo = new THREE.SphereGeometry(0.113, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
+	lodDisposables.push(lodSuitMat, lodSkinMat, lodHairMat, lodTorsoGeo, lodLegsGeo, lodArmsGeo, lodHeadGeo, lodHairGeo);
+	const mkLod = (geo: THREE.BufferGeometry, mat: THREE.Material, name: string, pos: [number, number, number], rotX = 0) => {
+		const mesh = new THREE.InstancedMesh(geo, mat, MAX_LOD);
+		mesh.name = name;
+		mesh.count = 0;
+		mesh.visible = false;
+		mesh.frustumCulled = false;
+		mesh.castShadow = false;
+		mesh.receiveShadow = true;
+		mesh.setColorAt(0, new THREE.Color(0xffffff));
+		group.add(mesh);
+		lodDisposables.push(mesh);
+		const local = new THREE.Matrix4().compose(
+			new THREE.Vector3(pos[0], pos[1], pos[2]),
+			new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, 0, 0)),
+			new THREE.Vector3(1, 1, 1),
+		);
+		return { mesh, local };
+	};
+	const lodTorso = mkLod(lodTorsoGeo, lodSuitMat, "LodSeatedTorso", [0, 0.76, -0.02], 0.12);
+	const lodLegs = mkLod(lodLegsGeo, lodSuitMat, "LodSeatedLegs", [0, 0.49, 0.14]);
+	const lodArms = mkLod(lodArmsGeo, lodSuitMat, "LodSeatedArms", [0, 0.77, 0.22]);
+	const lodHead = mkLod(lodHeadGeo, lodSkinMat, "LodSeatedHead", [0, 1.20, 0.03]);
+	const lodHair = mkLod(lodHairGeo, lodHairMat, "LodSeatedHair", [0, 1.22, 0.01]);
+	const lodRootMat = new THREE.Matrix4();
+	const lodPartMat = new THREE.Matrix4();
+	const lodYAxis = new THREE.Vector3(0, 1, 0);
+	const lodQuat = new THREE.Quaternion();
 
 	const CHILD_HINT: Record<string, string> = {
 		"Bip01 L Thigh": "Bip01 L Calf",
@@ -524,7 +578,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		}
 	};
 
-	const createActor = (agent: OfficeAgent, slot: DeskSlot): AgentActor => {
+	const createActor = (agent: OfficeAgent, slot: DeskSlot, badgeScale: number): AgentActor => {
 		const root = new THREE.Group();
 		root.name = `Agent_${agent.id}`;
 		root.position.set(slot.seatPos.x, 0, slot.seatPos.z);
@@ -602,12 +656,12 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			}
 		}
 
-		// Diegetic overhead status badge sprite — 2× HiDPI supersampled, respects wall occlusion
+		// Diegetic overhead status badge sprite — respects wall occlusion, adaptive resolution for large fleets
 		const badgeCanvas = document.createElement("canvas");
-		badgeCanvas.width = 1024;
-		badgeCanvas.height = 256;
+		badgeCanvas.width = 512 * badgeScale;
+		badgeCanvas.height = 128 * badgeScale;
 		const badgeCtx = badgeCanvas.getContext("2d")!;
-		badgeCtx.setTransform(2, 0, 0, 2, 0, 0);
+		badgeCtx.setTransform(badgeScale, 0, 0, badgeScale, 0, 0);
 		drawStatusBadge(badgeCtx, 512, 128, agent, 1);
 		const badgeTex = new THREE.CanvasTexture(badgeCanvas);
 		badgeTex.colorSpace = THREE.SRGBColorSpace;
@@ -663,6 +717,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			badgeCanvas,
 			badgeCtx,
 			badgeTex,
+			badgeScale,
+			actorIndex: nextActorIndex++,
+			castingShadow: true,
 			folderMesh,
 			mugMesh,
 			lastBadgeKey: "",
@@ -681,6 +738,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			coffeeFacingYaw: 0,
 			carryFolder: false,
 			conferenceTargetYaw: 0,
+			conferenceSlotIndex: 6,
 			lastStepCount: 0,
 			dyingTimer: 0,
 			dyingDuration: 1.35,
@@ -699,6 +757,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			sitSlide: 0,
 			sitFrom: new THREE.Vector3(),
 			baseScale,
+			suitColor: new THREE.Color(SUIT_PALETTES[(agent.appearanceSeed ?? seededHash(agent.id)) % SUIT_PALETTES.length]!),
+			skinColor: new THREE.Color(SKIN_PALETTES[Math.abs(agent.avatarIndex) % SKIN_PALETTES.length]!),
+			hairColor: new THREE.Color(HAIR_PALETTES[Math.abs(agent.avatarIndex) % HAIR_PALETTES.length]!),
 			disposables,
 		};
 	};
@@ -790,7 +851,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.currentYaw = Math.atan2(hitFromPos.x - actor.root.position.x, hitFromPos.z - actor.root.position.z);
 		actor.root.rotation.y = actor.currentYaw;
 		// Immediate crimson HIT badge
-		actor.badgeCtx.setTransform(2, 0, 0, 2, 0, 0);
+		actor.badgeCtx.setTransform(actor.badgeScale, 0, 0, actor.badgeScale, 0, 0);
 		actor.badgeCtx.clearRect(0, 0, 512, 128);
 		actor.badgeCtx.fillStyle = "rgba(120, 8, 22, 0.94)";
 		actor.badgeCtx.fillRect(16, 12, 480, 104);
@@ -866,6 +927,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 			}
 		}
+		const badgeScale = desksByAgent.size > 30 ? 1 : 2;
 		// Keep existing actors alive in place; walk newly-arrived actors from the elevator
 		for (const a of agents) {
 			const slot = desksByAgent.get(a.id);
@@ -886,7 +948,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 				continue;
 			}
-			const created = createActor(a, slot);
+			const created = createActor(a, slot, badgeScale);
 			actors.set(a.id, created);
 			if (!isInitialLoad) {
 				created.root.position.set(ELEVATOR_POS.x, 0, ELEVATOR_POS.z);
@@ -911,15 +973,13 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			folderSlotIndex: a.folderSlotIndex,
 			carryFolder: a.carryFolder,
 			conferenceTargetYaw: a.conferenceTargetYaw,
+			conferenceSlotIndex: a.conferenceSlotIndex,
 		}));
 
 	const restoreSnapshots: AgentCharacterSystem["restoreSnapshots"] = (snapshots, layout) => {
 		for (const snap of snapshots) {
 			const actor = actors.get(snap.agentId);
 			if (!actor) continue;
-			actor.root.position.set(snap.x, 0, snap.z);
-			actor.currentYaw = snap.yaw;
-			actor.root.rotation.y = snap.yaw;
 			actor.spawnAnim = 1;
 			actor.folderSlotIndex = snap.folderSlotIndex;
 			actor.coffeeSlotIndex = snap.coffeeSlotIndex;
@@ -927,40 +987,80 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			actor.coffeeFacingYaw = snap.coffeeFacingYaw;
 			actor.carryFolder = snap.carryFolder;
 			actor.conferenceTargetYaw = snap.conferenceTargetYaw;
+			actor.conferenceSlotIndex = snap.conferenceSlotIndex;
 			actor.locomotion = snap.locomotion;
 			actor.sitSlide = 0;
 
+			if (snap.locomotion === "seated") {
+				actor.root.position.set(actor.slot.seatPos.x, 0, actor.slot.seatPos.z);
+				actor.currentYaw = actor.slot.facingYaw;
+				actor.root.rotation.y = actor.slot.facingYaw;
+				applySeatedPlacement(actor);
+				continue;
+			}
+			if (snap.locomotion === "at-boss-desk") {
+				actor.root.position.set(layout.bossOffice.dropStandPos.x, 0, layout.bossOffice.dropStandPos.z);
+				actor.currentYaw = Math.PI / 2;
+				actor.root.rotation.y = actor.currentYaw;
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = false;
+				continue;
+			}
+			if (snap.locomotion === "coffee-social") {
+				const slot = layout.coffeeRoom.socialSlots[Math.max(0, snap.coffeeSlotIndex) % layout.coffeeRoom.socialSlots.length];
+				if (slot) {
+					actor.root.position.set(slot.pos.x, 0, slot.pos.z);
+					actor.currentYaw = slot.facingYaw;
+					actor.root.rotation.y = slot.facingYaw;
+				}
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = true;
+				continue;
+			}
+			if (snap.locomotion === "in-meeting" || snap.locomotion === "subagent-huddle") {
+				const sIdx = snap.conferenceSlotIndex ?? 6;
+				const slot = layout.conferenceRoom.seatSlots[sIdx % layout.conferenceRoom.seatSlots.length];
+				if (slot) {
+					actor.root.position.set(slot.pos.x, 0, slot.pos.z);
+					actor.currentYaw = slot.facingYaw;
+					actor.root.rotation.y = slot.facingYaw;
+					actor.meetingYaw = slot.facingYaw;
+					actor.conferenceTargetYaw = slot.facingYaw;
+				}
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = false;
+				applySeatedPlacement(actor);
+				continue;
+			}
+
+			// Moving states: clamp out of any resized/newly placed walls or desks before rebuilding path
+			const safe = resolvePlayerCollision({ x: snap.x, y: 0, z: snap.z }, 0.42, layout.colliders);
+			actor.root.position.set(safe.x, 0, safe.z);
+			actor.currentYaw = snap.yaw;
+			actor.root.rotation.y = snap.yaw;
 			if (snap.locomotion === "walking-to-boss") {
-				actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, layout.bossOffice.dropStandPos);
+				actor.path = buildAgentWalkPath(layout, safe, layout.bossOffice.dropStandPos);
 				actor.pathIdx = 1;
 				actor.folderMesh.visible = true;
 				actor.mugMesh.visible = false;
 			} else if (snap.locomotion === "walking-to-coffee") {
 				const slot = layout.coffeeRoom.socialSlots[Math.max(0, snap.coffeeSlotIndex) % layout.coffeeRoom.socialSlots.length];
 				if (slot) {
-					actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, slot.pos);
+					actor.path = buildAgentWalkPath(layout, safe, slot.pos);
 					actor.pathIdx = 1;
 				}
 				actor.folderMesh.visible = false;
 				actor.mugMesh.visible = true;
-			} else if (snap.locomotion === "coffee-social") {
-				actor.folderMesh.visible = false;
-				actor.mugMesh.visible = true;
-			} else if (snap.locomotion === "at-boss-desk") {
-				actor.folderMesh.visible = false;
-				actor.mugMesh.visible = false;
 			} else if (snap.locomotion === "sprinting-back") {
-				actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, actor.slot.standPos);
+				actor.path = buildAgentWalkPath(layout, safe, actor.slot.standPos);
 				actor.pathIdx = 1;
 				actor.folderMesh.visible = snap.carryFolder;
 				actor.mugMesh.visible = false;
 			} else if (snap.locomotion === "walking-to-conference" || snap.locomotion === "walking-to-huddle") {
-				actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, layout.conferenceRoom.seatSlots[6]?.pos ?? layout.conferenceRoom.center);
+				const sIdx = snap.conferenceSlotIndex ?? 6;
+				const slot = layout.conferenceRoom.seatSlots[sIdx % layout.conferenceRoom.seatSlots.length];
+				actor.path = buildAgentWalkPath(layout, safe, slot?.pos ?? layout.conferenceRoom.center);
 				actor.pathIdx = 1;
-				actor.folderMesh.visible = false;
-				actor.mugMesh.visible = false;
-			} else if (snap.locomotion === "in-meeting" || snap.locomotion === "subagent-huddle") {
-				actor.meetingYaw = snap.conferenceTargetYaw;
 				actor.folderMesh.visible = false;
 				actor.mugMesh.visible = false;
 			} else if (snap.locomotion === "leaving-to-elevator") {
@@ -1260,6 +1360,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		onFolderDropped,
 		onReturnedToDesk,
 		onFootstep,
+		overviewMode = false,
 	) => {
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);
 		const lookBlend = 1 - Math.exp(-dt * 7);
@@ -1267,6 +1368,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		mixerFrame++;
 
 		const toRemove: string[] = [];
+		let lodCount = 0;
 
 		for (const actor of actors.values()) {
 			const agent = agentsById.get(actor.agentId) ?? actor.lastAgent;
@@ -1473,6 +1575,38 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			// Wave latch with hysteresis so the clip never flickers at the range boundary
 			actor.waving = isSeated && isAlert && !isEngaged && talkAmp <= 0.04 && dist < (actor.waving ? 10.5 : 9.5);
 
+			// Swap distant (>18m) or mega-overview seated actors to shared instanced low-poly proxies
+			const useLod =
+				isSeated &&
+				!isMoving &&
+				!isAlert &&
+				!isEngaged &&
+				talkAmp <= 0.02 &&
+				lodCount < MAX_LOD &&
+				(dist > 18 || (overviewMode && actors.size > 24));
+			if (useLod) {
+				actor.modelRoot.visible = false;
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = false;
+				actor.badgeSprite.visible = false;
+				actor.headPos.set(actor.root.position.x, 1.24, actor.root.position.z);
+				lodQuat.setFromAxisAngle(lodYAxis, actor.currentYaw);
+				lodRootMat.compose(actor.root.position, lodQuat, actor.baseScale);
+				const idx = lodCount++;
+				lodTorso.mesh.setMatrixAt(idx, lodPartMat.copy(lodRootMat).multiply(lodTorso.local));
+				lodLegs.mesh.setMatrixAt(idx, lodPartMat.copy(lodRootMat).multiply(lodLegs.local));
+				lodArms.mesh.setMatrixAt(idx, lodPartMat.copy(lodRootMat).multiply(lodArms.local));
+				lodHead.mesh.setMatrixAt(idx, lodPartMat.copy(lodRootMat).multiply(lodHead.local));
+				lodHair.mesh.setMatrixAt(idx, lodPartMat.copy(lodRootMat).multiply(lodHair.local));
+				lodTorso.mesh.setColorAt(idx, actor.suitColor);
+				lodLegs.mesh.setColorAt(idx, actor.suitColor);
+				lodArms.mesh.setColorAt(idx, actor.suitColor);
+				lodHead.mesh.setColorAt(idx, actor.skinColor);
+				lodHair.mesh.setColorAt(idx, actor.hairColor);
+				continue;
+			}
+			if (!actor.modelRoot.visible) actor.modelRoot.visible = true;
+
 			if (!isMoving) {
 				let targetYaw = isInMeeting
 					? (actor.meetingYaw ?? 0)
@@ -1499,6 +1633,15 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const turnSpeed = actor.sitSlide > 0 ? 12 : talkingToPlayer ? 6.5 : 4.5;
 				actor.currentYaw += dYaw * Math.min(1, dt * turnSpeed);
 				actor.root.rotation.y = actor.currentYaw;
+			}
+
+			// Distance-tiered animation throttling & shadow culling so 100+ agents hold 60 FPS
+			const wantShadow = dist <= 14;
+			if (wantShadow !== actor.castingShadow) {
+				actor.castingShadow = wantShadow;
+				actor.modelRoot.traverse((obj) => {
+					if ((obj as THREE.Mesh).isMesh) (obj as THREE.Mesh).castShadow = wantShadow;
+				});
 			}
 
 			if (actor.bones.size > 0) {
@@ -1543,44 +1686,56 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					if (desired === "WalkCarryFolder") action.timeScale = speed > 0 ? speed / CHARACTER_CLIPS.walkSpeed : 1;
 					else if (desired === "SprintCarryFolder") action.timeScale = speed > 0 ? speed / CHARACTER_CLIPS.sprintSpeed : 1;
 
-					// Remove last frame's additive layer, advance the clips, remember the clean pose
-					// Throttle distant (>20m) seated idle/typing agents to every 2nd frame
-					const throttleMixer = isSeated && !isMoving && !isInMeeting && dist > 20;
-					const stepMixer = !throttleMixer || (mixerFrame & 1) === 0;
+					// Staggered distance-tiered animation updates (60 Hz / 30 Hz moving far / 20 Hz / 10 Hz)
+					const stride =
+						isSeated && !isMoving && !isInMeeting && !isAlert && !wantsLook
+							? dist > 26
+								? 6
+								: dist > 14
+									? 3
+									: 1
+							: isMoving && dist > 24
+								? 2
+								: 1;
+					const stepMixer = stride === 1 || (mixerFrame + actor.actorIndex) % stride === 0;
 					if (stepMixer) {
 						for (const lb of actor.lookBones) lb.bone.quaternion.copy(lb.clean);
-						actor.mixer.update(throttleMixer ? dt * 2 : dt);
+						actor.mixer.update(dt * stride);
 						for (const lb of actor.lookBones) lb.clean.copy(lb.bone.quaternion);
 						actor.root.updateMatrixWorld(true);
 					}
-
-					const head = getBone(actor.bones, "Bip01 Head");
-					if (wantsLook && !isMoving && head) {
-						head.bone.getWorldPosition(tmpVec);
-						lookPitchTarget = Math.max(-0.42, Math.min(0.3, Math.atan2(tmpVec.y + 0.08 - lookEyeY, Math.max(0.4, lookDist))));
-					}
-					actor.lookYaw += (lookYawTarget - actor.lookYaw) * lookBlend;
-					actor.lookPitch += (lookPitchTarget - actor.lookPitch) * lookBlend;
-					const nod = talkAmp > 0.05 ? Math.sin(elapsed * 14) * talkAmp * 0.05 : 0;
-					if (Math.abs(actor.lookYaw) > 1e-4 || Math.abs(actor.lookPitch + nod) > 1e-4) {
-						actor.modelRoot.getWorldQuaternion(tmpQuat);
-						for (const lb of actor.lookBones) {
-							tmpEuler.set((actor.lookPitch + nod) * lb.share, actor.lookYaw * lb.share, 0, "YXZ");
-							addModelSpaceOffset(lb.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler));
-						}
-					}
-					if (head) head.bone.getWorldPosition(actor.headPos);
-
-					// Jaw has no baked track: rebuild it from rest every frame for lip-sync
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 MJaw"), actor.modelRoot, talkAmp * 0.22, 0, 0);
-
-					if (isMoving && actor.carryFolder) {
-						actor.folderMesh.visible = placeFolderFromBones(
-							actor,
-							desired === "SprintCarryFolder" ? "SprintCarryFolder" : "WalkCarryFolder",
-						);
-					} else {
+					if (!stepMixer && stride >= 6) {
+						// Far-away seated agent on skipped frame: skip look/jaw work
 						actor.folderMesh.visible = false;
+					} else {
+						const head = getBone(actor.bones, "Bip01 Head");
+						if (wantsLook && !isMoving && head) {
+							head.bone.getWorldPosition(tmpVec);
+							lookPitchTarget = Math.max(-0.42, Math.min(0.3, Math.atan2(tmpVec.y + 0.08 - lookEyeY, Math.max(0.4, lookDist))));
+						}
+						actor.lookYaw += (lookYawTarget - actor.lookYaw) * lookBlend;
+						actor.lookPitch += (lookPitchTarget - actor.lookPitch) * lookBlend;
+						const nod = talkAmp > 0.05 ? Math.sin(elapsed * 14) * talkAmp * 0.05 : 0;
+						if (Math.abs(actor.lookYaw) > 1e-4 || Math.abs(actor.lookPitch + nod) > 1e-4) {
+							actor.modelRoot.getWorldQuaternion(tmpQuat);
+							for (const lb of actor.lookBones) {
+								tmpEuler.set((actor.lookPitch + nod) * lb.share, actor.lookYaw * lb.share, 0, "YXZ");
+								addModelSpaceOffset(lb.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler));
+							}
+						}
+						if (head) head.bone.getWorldPosition(actor.headPos);
+
+						// Jaw has no baked track: rebuild it from rest every frame for lip-sync
+						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 MJaw"), actor.modelRoot, talkAmp * 0.22, 0, 0);
+
+						if (isMoving && actor.carryFolder) {
+							actor.folderMesh.visible = placeFolderFromBones(
+								actor,
+								desired === "SprintCarryFolder" ? "SprintCarryFolder" : "WalkCarryFolder",
+							);
+						} else {
+							actor.folderMesh.visible = false;
+						}
 					}
 				} else {
 					// --- Fallback: the GLB lacks this clip, pose the skeleton procedurally ---
@@ -1624,22 +1779,34 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				onKeystroke(agent.id, tmpVec, dist);
 			}
 
-			const badgeKey = `${agent.name}:${agent.status}:${actor.locomotion}:${agent.needsYou?.reason ?? ""}:${isAlert ? (pulse > 0.5 ? "1" : "0") : "0"}`;
-			if (badgeKey !== actor.lastBadgeKey) {
-				actor.lastBadgeKey = badgeKey;
-				actor.badgeCtx.setTransform(2, 0, 0, 2, 0, 0);
-				drawStatusBadge(actor.badgeCtx, 512, 128, agent, pulse);
-				actor.badgeTex.needsUpdate = true;
+			const badgeVisible = isAlert || isMoving || dist < 10.5;
+			if (badgeVisible || dist <= 14) {
+				const badgeKey = `${agent.name}:${agent.status}:${actor.locomotion}:${agent.needsYou?.reason ?? ""}:${isAlert ? (pulse > 0.5 ? "1" : "0") : "0"}`;
+				if (badgeKey !== actor.lastBadgeKey) {
+					actor.lastBadgeKey = badgeKey;
+					actor.badgeCtx.setTransform(actor.badgeScale, 0, 0, actor.badgeScale, 0, 0);
+					drawStatusBadge(actor.badgeCtx, 512, 128, agent, pulse);
+					actor.badgeTex.needsUpdate = true;
+				}
 			}
 			const baseY = isMoving || isAtBoss ? 1.98 : isAlert ? 1.56 + Math.sin(elapsed * 4.2 + actor.phase) * 0.035 : 1.48;
 			actor.badgeSprite.position.y = baseY;
 			const fade = isAlert || isMoving ? 1.0 : Math.max(0, Math.min(1, (dist - 1.55) / 0.85));
 			actor.badgeSprite.material.opacity = fade;
-			actor.badgeSprite.visible = fade > 0.05 && (isAlert || isMoving || dist < 10.5);
+			actor.badgeSprite.visible = fade > 0.05 && badgeVisible;
 		}
 
 		for (const rid of toRemove) {
 			removeActorImmediately(rid);
+		}
+
+		for (const part of [lodTorso, lodLegs, lodArms, lodHead, lodHair]) {
+			part.mesh.count = lodCount;
+			part.mesh.visible = lodCount > 0;
+			if (lodCount > 0) {
+				part.mesh.instanceMatrix.needsUpdate = true;
+				if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true;
+			}
 		}
 
 		// Pose active Subagent NPCs seated and typing on their Conference Room laptops
@@ -1737,7 +1904,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		const slots = layout.conferenceRoom.seatSlots;
 		agentIds.forEach((id, idx) => {
 			const actor = actors.get(id);
-			const s = slots[idx % Math.max(1, slots.length - 1)];
+			const sIdx = idx % Math.max(1, slots.length - 1);
+			const s = slots[sIdx];
 			if (!actor || !s) return;
 			actor.path = buildAgentWalkPath(
 				layout,
@@ -1745,6 +1913,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				s.pos,
 			);
 			actor.pathIdx = 1;
+			actor.conferenceSlotIndex = sIdx;
 			actor.conferenceTargetYaw = s.facingYaw;
 			actor.locomotion = "walking-to-conference";
 			actor.carryFolder = false;
@@ -1866,6 +2035,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					headSlot.pos,
 				);
 				leadActor.pathIdx = 1;
+				leadActor.conferenceSlotIndex = 6;
 				leadActor.conferenceTargetYaw = headSlot.facingYaw;
 				leadActor.locomotion = "walking-to-huddle";
 				leadActor.carryFolder = false;
@@ -1967,6 +2137,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		clearSubagentNpcs();
 		for (const actor of actors.values()) releaseActor(actor);
 		actors.clear();
+		for (const d of lodDisposables) d.dispose();
 	};
 
 	return {

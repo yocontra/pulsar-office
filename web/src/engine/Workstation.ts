@@ -10,9 +10,11 @@ import { DESK_HEIGHT, type DeskSlot, type FloorLayout } from "./FloorLayout.ts";
 
 export interface CrtDisplay {
 	deskKey: string;
-	canvas: HTMLCanvasElement;
-	ctx: CanvasRenderingContext2D;
+	canvas: HTMLCanvasElement | null;
+	ctx: CanvasRenderingContext2D | null;
 	tex: THREE.CanvasTexture;
+	isSharedStandby: boolean;
+	scale: number;
 	mat: THREE.ShaderMaterial;
 	lines: string[];
 	lastDrawAt: number;
@@ -24,12 +26,14 @@ export interface DeskInstance {
 	slot: DeskSlot;
 	group: THREE.Group;
 	chairGroup: THREE.Group;
+	chairIndex: number;
+	lastChairYaw: number;
 	terminalGroup: THREE.Group;
 	crt: CrtDisplay;
 	highlightRing: THREE.Mesh;
 	subagentOrbGroup: THREE.Group;
-	subagentLabelCanvas: HTMLCanvasElement;
-	subagentLabelTex: THREE.CanvasTexture;
+	subagentLabelCanvas: HTMLCanvasElement | null;
+	subagentLabelTex: THREE.CanvasTexture | null;
 	lastSubCount: number;
 	agentId: string | null;
 }
@@ -597,24 +601,170 @@ export function buildWorkstations(
 	});
 	disposables.push(deskWalnutMat);
 
-	for (const room of layout.rooms) {
-		for (const cc of room.clusterCenters) {
-			if (assets.models.diamondDesk) {
-				const deskMesh = assets.models.diamondDesk.scene.clone(true);
-				deskMesh.traverse((obj) => {
-					if ((obj as THREE.Mesh).isMesh) {
-						const m = obj as THREE.Mesh;
-						if (m.name.includes("EdgeWalnut") || m.name.includes("DrawerUnit")) {
-							m.material = deskWalnutMat;
-						}
-					}
+	const totalDesks = layout.rooms.reduce((acc, r) => acc + r.desks.length, 0);
+	const totalClusters = layout.rooms.reduce((acc, r) => acc + r.clusterCenters.length, 0);
+	const occupiedDesks = layout.desksByAgent.size;
+	const activeCrtScale = occupiedDesks > 32 ? 1 : 1.5;
+	const activeCrtW = Math.round(512 * activeCrtScale);
+	const activeCrtH = Math.round(384 * activeCrtScale);
+	const disableSmallShadows = totalDesks > 24;
+
+	interface GlbPart {
+		geo: THREE.BufferGeometry;
+		mat: THREE.Material | THREE.Material[];
+		localMatrix: THREE.Matrix4;
+		castShadow: boolean;
+		receiveShadow: boolean;
+		name: string;
+	}
+	const extractGlbParts = (scene: THREE.Object3D): GlbPart[] => {
+		scene.updateMatrixWorld(true);
+		const rootInv = scene.matrixWorld.clone().invert();
+		const parts: GlbPart[] = [];
+		scene.traverse((obj) => {
+			if ((obj as THREE.Mesh).isMesh) {
+				const m = obj as THREE.Mesh;
+				parts.push({
+					geo: m.geometry,
+					mat: m.material,
+					localMatrix: rootInv.clone().multiply(m.matrixWorld),
+					castShadow: m.castShadow,
+					receiveShadow: m.receiveShadow,
+					name: m.name,
 				});
-				deskMesh.position.set(cc.x, 0, cc.z);
-				group.add(deskMesh);
 			}
+		});
+		return parts;
+	};
+
+	// Shared math helpers for building/updating instanced matrices with zero allocations
+	const tmpMat = new THREE.Matrix4();
+	const tmpBaseMat = new THREE.Matrix4();
+	const tmpPos = new THREE.Vector3();
+	const tmpQuat = new THREE.Quaternion();
+	const tmpScale = new THREE.Vector3(1, 1, 1);
+	const yAxis = new THREE.Vector3(0, 1, 0);
+
+	// 1. Instance diamond-desk.glb across all clusters
+	const deskInstParts: Array<{ mesh: THREE.InstancedMesh; localMatrix: THREE.Matrix4 }> = [];
+	if (assets.models.diamondDesk && totalClusters > 0) {
+		for (const part of extractGlbParts(assets.models.diamondDesk.scene)) {
+			const mat =
+				part.name.includes("EdgeWalnut") || part.name.includes("DrawerUnit")
+					? deskWalnutMat
+					: part.mat;
+			const inst = new THREE.InstancedMesh(part.geo, mat, totalClusters);
+			inst.castShadow = part.castShadow;
+			inst.receiveShadow = part.receiveShadow;
+			inst.name = `InstDesk_${part.name}`;
+			deskInstParts.push({ mesh: inst, localMatrix: part.localMatrix });
+			group.add(inst);
+			disposables.push(inst);
+		}
+	}
+
+	// 2. Instance office-chair.glb across all desks (dynamic swivel updates via syncChairYaws)
+	const chairInstParts: Array<{ mesh: THREE.InstancedMesh; localMatrix: THREE.Matrix4 }> = [];
+	if (assets.models.officeChair && totalDesks > 0) {
+		for (const part of extractGlbParts(assets.models.officeChair.scene)) {
+			const inst = new THREE.InstancedMesh(part.geo, part.mat, totalDesks);
+			inst.castShadow = !disableSmallShadows && part.castShadow;
+			inst.receiveShadow = part.receiveShadow;
+			inst.frustumCulled = false;
+			inst.name = `InstChair_${part.name}`;
+			chairInstParts.push({ mesh: inst, localMatrix: part.localMatrix });
+			group.add(inst);
+			disposables.push(inst);
+		}
+	}
+
+	// 3. Instance dasher-terminal.glb shell meshes across all desks; keep only CRT_Screen per desk
+	const termShellInstParts: Array<{ mesh: THREE.InstancedMesh; localMatrix: THREE.Matrix4 }> = [];
+	let crtScreenPart: GlbPart | null = null;
+	if (assets.models.dasherTerminal && totalDesks > 0) {
+		for (const part of extractGlbParts(assets.models.dasherTerminal.scene)) {
+			if (part.name === "CRT_Screen") {
+				crtScreenPart = part;
+				continue;
+			}
+			const inst = new THREE.InstancedMesh(part.geo, part.mat, totalDesks);
+			inst.castShadow = !disableSmallShadows && part.castShadow;
+			inst.receiveShadow = part.receiveShadow;
+			inst.name = `InstTerm_${part.name}`;
+			termShellInstParts.push({ mesh: inst, localMatrix: part.localMatrix });
+			group.add(inst);
+			disposables.push(inst);
+		}
+	}
+
+	const allocateLiveCrt = (di: DeskInstance) => {
+		if (!di.crt.isSharedStandby) return;
+		const canvas = document.createElement("canvas");
+		canvas.width = activeCrtW;
+		canvas.height = activeCrtH;
+		const ctx = canvas.getContext("2d")!;
+		ctx.setTransform(activeCrtScale, 0, 0, activeCrtScale, 0, 0);
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.anisotropy = maxAniso;
+		tex.flipY = !assets.models.dasherTerminal;
+		disposables.push(tex);
+		di.crt.canvas = canvas;
+		di.crt.ctx = ctx;
+		di.crt.tex = tex;
+		di.crt.isSharedStandby = false;
+		di.crt.scale = activeCrtScale;
+		di.crt.mat.uniforms.uMap!.value = tex;
+	};
+
+	const ensureSubagentLabel = (di: DeskInstance) => {
+		if (di.subagentLabelCanvas && di.subagentLabelTex) return;
+		const subLabelCanvas = document.createElement("canvas");
+		subLabelCanvas.width = 512;
+		subLabelCanvas.height = 128;
+		subLabelCanvas.getContext("2d")!.setTransform(2, 0, 0, 2, 0, 0);
+		const subLabelTex = new THREE.CanvasTexture(subLabelCanvas);
+		subLabelTex.colorSpace = THREE.SRGBColorSpace;
+		subLabelTex.anisotropy = maxAniso;
+		const subLabelMat = new THREE.SpriteMaterial({ map: subLabelTex, transparent: true, depthTest: true });
+		const subSprite = new THREE.Sprite(subLabelMat);
+		subSprite.scale.set(0.26, 0.065, 1);
+		subSprite.position.set(0, 0.10, 0);
+		di.subagentOrbGroup.add(subSprite);
+		di.subagentLabelCanvas = subLabelCanvas;
+		di.subagentLabelTex = subLabelTex;
+		disposables.push(subLabelTex, subLabelMat);
+	};
+
+	const roomStandbyTextures = new Map<string, THREE.CanvasTexture>();
+	let clusterCursor = 0;
+	let deskCursor = 0;
+
+	for (const room of layout.rooms) {
+		const standbyCanvas = document.createElement("canvas");
+		standbyCanvas.width = 512;
+		standbyCanvas.height = 384;
+		const standbyCtx = standbyCanvas.getContext("2d")!;
+		renderCrtCanvas(standbyCtx, 512, 384, null, [], 0, room.displayName);
+		const standbyTex = new THREE.CanvasTexture(standbyCanvas);
+		standbyTex.colorSpace = THREE.SRGBColorSpace;
+		standbyTex.anisotropy = maxAniso;
+		standbyTex.flipY = !assets.models.dasherTerminal;
+		standbyTex.needsUpdate = true;
+		disposables.push(standbyTex);
+		roomStandbyTextures.set(room.id, standbyTex);
+
+		for (const cc of room.clusterCenters) {
+			tmpBaseMat.makeTranslation(cc.x, 0, cc.z);
+			for (const p of deskInstParts) {
+				tmpMat.copy(tmpBaseMat).multiply(p.localMatrix);
+				p.mesh.setMatrixAt(clusterCursor, tmpMat);
+			}
+			clusterCursor++;
 		}
 
 		for (const slot of room.desks) {
+			const deskIdx = deskCursor++;
 			const deskGroup = new THREE.Group();
 			deskGroup.name = `Desk_${slot.key}`;
 			deskGroup.userData = { deskKey: slot.key, roomId: room.id };
@@ -622,8 +772,12 @@ export function buildWorkstations(
 			const chairGroup = new THREE.Group();
 			chairGroup.position.set(slot.seatPos.x, 0, slot.seatPos.z);
 			chairGroup.rotation.y = slot.facingYaw;
-			if (assets.models.officeChair) {
-				chairGroup.add(assets.models.officeChair.scene.clone(true));
+			tmpPos.set(slot.seatPos.x, 0, slot.seatPos.z);
+			tmpQuat.setFromAxisAngle(yAxis, slot.facingYaw);
+			tmpBaseMat.compose(tmpPos, tmpQuat, tmpScale);
+			for (const p of chairInstParts) {
+				tmpMat.copy(tmpBaseMat).multiply(p.localMatrix);
+				p.mesh.setMatrixAt(deskIdx, tmpMat);
 			}
 			deskGroup.add(chairGroup);
 
@@ -631,17 +785,35 @@ export function buildWorkstations(
 			terminalGroup.position.set(slot.terminalPos.x, DESK_HEIGHT, slot.terminalPos.z);
 			terminalGroup.rotation.y = slot.facingYaw + Math.PI;
 			terminalGroup.userData = { deskKey: slot.key, interactType: "terminal" };
+			tmpPos.set(slot.terminalPos.x, DESK_HEIGHT, slot.terminalPos.z);
+			tmpQuat.setFromAxisAngle(yAxis, slot.facingYaw + Math.PI);
+			tmpBaseMat.compose(tmpPos, tmpQuat, tmpScale);
+			for (const p of termShellInstParts) {
+				tmpMat.copy(tmpBaseMat).multiply(p.localMatrix);
+				p.mesh.setMatrixAt(deskIdx, tmpMat);
+			}
 
-			const canvas = document.createElement("canvas");
-			canvas.width = 768;
-			canvas.height = 576;
-			const ctx = canvas.getContext("2d")!;
-			ctx.setTransform(1.5, 0, 0, 1.5, 0, 0);
-			const tex = new THREE.CanvasTexture(canvas);
-			tex.colorSpace = THREE.SRGBColorSpace;
-			tex.anisotropy = maxAniso;
-			// dasher-terminal.glb CRT_Screen UVs map v=0 at top, so flipY must be false (not upside-down)
-			tex.flipY = !assets.models.dasherTerminal;
+			// Empty desks share one static standby texture per room; occupied desks allocate live canvases lazily
+			let canvas: HTMLCanvasElement | null = null;
+			let ctx: CanvasRenderingContext2D | null = null;
+			let tex: THREE.CanvasTexture = standbyTex;
+			let isSharedStandby = true;
+			if (slot.agentId) {
+				canvas = document.createElement("canvas");
+				canvas.width = activeCrtW;
+				canvas.height = activeCrtH;
+				ctx = canvas.getContext("2d")!;
+				ctx.setTransform(activeCrtScale, 0, 0, activeCrtScale, 0, 0);
+				tex = new THREE.CanvasTexture(canvas);
+				tex.colorSpace = THREE.SRGBColorSpace;
+				tex.anisotropy = maxAniso;
+				// dasher-terminal.glb CRT_Screen UVs map v=0 at top, so flipY must be false (not upside-down)
+				tex.flipY = !assets.models.dasherTerminal;
+				renderCrtCanvas(ctx, 512, 384, null, [], 0, room.displayName);
+				tex.needsUpdate = true;
+				disposables.push(tex);
+				isSharedStandby = false;
+			}
 
 			const crtMat = new THREE.ShaderMaterial({
 				vertexShader: CRT_VERTEX,
@@ -654,19 +826,16 @@ export function buildWorkstations(
 					uEmpty: { value: slot.agentId ? 0 : 1 },
 				},
 			});
-			disposables.push(tex, crtMat);
+			disposables.push(crtMat);
 
-			if (assets.models.dasherTerminal) {
-				const termModel = assets.models.dasherTerminal.scene.clone(true);
-				termModel.traverse((obj) => {
-					if ((obj as THREE.Mesh).isMesh && obj.name === "CRT_Screen") {
-						(obj as THREE.Mesh).material = crtMat;
-						(obj as THREE.Mesh).castShadow = false;
-						(obj as THREE.Mesh).receiveShadow = false;
-					}
-					obj.userData = { deskKey: slot.key, interactType: "terminal" };
-				});
-				terminalGroup.add(termModel);
+			if (crtScreenPart) {
+				const screenMesh = new THREE.Mesh(crtScreenPart.geo, crtMat);
+				screenMesh.matrixAutoUpdate = false;
+				screenMesh.matrix.copy(crtScreenPart.localMatrix);
+				screenMesh.castShadow = false;
+				screenMesh.receiveShadow = false;
+				screenMesh.userData = { deskKey: slot.key, interactType: "terminal" };
+				terminalGroup.add(screenMesh);
 			} else {
 				const fallbackScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.22), crtMat);
 				fallbackScreen.position.set(0, 0.24, 0.14);
@@ -694,49 +863,50 @@ export function buildWorkstations(
 			const orb = new THREE.Mesh(orbGeo, orbMat);
 			orb.scale.setScalar(0.68);
 			subagentOrbGroup.add(orb);
-			const subLabelCanvas = document.createElement("canvas");
-			subLabelCanvas.width = 512;
-			subLabelCanvas.height = 128;
-			subLabelCanvas.getContext("2d")!.setTransform(2, 0, 0, 2, 0, 0);
-			const subLabelTex = new THREE.CanvasTexture(subLabelCanvas);
-			subLabelTex.colorSpace = THREE.SRGBColorSpace;
-			subLabelTex.anisotropy = maxAniso;
-			const subLabelMat = new THREE.SpriteMaterial({ map: subLabelTex, transparent: true, depthTest: true });
-			const subSprite = new THREE.Sprite(subLabelMat);
-			subSprite.scale.set(0.26, 0.065, 1);
-			subSprite.position.set(0, 0.10, 0);
-			subagentOrbGroup.add(subSprite);
 			deskGroup.add(subagentOrbGroup);
-			disposables.push(subLabelTex, subLabelMat);
-
-			renderCrtCanvas(ctx, 512, 384, null, [], 0, room.displayName);
-			tex.needsUpdate = true;
 
 			group.add(deskGroup);
 			desks.set(slot.key, {
 				slot,
 				group: deskGroup,
 				chairGroup,
+				chairIndex: deskIdx,
+				lastChairYaw: slot.facingYaw,
 				terminalGroup,
 				crt: {
 					deskKey: slot.key,
 					canvas,
 					ctx,
 					tex,
+					isSharedStandby,
+					scale: activeCrtScale,
 					mat: crtMat,
 					lines: [],
-					lastDrawAt: -slot.deskIndex * 0.07,
+					lastDrawAt: isSharedStandby ? 0 : -slot.deskIndex * 0.07,
 					bootAnim: 1,
 					alertFlash: 0,
 				},
 				highlightRing,
 				subagentOrbGroup,
-				subagentLabelCanvas: subLabelCanvas,
-				subagentLabelTex: subLabelTex,
+				subagentLabelCanvas: null,
+				subagentLabelTex: null,
 				lastSubCount: -1,
 				agentId: slot.agentId,
 			});
 		}
+	}
+
+	for (const p of deskInstParts) {
+		p.mesh.instanceMatrix.needsUpdate = true;
+		p.mesh.computeBoundingSphere();
+	}
+	for (const p of chairInstParts) {
+		p.mesh.instanceMatrix.needsUpdate = true;
+		p.mesh.computeBoundingSphere();
+	}
+	for (const p of termShellInstParts) {
+		p.mesh.instanceMatrix.needsUpdate = true;
+		p.mesh.computeBoundingSphere();
 	}
 
 	const setTranscriptLines = (agentId: string, lines: string[]) => {
@@ -748,9 +918,25 @@ export function buildWorkstations(
 	};
 
 	const syncChairYaws = (yawsByDeskKey: Map<string, number>) => {
+		let dirty = false;
 		for (const di of desks.values()) {
 			const target = yawsByDeskKey.get(di.slot.key) ?? di.slot.facingYaw;
+			if (Math.abs(target - di.lastChairYaw) <= 1e-4) continue;
+			di.lastChairYaw = target;
 			di.chairGroup.rotation.y = target;
+			tmpPos.set(di.slot.seatPos.x, 0, di.slot.seatPos.z);
+			tmpQuat.setFromAxisAngle(yAxis, target);
+			tmpBaseMat.compose(tmpPos, tmpQuat, tmpScale);
+			for (const p of chairInstParts) {
+				tmpMat.copy(tmpBaseMat).multiply(p.localMatrix);
+				p.mesh.setMatrixAt(di.chairIndex, tmpMat);
+			}
+			dirty = true;
+		}
+		if (dirty) {
+			for (const p of chairInstParts) {
+				p.mesh.instanceMatrix.needsUpdate = true;
+			}
 		}
 	};
 
@@ -766,15 +952,37 @@ export function buildWorkstations(
 		for (const di of desks.values()) {
 			const agent = di.slot.agentId ? agentsById.get(di.slot.agentId) ?? null : null;
 			const isAlert = agent ? agent.status === "needs-you" || agent.needsYou !== null : false;
+			const isHover = hoveredDeskKey === di.slot.key;
+			const prevAgentId = di.agentId;
+			const agentChanged = prevAgentId !== (agent?.id ?? null);
+			const dist = playerPos
+				? Math.hypot(playerPos.x - di.slot.terminalPos.x, playerPos.z - di.slot.terminalPos.z)
+				: 0;
+
+			// Skip far-away idle CRT uniforms & ring updates on huge floors
+			if (dist > 28 && !agentChanged && !isAlert && !isHover) {
+				if (agent && di.crt.bootAnim < 1) {
+					di.crt.bootAnim = Math.min(1, di.crt.bootAnim + dt * 3.2);
+					di.crt.mat.uniforms.uBoot!.value = di.crt.bootAnim;
+				}
+				continue;
+			}
+
 			const hasVideo = Boolean(agent?.workBoard?.media.some((m) => m.kind === "video"));
 			di.crt.mat.uniforms.uTime!.value = elapsed;
 			di.crt.mat.uniforms.uAlert!.value += ((isAlert ? 1 : 0) - di.crt.mat.uniforms.uAlert!.value) * Math.min(1, dt * 6);
 			di.crt.mat.uniforms.uEmpty!.value = agent ? 0 : 1;
 
-			const prevAgentId = di.agentId;
-			const agentChanged = prevAgentId !== (agent?.id ?? null);
 			if (agentChanged) {
 				di.agentId = agent?.id ?? null;
+				if (!agent) {
+					const standby = roomStandbyTextures.get(di.slot.roomId);
+					if (standby) di.crt.mat.uniforms.uMap!.value = standby;
+				} else if (di.crt.isSharedStandby) {
+					allocateLiveCrt(di);
+				} else {
+					di.crt.mat.uniforms.uMap!.value = di.crt.tex;
+				}
 				di.crt.bootAnim = 0.08;
 				di.crt.lastDrawAt = -10;
 			}
@@ -783,48 +991,47 @@ export function buildWorkstations(
 			}
 			di.crt.mat.uniforms.uBoot!.value = di.crt.bootAnim;
 
-			const dist = playerPos
-				? Math.hypot(playerPos.x - di.slot.terminalPos.x, playerPos.z - di.slot.terminalPos.z)
-				: 0;
-			// Skip redrawing empty desks once drawn, skip desks >18m away, and cap canvas uploads at 2/frame
-			const emptyAlreadyDrawn = !agent && !agentChanged && di.crt.lastDrawAt > -5;
+			// Skip redrawing empty desks, skip desks >18m away, and cap canvas uploads at 2/frame
 			const redrawInterval = hasVideo ? 0.085 : isAlert ? 0.2 : 0.28;
 			if (
-				!emptyAlreadyDrawn &&
+				agent &&
 				uploadsThisFrame < 2 &&
 				dist <= 18 &&
 				elapsed - di.crt.lastDrawAt > redrawInterval
 			) {
-				di.crt.lastDrawAt = elapsed;
-				uploadsThisFrame++;
-				const lines = agent ? transcriptMap.get(agent.id) ?? [] : [];
-				di.crt.ctx.setTransform(1.5, 0, 0, 1.5, 0, 0);
-				renderCrtCanvas(
-					di.crt.ctx,
-					512,
-					384,
-					agent,
-					lines,
-					elapsed,
-					roomNames.get(di.slot.roomId) ?? "OPS",
-				);
-				di.crt.tex.needsUpdate = true;
+				if (di.crt.isSharedStandby) allocateLiveCrt(di);
+				if (di.crt.ctx) {
+					di.crt.lastDrawAt = elapsed;
+					uploadsThisFrame++;
+					const lines = transcriptMap.get(agent.id) ?? [];
+					di.crt.ctx.setTransform(di.crt.scale, 0, 0, di.crt.scale, 0, 0);
+					renderCrtCanvas(
+						di.crt.ctx,
+						512,
+						384,
+						agent,
+						lines,
+						elapsed,
+						roomNames.get(di.slot.roomId) ?? "OPS",
+					);
+					di.crt.tex.needsUpdate = true;
+				}
 			}
 
 			const ringMat = di.highlightRing.material as THREE.MeshBasicMaterial;
-			const isHover = hoveredDeskKey === di.slot.key;
 			ringMat.color.setHex(isAlert ? 0xff2b3e : agent ? 0x5ef2c2 : 0xffe08a);
 			const targetOpacity = isHover ? 0.72 : isAlert ? 0.28 + 0.18 * Math.sin(elapsed * 5) : 0.0;
 			ringMat.opacity += (targetOpacity - ringMat.opacity) * Math.min(1, dt * 9);
 
 			const subCount = agent?.subagentsRunning ?? 0;
-			di.subagentOrbGroup.visible = subCount > 0;
-			if (subCount > 0) {
+			di.subagentOrbGroup.visible = subCount > 0 && dist <= 22;
+			if (subCount > 0 && dist <= 22) {
 				di.subagentOrbGroup.position.y = DESK_HEIGHT + 0.19 + Math.sin(elapsed * 2.5 + di.slot.deskIndex) * 0.015;
 				di.subagentOrbGroup.children[0]!.rotation.y = elapsed * 1.4;
 				if (di.lastSubCount !== subCount) {
+					ensureSubagentLabel(di);
 					di.lastSubCount = subCount;
-					const sc = di.subagentLabelCanvas.getContext("2d")!;
+					const sc = di.subagentLabelCanvas!.getContext("2d")!;
 					sc.setTransform(2, 0, 0, 2, 0, 0);
 					sc.clearRect(0, 0, 256, 64);
 					sc.fillStyle = "rgba(8, 32, 26, 0.85)";
@@ -837,7 +1044,7 @@ export function buildWorkstations(
 					sc.textAlign = "center";
 					sc.textBaseline = "middle";
 					sc.fillText(`${subCount} SUBAGENT${subCount === 1 ? "" : "S"}`, 128, 32);
-					di.subagentLabelTex.needsUpdate = true;
+					di.subagentLabelTex!.needsUpdate = true;
 				}
 			}
 		}

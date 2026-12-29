@@ -41,6 +41,7 @@ export function FloorplanMap({
 	const maxZ = layout.bounds.maxZ + pad;
 	const width = maxX - minX;
 	const height = maxZ - minZ;
+	const uiScale = Math.max(1, Math.max(width, height) / 48);
 
 	const toX = (wx: number) => wx - minX;
 	const toY = (wz: number) => wz - minZ;
@@ -161,14 +162,14 @@ export function FloorplanMap({
 										height={r.maxZ - r.minZ}
 										fill={r.hasAlert ? "#3d0810" : "#0e3d28"}
 										stroke={r.hasAlert ? "#ff2e42" : "#5ef2c2"}
-										strokeWidth={r.hasAlert ? 0.24 : 0.14}
+										strokeWidth={(r.hasAlert ? 0.24 : 0.14) * uiScale}
 									/>
 									<text
 										x={toX(r.center.x)}
-										y={toY(r.minZ + 1.5)}
+										y={toY(r.minZ + 1.5 * uiScale)}
 										textAnchor="middle"
 										fill={r.hasAlert ? "#ffc8ce" : "#d8f8ed"}
-										fontSize={0.95}
+										fontSize={0.95 * uiScale}
 										fontFamily="SF Mono, monospace"
 										fontWeight={700}
 									>
@@ -176,10 +177,10 @@ export function FloorplanMap({
 									</text>
 									<text
 										x={toX(r.center.x)}
-										y={toY(r.maxZ - 0.8)}
+										y={toY(r.maxZ - 0.8 * uiScale)}
 										textAnchor="middle"
 										fill={r.hasAlert ? "#ff6e7b" : "#7ad4b8"}
-										fontSize={0.6}
+										fontSize={0.6 * uiScale}
 										fontFamily="SF Mono, monospace"
 									>
 										{r.agentCount}/{r.desks.length} DESKS
@@ -196,21 +197,21 @@ export function FloorplanMap({
 										}}
 									>
 										<rect
-											x={toX(r.center.x - 2.3)}
-											y={toY(r.minZ + 2.1)}
-											width={4.6}
-											height={1.15}
-											rx={0.2}
+											x={toX(r.center.x - 2.3 * uiScale)}
+											y={toY(r.minZ + 2.1 * uiScale)}
+											width={4.6 * uiScale}
+											height={1.15 * uiScale}
+											rx={0.2 * uiScale}
 											fill="rgba(16, 62, 50, 0.9)"
 											stroke="#5ef2c2"
-											strokeWidth={0.08}
+											strokeWidth={0.08 * uiScale}
 										/>
 										<text
 											x={toX(r.center.x)}
-											y={toY(r.minZ + 2.86)}
+											y={toY(r.minZ + 2.86 * uiScale)}
 											textAnchor="middle"
 											fill="#d8f8ed"
-											fontSize={0.54}
+											fontSize={0.54 * uiScale}
 											fontFamily="SF Mono, monospace"
 											fontWeight={700}
 										>
@@ -229,7 +230,7 @@ export function FloorplanMap({
 											key={d.key}
 											cx={toX(d.seatPos.x)}
 											cy={toY(d.seatPos.z)}
-											r={a ? 0.52 : 0.34}
+											r={(a ? 0.52 : 0.34) * (uiScale > 1.3 ? 1.15 : 1)}
 											style={{ cursor: a ? "pointer" : "default" }}
 											fill={
 												!a
@@ -376,10 +377,10 @@ export function FloorplanMap({
 						<circle
 							cx={toX(playerPos.x)}
 							cy={toY(playerPos.z)}
-							r={0.55}
+							r={0.55 * uiScale}
 							fill="#ffe08a"
 							stroke="#061411"
-							strokeWidth={0.14}
+							strokeWidth={0.14 * uiScale}
 						/>
 					</svg>
 				</div>
