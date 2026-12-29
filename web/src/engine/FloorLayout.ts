@@ -1,3 +1,4 @@
+import { CHARACTER_CLIPS } from "./characterClips.generated.ts";
 import type { OfficeAgent } from "../../../src/shared/types.ts";
 import { WEAPON_LABELS, type WeaponKind } from "../../../src/shared/firing.ts";
 
@@ -183,6 +184,12 @@ export const DOOR_WIDTH = 1.24;
 export const DOOR_HEIGHT = 2.36;
 export const WALL_THICKNESS = 0.22;
 export const TUBE_Y = 2.66;
+/** Terminal origin from the island centre, along the seat's facing axis. */
+export const TERMINAL_FROM_CENTER = 0.9;
+/** Chair origin from the island centre: the seated clips reach the keyboard from exactly this distance. */
+export const SEAT_FROM_CENTER = TERMINAL_FROM_CENTER + CHARACTER_CLIPS.seatToTerminal;
+/** Walnut slab top of the Boss's desk (boss-desk.glb). */
+export const BOSS_DESK_TOP_Y = CHARACTER_CLIPS.bossDeskTopY;
 
 export function slugifyProject(raw: string): string {
 	const cleaned = raw
@@ -301,13 +308,13 @@ export function buildFloorLayout(
 			// 4 seats facing inward toward diamond desk center
 			const seatOffsets: Array<{ ox: number; oz: number; tx: number; tz: number; yaw: number }> = [
 				// Seat 0: south side facing north (-Z)
-				{ ox: 0.62, oz: 1.72, tx: 0.62, tz: 0.90, yaw: Math.PI },
+				{ ox: 0.62, oz: SEAT_FROM_CENTER, tx: 0.62, tz: TERMINAL_FROM_CENTER, yaw: Math.PI },
 				// Seat 1: north side facing south (+Z)
-				{ ox: -0.62, oz: -1.72, tx: -0.62, tz: -0.90, yaw: 0 },
+				{ ox: -0.62, oz: -SEAT_FROM_CENTER, tx: -0.62, tz: -TERMINAL_FROM_CENTER, yaw: 0 },
 				// Seat 2: east side facing west (-X)
-				{ ox: 1.72, oz: -0.62, tx: 0.90, tz: -0.62, yaw: -Math.PI / 2 },
+				{ ox: SEAT_FROM_CENTER, oz: -0.62, tx: TERMINAL_FROM_CENTER, tz: -0.62, yaw: -Math.PI / 2 },
 				// Seat 3: west side facing east (+X)
-				{ ox: -1.72, oz: 0.62, tx: -0.90, tz: 0.62, yaw: Math.PI / 2 },
+				{ ox: -SEAT_FROM_CENTER, oz: 0.62, tx: -TERMINAL_FROM_CENTER, tz: 0.62, yaw: Math.PI / 2 },
 			];
 
 			for (let s = 0; s < 4; s++) {
@@ -582,7 +589,7 @@ export function buildFloorLayout(
 	const bossMaxZ = 4.6;
 	const bossCeilingY = 3.25;
 	const bossDeskPos = { x: bossMinX + 4.3, y: 0, z: 0 };
-	const managerPcPos = { x: bossDeskPos.x + 0.08, y: 0.77, z: 0.68 };
+	const managerPcPos = { x: bossDeskPos.x + 0.08, y: BOSS_DESK_TOP_Y, z: 0.68 };
 	addWall(walls, colliders, bossMaxX + WALL_THICKNESS / 2, 0, WALL_THICKNESS, bossCeilingY, bossMaxZ - bossMinZ + WALL_THICKNESS * 2, "room");
 	addWall(walls, colliders, (bossMinX + bossMaxX) * 0.5, bossMinZ - WALL_THICKNESS / 2, bossMaxX - bossMinX, bossCeilingY, WALL_THICKNESS, "room");
 	addWall(walls, colliders, (bossMinX + bossMaxX) * 0.5, bossMaxZ + WALL_THICKNESS / 2, bossMaxX - bossMinX, bossCeilingY, WALL_THICKNESS, "room");

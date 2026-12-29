@@ -11,6 +11,29 @@ import {
 } from "./FloorLayout.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
+/** Mesh node of each weapon GLB that the rack pegs carry, and the two hold points in that mesh's frame. */
+const RACK_PEG_ANCHOR: Record<WeaponKind, string> = {
+	bat: "WeaponBat_BatWalnut",
+	saw: "WeaponSaw_SawSteel",
+	gun: "WeaponGun_GunSlate",
+};
+const RACK_PEGS: Record<WeaponKind, Array<[number, number, number]>> = {
+	bat: [
+		[0, 0.02, 0],
+		[0, 0.48, 0],
+	],
+	saw: [
+		[-0.2, 0, 0],
+		[0.24, 0, 0],
+	],
+	// Under the dust cover, and in the corner between trigger guard and grip.
+	gun: [
+		[0, 0.03, -0.19],
+		[0, 0.03, 0.004],
+	],
+};
+const RACK_PEG_RADIUS = 0.008;
+
 export interface DoorController {
 	spec: DoorSpec;
 	pivot: THREE.Object3D;
@@ -633,7 +656,8 @@ export function buildArchitecture(
 		rd.traverse((obj) => {
 			if ((obj as THREE.Mesh).isMesh) {
 				const m = obj as THREE.Mesh;
-				if (m.name.includes("CounterTop") || m.name.includes("ToeKick")) {
+				// The dark-brass ToeKick keeps its Blender material.
+				if (m.name.includes("CounterTop")) {
 					m.material = walnutMat;
 				}
 			}
@@ -643,7 +667,8 @@ export function buildArchitecture(
 			0,
 			layout.lobby.receptionDeskPos.z,
 		);
-		rd.rotation.y = Math.PI;
+		// The fluted public fascia (+Z in the GLB) faces the lobby entrance; the work return faces the droplet.
+		rd.rotation.y = 0;
 		group.add(rd);
 
 		// Reception console terminal + brass desk lamp for welcoming hero silhouette
@@ -790,47 +815,59 @@ export function buildArchitecture(
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
+		color: 0xb08f78, // oiled executive walnut, a step darker than the reception counter
 		roughness: 0.42,
 		metalness: 0.03,
 	});
 	disposables.push(bossWalnutMat);
 	const bossDeskGroup = new THREE.Group();
 	bossDeskGroup.position.set(boss.deskPos.x, 0, boss.deskPos.z);
-	// Executive walnut desk slab & sculpted side panels
-	const bTop = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.065, 2.55), bossWalnutMat);
-	bTop.position.set(0, 0.74, 0);
-	bTop.castShadow = true;
-	bTop.receiveShadow = true;
-	bossDeskGroup.add(bTop);
-	const bBase = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.71, 2.38), bossWalnutMat);
-	bBase.position.set(0.05, 0.355, 0);
-	bBase.castShadow = true;
-	bBase.receiveShadow = true;
-	bossDeskGroup.add(bBase);
-	// Brass inlay strip along front edge facing doorway
-	const bTrim = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.024, 2.56), brassFrameMat);
-	bTrim.position.set(-0.562, 0.74, 0);
-	bossDeskGroup.add(bTrim);
-	// Leather desk blotter pad
-	const blotter = new THREE.Mesh(
-		new THREE.BoxGeometry(0.46, 0.008, 0.82),
-		new THREE.MeshStandardMaterial({ color: 0x11241f, roughness: 0.65 }),
-	);
-	blotter.position.set(0.24, 0.777, 0);
-	bossDeskGroup.add(blotter);
-	// Executive brass banker lamp
-	const bLampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.03, 24), brassFrameMat);
-	bLampBase.position.set(0.26, 0.79, -1.0);
-	bossDeskGroup.add(bLampBase);
-	const bLampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.36, 12), brassFrameMat);
-	bLampStem.position.set(0.26, 0.97, -1.0);
-	bossDeskGroup.add(bLampStem);
-	const bLampShade = new THREE.Mesh(
-		new THREE.BoxGeometry(0.14, 0.08, 0.24),
-		new THREE.MeshStandardMaterial({ color: 0x1b7a53, emissive: 0x3ef0a8, emissiveIntensity: 0.45, roughness: 0.22 }),
-	);
-	bLampShade.position.set(0.22, 1.15, -1.0);
-	bossDeskGroup.add(bLampShade);
+	if (assets.models.bossDesk) {
+		// Blender executive desk: walnut slab, fluted modesty panels, flush blotter and banker's lamp in one GLB.
+		const deskModel = assets.models.bossDesk.scene.clone(true);
+		deskModel.traverse((obj) => {
+			if ((obj as THREE.Mesh).isMesh && obj.name.startsWith("WalnutBody")) {
+				(obj as THREE.Mesh).material = bossWalnutMat;
+			}
+		});
+		bossDeskGroup.add(deskModel);
+	} else {
+		// Executive walnut desk slab & sculpted side panels
+		const bTop = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.065, 2.55), bossWalnutMat);
+		bTop.position.set(0, 0.74, 0);
+		bTop.castShadow = true;
+		bTop.receiveShadow = true;
+		bossDeskGroup.add(bTop);
+		const bBase = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.71, 2.38), bossWalnutMat);
+		bBase.position.set(0.05, 0.355, 0);
+		bBase.castShadow = true;
+		bBase.receiveShadow = true;
+		bossDeskGroup.add(bBase);
+		// Brass inlay strip along front edge facing doorway
+		const bTrim = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.024, 2.56), brassFrameMat);
+		bTrim.position.set(-0.562, 0.74, 0);
+		bossDeskGroup.add(bTrim);
+		// Leather desk blotter pad
+		const blotter = new THREE.Mesh(
+			new THREE.BoxGeometry(0.46, 0.008, 0.82),
+			new THREE.MeshStandardMaterial({ color: 0x11241f, roughness: 0.65 }),
+		);
+		blotter.position.set(0.24, 0.777, 0);
+		bossDeskGroup.add(blotter);
+		// Executive brass banker lamp
+		const bLampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.03, 24), brassFrameMat);
+		bLampBase.position.set(0.26, 0.79, -1.0);
+		bossDeskGroup.add(bLampBase);
+		const bLampStem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.36, 12), brassFrameMat);
+		bLampStem.position.set(0.26, 0.97, -1.0);
+		bossDeskGroup.add(bLampStem);
+		const bLampShade = new THREE.Mesh(
+			new THREE.BoxGeometry(0.14, 0.08, 0.24),
+			new THREE.MeshStandardMaterial({ color: 0x1b7a53, emissive: 0x3ef0a8, emissiveIntensity: 0.45, roughness: 0.22 }),
+		);
+		bLampShade.position.set(0.22, 1.15, -1.0);
+		bossDeskGroup.add(bLampShade);
+	}
 	// Boss chair behind desk
 	if (assets.models.officeChair) {
 		const bChair = assets.models.officeChair.scene.clone(true);
@@ -898,7 +935,6 @@ export function buildArchitecture(
 			if ((obj as THREE.Mesh).isMesh && obj.name.includes("CRT_Screen")) {
 				const m = obj as THREE.Mesh;
 				m.material = mgrScreenMat;
-				m.position.z += 0.024;
 			}
 		});
 		group.add(mgrTerm);
@@ -1029,7 +1065,7 @@ export function buildArchitecture(
 		slot.add(plaque);
 
 		// Actual 3D weapon prop floating slightly angled above cradle / pegboard
-		const wMesh = createWeaponMesh(p.kind);
+		const wMesh = createWeaponMesh(p.kind, assets);
 		if (p.kind === "bat") {
 			wMesh.position.set(-0.28, 0.36, 0);
 			wMesh.rotation.set(Math.PI * 0.42, 0.08, -0.04);
@@ -1039,12 +1075,45 @@ export function buildArchitecture(
 			wMesh.rotation.set(0, Math.PI / 2, 0.06);
 			wMesh.scale.setScalar(1.42);
 		} else {
+			// The Blender sidearm lies in profile along the board (its barrel is local -Z); the
+			// procedural fallback keeps its authored quarter turn.
 			wMesh.position.set(-0.26, 0.36, 0);
-			wMesh.rotation.set(0, Math.PI / 2, 0);
+			wMesh.rotation.set(assets.models.weaponGun ? 0.1 : 0, assets.models.weaponGun ? 0 : Math.PI / 2, 0);
 			wMesh.scale.setScalar(1.95);
 		}
 		slot.add(wMesh);
 		weaponRackMeshes.set(p.kind, wMesh);
+
+		// Brass cradle pegs carry each Blender weapon off the pegboard, so nothing hangs in mid-air.
+		// The hold points are in the GLB mesh frame; a ray from below finds the weapon's underside
+		// there. The procedural fallback keeps its bare cradle.
+		const carried = wMesh.getObjectByName(RACK_PEG_ANCHOR[p.kind]);
+		if (carried) {
+			slot.updateMatrixWorld(true);
+			const boardX = slot.position.x - 0.5;
+			const tipX = new THREE.Box3().setFromObject(wMesh).max.x + 0.014;
+			const ray = new THREE.Raycaster();
+			for (const local of RACK_PEGS[p.kind]) {
+				const at = carried.localToWorld(new THREE.Vector3(...local));
+				ray.set(new THREE.Vector3(at.x, at.y - 0.4, at.z), new THREE.Vector3(0, 1, 0));
+				ray.far = 0.8;
+				const hit = ray.intersectObject(wMesh, true)[0];
+				if (!hit) continue;
+				const len = tipX - boardX;
+				const y = hit.point.y - RACK_PEG_RADIUS - slot.position.y;
+				const z = at.z - slot.position.z;
+				const peg = new THREE.Mesh(new THREE.CylinderGeometry(RACK_PEG_RADIUS, RACK_PEG_RADIUS, len, 12), brassFrameMat);
+				peg.rotation.z = Math.PI / 2;
+				peg.position.set(boardX + len / 2 - slot.position.x, y, z);
+				const tip = new THREE.Mesh(new THREE.SphereGeometry(RACK_PEG_RADIUS * 1.45, 12, 8), brassFrameMat);
+				tip.position.set(tipX - slot.position.x, y + RACK_PEG_RADIUS * 0.6, z);
+				const rose = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.008, 20), brassFrameMat);
+				rose.rotation.z = Math.PI / 2;
+				rose.position.set(-0.496, y, z);
+				peg.castShadow = true;
+				slot.add(peg, tip, rose);
+			}
+		}
 		weaponsGroup.add(slot);
 	}
 	group.add(weaponsGroup);

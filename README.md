@@ -42,7 +42,7 @@ A hyper-realistic, *Severance*-inspired 3D office game plugin for [Pulsar](https
 - **Boss's Office & Physical Work-Folder Delivery**: When an agent finishes (`busy -> idle`), they stand up, carry a 3D manila folder labeled with their summary to the Boss's walnut desk, and set it down. When given another task (`idle -> busy`), they grab their folder and sprint back at `4.6 m/s`.
 - **Manager's Computer (Embedded Pulsar Web UI)**: Walk into the Boss's Office and press `[F]` on the executive terminal to open the real Pulsar Web UI (`/p/web/`) inside the game — safe even when `office` is mounted as the root `/` UI.
 - **Weapons Room & Verbal Firing**: Off the West side of the Reception Lobby sits the **Weapons Room** with a pickable **Walnut Bat**, **Severance Saw**, and **Lumon Sidearm** rendered in first-person viewmodel (`[E]` pick up, `[1/2/3]` switch, `[Q]` holster, `Click` / `[X]` sever agent with stylized spark/paper burst and spatial chime). You can also fire an agent verbally via voice STT or text chat (for example, `"You're fired"` or `"Pack your desk"`).
-- **Hyper-Realistic Rigged Agents**: Seated Microsoft Rocketbox (MIT) office workers with procedural typing cadence, chair swivel, alert hand-waving, look-at head IK, bipedal walking/sprinting locomotion, and real-time jaw-bone lip-sync driven by Web Audio RMS.
+- **Hyper-Realistic Rigged Agents**: Seated Microsoft Rocketbox (MIT) office workers with six baked animation clips (`SeatedTyping`, `SeatedIdle`, `SeatedAlertWave`, `WalkCarryFolder`, `SprintCarryFolder`, `StandAtBossDesk`) crossfaded by a `THREE.AnimationMixer`, plus additive look-at head IK and real-time jaw-bone lip-sync driven by Web Audio RMS.
 - **Pneumatic Inter-Agent Messaging**: Messages between agents fire as glowing brass capsules through overhead glass pneumatic tubes with floating Lumon memo slips.
 - **Spatial Audio & Near-Instant Voice**: HRTF 3D panning with wall occlusion, synthesized Dasher mechanical keystrokes, fluorescent ballast hum, and sentence-pipelined TTS (`Cartesia` / `ElevenLabs` / `OpenAI` / zero-setup macOS `say` / browser fallback) + streaming Web Speech STT.
 
@@ -113,6 +113,19 @@ bun test
 bun run build
 bun run verify:visuals
 ```
+
+### 3D assets
+
+Every GLB in `web/public/models/` is built by the Python scripts in `scripts/blender/` (Blender 5.3, headless):
+
+```bash
+bun run assets                          # props + characters + QA report
+scripts/blender/build_all.sh props      # the ten prop GLBs (scripts/blender/props/*.py)
+scripts/blender/build_all.sh characters # refiner-0..3 and web/src/engine/characterClips.generated.ts
+scripts/blender/build_all.sh qa         # sizes, node names, skin influences, clip smoothness, foot slip
+```
+
+World dimensions that the props, the character clips, and the engine share are in `scripts/blender/lib/specs.py`. The QA step exits non-zero when a model breaks a budget or a clip has a hitch, a knee lock, or foot slip.
 
 ## Publishing from CI
 

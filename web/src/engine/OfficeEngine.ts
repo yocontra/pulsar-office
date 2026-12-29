@@ -213,6 +213,7 @@ export class OfficeEngine {
 			this.scene.environment = this.assets.envMap;
 			this.scene.environmentIntensity = 0.42;
 		}
+		this.weapons.useAssets(this.assets);
 	}
 
 	async init(initialAgents: OfficeAgent[]): Promise<void> {

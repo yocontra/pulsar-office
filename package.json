@@ -73,6 +73,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "verify:visuals": "bun scripts/verify-visuals.ts",
+    "assets": "scripts/blender/build_all.sh",
     "prepublishOnly": "bun run build"
   }
 }

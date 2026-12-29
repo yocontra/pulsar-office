@@ -4,3 +4,5 @@ dist/
 *.log
 tmp-captures/
 assets-src/raw/
+
+__pycache__/

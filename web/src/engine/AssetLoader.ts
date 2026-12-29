@@ -19,6 +19,10 @@ export interface OfficeAssets {
 		severanceDoor: GLTF | null;
 		lumonDrop: GLTF | null;
 		receptionDesk: GLTF | null;
+		bossDesk: GLTF | null;
+		weaponBat: GLTF | null;
+		weaponSaw: GLTF | null;
+		weaponGun: GLTF | null;
 		refiners: Array<GLTF | null>;
 	};
 	textures: {
@@ -67,7 +71,8 @@ export async function loadOfficeAssets(
 	const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
 	let completed = 0;
-	const total = 22;
+	// 1 HDRI + 14 GLBs + 5 PBR texture sets + 3 paintings
+	const total = 23;
 	const tick = (label: string) => {
 		completed++;
 		onProgress?.(Math.min(100, Math.round((completed / total) * 100)), label);
@@ -141,6 +146,10 @@ export async function loadOfficeAssets(
 		severanceDoor,
 		lumonDrop,
 		receptionDesk,
+		bossDesk,
+		weaponBat,
+		weaponSaw,
+		weaponGun,
 		refiner0,
 		refiner1,
 		refiner2,
@@ -161,6 +170,10 @@ export async function loadOfficeAssets(
 		loadGlb("models/severance-door.glb"),
 		loadGlb("models/lumon-drop.glb"),
 		loadGlb("models/reception-desk.glb"),
+		loadGlb("models/boss-desk.glb"),
+		loadGlb("models/weapon-bat.glb"),
+		loadGlb("models/weapon-saw.glb"),
+		loadGlb("models/weapon-gun.glb"),
 		loadGlb("models/refiner-0.glb"),
 		loadGlb("models/refiner-1.glb"),
 		loadGlb("models/refiner-2.glb"),
@@ -195,6 +208,10 @@ export async function loadOfficeAssets(
 			severanceDoor,
 			lumonDrop,
 			receptionDesk,
+			bossDesk,
+			weaponBat,
+			weaponSaw,
+			weaponGun,
 			refiners: [refiner0, refiner1, refiner2, refiner3],
 		},
 		textures: {

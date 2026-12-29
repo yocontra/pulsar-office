@@ -1,5 +1,26 @@
 import * as THREE from "three";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
+import type { OfficeAssets } from "./AssetLoader.ts";
+
+const WEAPON_KINDS: WeaponKind[] = ["bat", "saw", "gun"];
+
+/**
+ * Offset from each Blender GLB origin to the frame the procedural meshes use, so the rack
+ * and first-person pose tables below serve both. The bat GLB has its origin at the centre
+ * of the grip; the procedural bat origin is 0.21 m above that, at the top of the grip.
+ */
+const GLB_FRAME_OFFSET: Record<WeaponKind, [number, number, number]> = {
+	bat: [0, -0.21, 0],
+	saw: [0, 0, 0],
+	gun: [0, 0, 0],
+};
+
+/** First-person rest pose per weapon (camera space). */
+const VIEW_POSE: Record<WeaponKind, { pos: [number, number, number]; rot: [number, number, number]; scale: number }> = {
+	bat: { pos: [0.30, -0.26, -0.48], rot: [0.28, -0.24, 0.16], scale: 0.92 },
+	saw: { pos: [0.27, -0.2, -0.64], rot: [0.05, Math.PI * 0.48, -0.06], scale: 0.9 },
+	gun: { pos: [0.24, -0.21, -0.42], rot: [0.02, 0.04, 0], scale: 1.05 },
+};
 
 /** Build a turned walnut baseball bat with ribbed leather grip and brass end cap. */
 export function createBatMesh(): THREE.Group {
@@ -234,10 +255,26 @@ export function createGunMesh(): THREE.Group {
 	return g;
 }
 
-export function createWeaponMesh(kind: WeaponKind): THREE.Group {
+function createProceduralWeaponMesh(kind: WeaponKind): THREE.Group {
 	if (kind === "bat") return createBatMesh();
 	if (kind === "saw") return createSawMesh();
 	return createGunMesh();
+}
+
+/**
+ * Weapon prop in the shared weapon frame (bat along +Y, saw blade along +X with teeth on -Y,
+ * gun muzzle toward -Z). Uses the Blender GLB when it loaded and the procedural mesh otherwise.
+ */
+export function createWeaponMesh(kind: WeaponKind, assets?: OfficeAssets | null): THREE.Group {
+	const gltf =
+		kind === "bat" ? assets?.models.weaponBat : kind === "saw" ? assets?.models.weaponSaw : assets?.models.weaponGun;
+	if (!gltf) return createProceduralWeaponMesh(kind);
+	const g = new THREE.Group();
+	g.name = `Weapon_${kind}`;
+	const model = gltf.scene.clone(true);
+	model.position.set(...GLB_FRAME_OFFSET[kind]);
+	g.add(model);
+	return g;
 }
 
 interface BurstParticle {
@@ -292,29 +329,13 @@ export class WeaponSystem {
 		this.fxGroup.name = "SeveranceFX";
 		this.scene.add(this.fxGroup);
 
+		// Procedural meshes first: the GLBs arrive later through useAssets().
 		this.models = {
-			bat: createBatMesh(),
-			saw: createSawMesh(),
-			gun: createGunMesh(),
+			bat: createProceduralWeaponMesh("bat"),
+			saw: createProceduralWeaponMesh("saw"),
+			gun: createProceduralWeaponMesh("gun"),
 		};
-
-		// Set natural first-person viewmodel poses
-		this.models.bat.position.set(0.30, -0.26, -0.48);
-		this.models.bat.rotation.set(0.28, -0.24, 0.16);
-		this.models.bat.scale.setScalar(0.92);
-
-		this.models.saw.position.set(0.28, -0.24, -0.46);
-		this.models.saw.rotation.set(0.05, Math.PI * 0.48, -0.06);
-		this.models.saw.scale.setScalar(0.9);
-
-		this.models.gun.position.set(0.24, -0.21, -0.42);
-		this.models.gun.rotation.set(0.02, 0.04, 0);
-		this.models.gun.scale.setScalar(1.05);
-
-		for (const k of ["bat", "saw", "gun"] as WeaponKind[]) {
-			this.models[k].visible = false;
-			this.viewRoot.add(this.models[k]);
-		}
+		for (const k of WEAPON_KINDS) this.mountViewModel(k, this.models[k]);
 
 		this.muzzleLight = new THREE.PointLight(0xffd28a, 0, 5.5, 1.8);
 		this.muzzleLight.position.set(0.24, -0.14, -0.72);
@@ -329,6 +350,31 @@ export class WeaponSystem {
 		);
 	}
 
+	private mountViewModel(kind: WeaponKind, model: THREE.Group): void {
+		const pose = VIEW_POSE[kind];
+		model.position.set(...pose.pos);
+		model.rotation.set(...pose.rot);
+		model.scale.setScalar(pose.scale);
+		model.visible = this.equipped === kind;
+		// A viewmodel sits a few centimetres from the eye; its shadow on the room reads as a glitch.
+		model.traverse((obj) => {
+			obj.castShadow = false;
+			obj.frustumCulled = false;
+		});
+		this.models[kind] = model;
+		this.viewRoot.add(model);
+	}
+
+	/** Swap in the Blender weapon GLBs once assets have loaded (procedural meshes stay if one is missing). */
+	useAssets(assets: OfficeAssets): void {
+		for (const k of WEAPON_KINDS) {
+			const hasGlb = k === "bat" ? assets.models.weaponBat : k === "saw" ? assets.models.weaponSaw : assets.models.weaponGun;
+			if (!hasGlb) continue;
+			this.viewRoot.remove(this.models[k]);
+			this.mountViewModel(k, createWeaponMesh(k, assets));
+		}
+	}
+
 	pickup(kind: WeaponKind): void {
 		this.inventory.add(kind);
 		this.equip(kind);
@@ -340,7 +386,7 @@ export class WeaponSystem {
 		}
 		this.equipped = kind;
 		this.attackTimer = 0;
-		for (const k of ["bat", "saw", "gun"] as WeaponKind[]) {
+		for (const k of WEAPON_KINDS) {
 			this.models[k].visible = k === kind;
 		}
 	}
@@ -418,17 +464,21 @@ export class WeaponSystem {
 		}
 		const swing = Math.sin(p * Math.PI);
 
+		// Attack motion is an offset from the rest pose in VIEW_POSE.
 		if (this.equipped === "bat") {
-			this.models.bat.position.set(0.30 + swayX - swing * 0.18, -0.26 + swayY + swing * 0.06, -0.48 - swing * 0.08);
-			this.models.bat.rotation.set(0.28 + swing * 0.65, -0.24 + swing * 0.85, 0.16 + swing * 0.92);
+			const { pos, rot } = VIEW_POSE.bat;
+			this.models.bat.position.set(pos[0] + swayX - swing * 0.18, pos[1] + swayY + swing * 0.06, pos[2] - swing * 0.08);
+			this.models.bat.rotation.set(rot[0] + swing * 0.65, rot[1] + swing * 0.85, rot[2] + swing * 0.92);
 		} else if (this.equipped === "saw") {
+			const { pos, rot } = VIEW_POSE.saw;
 			const buzz = this.attackTimer > 0 ? Math.sin(elapsed * 72) * 0.012 : 0;
-			this.models.saw.position.set(0.28 + swayX - swing * 0.06, -0.24 + swayY + buzz, -0.46 - swing * 0.22);
-			this.models.saw.rotation.set(0.05 - swing * 0.12, Math.PI * 0.48, -0.06 + buzz * 1.6);
+			this.models.saw.position.set(pos[0] + swayX - swing * 0.06, pos[1] + swayY + buzz, pos[2] - swing * 0.22);
+			this.models.saw.rotation.set(rot[0] - swing * 0.12, rot[1], rot[2] + buzz * 1.6);
 		} else if (this.equipped === "gun") {
+			const { pos, rot } = VIEW_POSE.gun;
 			const kick = Math.sin(Math.min(1, p * 1.8) * Math.PI);
-			this.models.gun.position.set(0.24 + swayX, -0.21 + swayY + kick * 0.025, -0.42 + kick * 0.075);
-			this.models.gun.rotation.set(0.02 + kick * 0.34, 0.04, kick * 0.06);
+			this.models.gun.position.set(pos[0] + swayX, pos[1] + swayY + kick * 0.025, pos[2] + kick * 0.075);
+			this.models.gun.rotation.set(rot[0] + kick * 0.34, rot[1], rot[2] + kick * 0.06);
 		}
 
 		if (this.muzzleFlash > 0) {

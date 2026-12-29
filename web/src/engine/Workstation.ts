@@ -575,7 +575,6 @@ export function buildWorkstations(
 						(obj as THREE.Mesh).material = crtMat;
 						(obj as THREE.Mesh).castShadow = false;
 						(obj as THREE.Mesh).receiveShadow = false;
-						obj.position.z += 0.024;
 					}
 					obj.userData = { deskKey: slot.key, interactType: "terminal" };
 				});
