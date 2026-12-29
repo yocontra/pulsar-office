@@ -71,8 +71,8 @@ export async function loadOfficeAssets(
 	const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
 	let completed = 0;
-	// 1 HDRI + 14 GLBs + 5 PBR texture sets + 3 paintings
-	const total = 23;
+	// 1 HDRI + 13 GLBs + 5 PBR texture sets + 3 paintings
+	const total = 22;
 	const tick = (label: string) => {
 		completed++;
 		onProgress?.(Math.min(100, Math.round((completed / total) * 100)), label);
@@ -143,7 +143,6 @@ export async function loadOfficeAssets(
 		dasherTerminal,
 		diamondDesk,
 		officeChair,
-		severanceDoor,
 		lumonDrop,
 		receptionDesk,
 		bossDesk,
@@ -167,7 +166,6 @@ export async function loadOfficeAssets(
 		loadGlb("models/dasher-terminal.glb"),
 		loadGlb("models/diamond-desk.glb"),
 		loadGlb("models/office-chair.glb"),
-		loadGlb("models/severance-door.glb"),
 		loadGlb("models/lumon-drop.glb"),
 		loadGlb("models/reception-desk.glb"),
 		loadGlb("models/boss-desk.glb"),
@@ -205,7 +203,7 @@ export async function loadOfficeAssets(
 			dasherTerminal,
 			diamondDesk,
 			officeChair,
-			severanceDoor,
+			severanceDoor: null,
 			lumonDrop,
 			receptionDesk,
 			bossDesk,

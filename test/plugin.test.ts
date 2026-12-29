@@ -250,4 +250,39 @@ describe("pulsar-office plugin", () => {
 		expect(snap.agents[0]?.subagentsRunning).toBe(2);
 		expect(snap.agents[0]?.subagents).toBeUndefined();
 	});
+
+	it("rolls up active /sub: records into parent agents and excludes idle or offline ones", async () => {
+		const rawAgents = [
+			{ id: "codex:p1", name: "Lead", harness: "codex", status: "busy", cwd: null, project: "P", branch: null, tags: [], activity: "Coordinating", lastSeen: 0 },
+			{ id: "codex:p1/sub:s-busy", name: "Carver", harness: "codex", status: "busy", cwd: null, project: null, branch: null, tags: [], activity: "Auditing", lastSeen: 0 },
+			{ id: "codex:p1/sub:s-idle", name: "OldSub", harness: "codex", status: "idle", cwd: null, project: "P", branch: null, tags: [], activity: "Done", lastSeen: 0 },
+			{ id: "claude:gone", name: "Exited", harness: "claude", status: "offline", cwd: null, project: "P", branch: null, tags: [], activity: null, lastSeen: 0 },
+		];
+		const fakeCtx = {
+			machine: "test",
+			machineId: "m1",
+			version: "0.1.0",
+			config: {},
+			storage: {
+				readJson: async () => ({ desks: {} }),
+				writeJson: async () => {},
+			},
+			http: { emit: () => {} },
+			pulsar: {
+				agents: {
+					list: () => rawAgents,
+					get: () => undefined,
+				},
+			},
+		};
+		const store = new OfficeStateStore(
+			fakeCtx as never,
+			new VoiceEngine({ ttsProvider: "browser" }, {}),
+			new ArtifactStore(),
+		);
+		const snap = await store.snapshot();
+		expect(snap.agents.map((a) => a.id)).toEqual(["codex:p1"]);
+		expect(snap.agents[0]?.subagentsRunning).toBe(1);
+		expect(snap.agents[0]?.subagents?.map((s) => s.role)).toEqual(["Carver"]);
+	});
 });

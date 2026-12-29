@@ -438,6 +438,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 	const group = new THREE.Group();
 	group.name = "LumonAgents";
 	const actors = new Map<string, AgentActor>();
+	let mixerFrame = 0;
 
 	// Reusable temp math objects (zero per-frame GC allocations!)
 	const tmpVec = new THREE.Vector3();
@@ -970,6 +971,7 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 	) => {
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);
 		const lookBlend = 1 - Math.exp(-dt * 7);
+		mixerFrame++;
 
 		for (const actor of actors.values()) {
 			const agent = agentsById.get(actor.agentId);
@@ -1120,10 +1122,15 @@ export function buildAgentCharacters(assets: OfficeAssets): AgentCharacterSystem
 					else if (desired === "SprintCarryFolder") action.timeScale = speed > 0 ? speed / CHARACTER_CLIPS.sprintSpeed : 1;
 
 					// Remove last frame's additive layer, advance the clips, remember the clean pose
-					for (const lb of actor.lookBones) lb.bone.quaternion.copy(lb.clean);
-					actor.mixer.update(dt);
-					for (const lb of actor.lookBones) lb.clean.copy(lb.bone.quaternion);
-					actor.root.updateMatrixWorld(true);
+					// Throttle distant (>20m) seated idle/typing agents to every 2nd frame
+					const throttleMixer = isSeated && !isMoving && !isInMeeting && dist > 20;
+					const stepMixer = !throttleMixer || (mixerFrame & 1) === 0;
+					if (stepMixer) {
+						for (const lb of actor.lookBones) lb.bone.quaternion.copy(lb.clean);
+						actor.mixer.update(throttleMixer ? dt * 2 : dt);
+						for (const lb of actor.lookBones) lb.clean.copy(lb.bone.quaternion);
+						actor.root.updateMatrixWorld(true);
+					}
 
 					const head = getBone(actor.bones, "Bip01 Head");
 					if (wantsLook && !isMoving && head) {

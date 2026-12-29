@@ -55,13 +55,14 @@ try {
 
 	const gpuArgs =
 		process.platform === "darwin"
-			? ["--use-gl=angle", "--use-angle=metal", "--ignore-gpu-blocklist", "--no-sandbox"]
+			? ["--use-gl=angle", "--use-angle=metal", "--ignore-gpu-blocklist", "--no-sandbox", "--mute-audio"]
 			: [
 					"--use-gl=angle",
 					"--use-angle=swiftshader",
 					"--enable-unsafe-swiftshader",
 					"--ignore-gpu-blocklist",
 					"--no-sandbox",
+					"--mute-audio",
 				];
 	const browser = await chromium.launch({
 		headless: true,

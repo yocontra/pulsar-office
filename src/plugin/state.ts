@@ -284,6 +284,7 @@ export class OfficeStateStore {
 	}
 
 	recordStatusTransition(agentId: string, from: string, to: string, at = Date.now()): void {
+		if (agentId.includes("/sub:")) return;
 		const normFrom = normalizeStatus(from);
 		const normTo = normalizeStatus(to);
 		const agent = this.ctx.pulsar.agents.get(agentId);
@@ -349,11 +350,50 @@ export class OfficeStateStore {
 	}
 
 	async snapshot(): Promise<OfficeStateSnapshot> {
-		const list = this.ctx.pulsar.agents.list("*", false);
+		const rawList = this.ctx.pulsar.agents.list("*", false);
+		const topLevel: PluginAgentSummary[] = [];
+		const activeSubsByParent = new Map<string, OfficeSubagentItem[]>();
+		for (const a of rawList) {
+			const subIdx = a.id.indexOf("/sub:");
+			if (subIdx !== -1) {
+				const st = this.attention.has(a.id) ? "needs-you" : normalizeStatus(a.status);
+				if (st !== "busy" && st !== "needs-you") continue;
+				const parentId = a.id.slice(0, subIdx);
+				let bucket = activeSubsByParent.get(parentId);
+				if (!bucket) {
+					bucket = [];
+					activeSubsByParent.set(parentId, bucket);
+				}
+				bucket.push({
+					id: a.id,
+					role: a.name || "Subagent",
+					label: a.activity || a.project || "Working",
+					status: "running",
+				});
+				continue;
+			}
+			const norm = normalizeStatus(a.status);
+			if (norm === "offline") continue;
+			topLevel.push(a);
+		}
 		const usedVoices = new Set<string>();
 		const agents = await Promise.all(
-			list.map(async (a) => {
+			topLevel.map(async (a) => {
 				const mapped = this.mapAgent(a, usedVoices);
+				const liveSubs = activeSubsByParent.get(a.id) ?? [];
+				const eventSubs = mapped.subagents ?? [];
+				if (liveSubs.length > 0 || eventSubs.length > 0) {
+					const merged: OfficeSubagentItem[] = [];
+					const seen = new Set<string>();
+					for (const item of [...liveSubs, ...eventSubs]) {
+						if (seen.has(item.id)) continue;
+						seen.add(item.id);
+						merged.push(item);
+						if (merged.length >= 6) break;
+					}
+					mapped.subagentsRunning = Math.max(mapped.subagentsRunning, liveSubs.length, merged.length);
+					mapped.subagents = merged;
+				}
 				const board = await this.artifacts.resolveForAgent(a.id, a.cwd, a.activity);
 				if (board) mapped.workBoard = board;
 				return mapped;

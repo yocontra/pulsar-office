@@ -20,7 +20,7 @@ export class SpatialAudio {
 	private activeSources = new Set<AudioNode>();
 	private muted = false;
 	private started = false;
-	private volume = 0.85;
+	private volume = 0.35;
 	private currentSpeakingId: string | null = null;
 	private currentVoiceSource: AudioBufferSourceNode | null = null;
 
@@ -39,7 +39,14 @@ export class SpatialAudio {
 			this.ctx = new Ctor();
 			this.master = this.ctx.createGain();
 			this.master.gain.value = this.muted ? 0 : this.volume;
-			this.master.connect(this.ctx.destination);
+			const compressor = this.ctx.createDynamicsCompressor();
+			compressor.threshold.value = -14;
+			compressor.knee.value = 12;
+			compressor.ratio.value = 12;
+			compressor.attack.value = 0.002;
+			compressor.release.value = 0.12;
+			this.master.connect(compressor);
+			compressor.connect(this.ctx.destination);
 			this.startAmbience();
 			this.started = true;
 		}
@@ -58,7 +65,7 @@ export class SpatialAudio {
 	private startAmbience(): void {
 		if (!this.ctx || !this.master) return;
 		const g = this.ctx.createGain();
-		g.gain.value = 0.032;
+		g.gain.value = 0.014;
 		g.connect(this.master);
 		this.ambienceGain = g;
 
@@ -130,10 +137,10 @@ export class SpatialAudio {
 		if (!ch) {
 			const panner = this.ctx.createPanner();
 			panner.panningModel = "HRTF";
-			panner.distanceModel = "inverse";
-			panner.refDistance = 1.6;
-			panner.maxDistance = 32;
-			panner.rolloffFactor = 1.35;
+			panner.distanceModel = "linear";
+			panner.refDistance = 1.2;
+			panner.maxDistance = 24;
+			panner.rolloffFactor = 1.0;
 
 			const filter = this.ctx.createBiquadFilter();
 			filter.type = "lowpass";
@@ -182,7 +189,7 @@ export class SpatialAudio {
 	/** Heavy vintage Data General Dasher D2 mechanical keystroke synthesized spatially. */
 	playKeystroke(agentId: string, pos: Vec3, distanceToPlayer: number): void {
 		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
-		if (distanceToPlayer > 14 || this.activeSources.size > 16) return;
+		if (distanceToPlayer > 14 || this.activeSources.size > 8) return;
 		const ch = this.ensureChannel(agentId, pos);
 		if (!ch) return;
 		const now = this.ctx.currentTime;
@@ -196,7 +203,7 @@ export class SpatialAudio {
 		click.frequency.setValueAtTime(pitch, now);
 		click.frequency.exponentialRampToValueAtTime(170, now + 0.022);
 		const cGain = this.ctx.createGain();
-		const vol = 0.09 * (0.7 + Math.random() * 0.5);
+		const vol = 0.032 * (0.7 + Math.random() * 0.5);
 		cGain.gain.setValueAtTime(vol, now);
 		cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
 		click.connect(cGain);
@@ -213,7 +220,7 @@ export class SpatialAudio {
 			thock.frequency.setValueAtTime(145, now);
 			thock.frequency.exponentialRampToValueAtTime(58, now + 0.048);
 			const tGain = this.ctx.createGain();
-			tGain.gain.setValueAtTime(0.075, now);
+			tGain.gain.setValueAtTime(0.028, now);
 			tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
 			thock.connect(tGain);
 			tGain.connect(ch.filter);
@@ -259,11 +266,14 @@ export class SpatialAudio {
 		const src = this.ctx.createBufferSource();
 		src.buffer = decoded;
 		src.playbackRate.value = Math.max(0.92, Math.min(1.08, pitchRate));
-		src.connect(ch.analyser);
+		const voiceGain = this.ctx.createGain();
+		voiceGain.gain.value = 0.65;
+		src.connect(voiceGain);
+		voiceGain.connect(ch.analyser);
 
 		// Slight ducking of ambient hum during voice
 		if (this.ambienceGain) {
-			this.ambienceGain.gain.setTargetAtTime(0.014, this.ctx.currentTime, 0.08);
+			this.ambienceGain.gain.setTargetAtTime(0.006, this.ctx.currentTime, 0.08);
 		}
 		ch.speaking = true;
 		this.currentSpeakingId = agentId;
@@ -277,7 +287,7 @@ export class SpatialAudio {
 					this.currentVoiceSource = null;
 				}
 				if (this.ambienceGain && this.ctx) {
-					this.ambienceGain.gain.setTargetAtTime(0.032, this.ctx.currentTime, 0.25);
+					this.ambienceGain.gain.setTargetAtTime(0.014, this.ctx.currentTime, 0.25);
 				}
 				resolve();
 			};
@@ -317,7 +327,10 @@ export class SpatialAudio {
 		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
 		const panner = this.ctx.createPanner();
 		panner.panningModel = "HRTF";
-		panner.refDistance = 3.0;
+		panner.distanceModel = "linear";
+		panner.refDistance = 1.2;
+		panner.maxDistance = 24;
+		panner.rolloffFactor = 1.0;
 		panner.positionX.value = pos.x;
 		panner.positionY.value = pos.y;
 		panner.positionZ.value = pos.z;
@@ -332,7 +345,7 @@ export class SpatialAudio {
 			const g = this.ctx!.createGain();
 			const t0 = now + idx * 0.16;
 			g.gain.setValueAtTime(0.001, t0);
-			g.gain.linearRampToValueAtTime(0.08, t0 + 0.02);
+			g.gain.linearRampToValueAtTime(0.045, t0 + 0.02);
 			g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.55);
 			osc.connect(g);
 			g.connect(panner);
@@ -361,12 +374,16 @@ export class SpatialAudio {
 		bp.frequency.exponentialRampToValueAtTime(420, now + 0.48);
 		bp.Q.value = 1.4;
 		const g = this.ctx.createGain();
-		g.gain.value = 0.14;
+		g.gain.value = 0.05;
 		const p = this.ctx.createPanner();
+		p.panningModel = "HRTF";
+		p.distanceModel = "linear";
+		p.refDistance = 1.2;
+		p.maxDistance = 24;
+		p.rolloffFactor = 1.0;
 		p.positionX.value = pos.x;
 		p.positionY.value = pos.y;
 		p.positionZ.value = pos.z;
-		p.refDistance = 4.0;
 		src.connect(bp);
 		bp.connect(g);
 		g.connect(p);
@@ -382,7 +399,7 @@ export class SpatialAudio {
 		osc.frequency.setValueAtTime(78 + Math.random() * 14, now);
 		osc.frequency.exponentialRampToValueAtTime(34, now + 0.08);
 		const g = this.ctx.createGain();
-		g.gain.setValueAtTime(0.055, now);
+		g.gain.setValueAtTime(0.025, now);
 		g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
 		osc.connect(g);
 		g.connect(this.master);
@@ -395,10 +412,13 @@ export class SpatialAudio {
 		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
 		const panner = this.ctx.createPanner();
 		panner.panningModel = "HRTF";
+		panner.distanceModel = "linear";
+		panner.refDistance = 1.2;
+		panner.maxDistance = 24;
+		panner.rolloffFactor = 1.0;
 		panner.positionX.value = pos.x;
 		panner.positionY.value = pos.y;
 		panner.positionZ.value = pos.z;
-		panner.refDistance = 3.0;
 		panner.connect(this.master);
 		const now = this.ctx.currentTime;
 		const osc = this.ctx.createOscillator();
@@ -406,7 +426,7 @@ export class SpatialAudio {
 		osc.frequency.setValueAtTime(165, now);
 		osc.frequency.exponentialRampToValueAtTime(52, now + 0.09);
 		const g = this.ctx.createGain();
-		g.gain.setValueAtTime(0.16, now);
+		g.gain.setValueAtTime(0.055, now);
 		g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
 		osc.connect(g);
 		g.connect(panner);
@@ -425,7 +445,7 @@ export class SpatialAudio {
 			osc.frequency.setValueAtTime(f, now + idx * 0.045);
 			osc.frequency.exponentialRampToValueAtTime(f * 1.35, now + idx * 0.045 + 0.06);
 			const g = this.ctx!.createGain();
-			g.gain.setValueAtTime(0.09, now + idx * 0.045);
+			g.gain.setValueAtTime(0.04, now + idx * 0.045);
 			g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.045 + 0.08);
 			osc.connect(g);
 			g.connect(this.master!);
@@ -452,7 +472,7 @@ export class SpatialAudio {
 			bp.frequency.setValueAtTime(420, now);
 			bp.frequency.exponentialRampToValueAtTime(160, now + 0.2);
 			const g = this.ctx.createGain();
-			g.gain.value = 0.22;
+			g.gain.value = 0.085;
 			src.connect(bp);
 			bp.connect(g);
 			g.connect(this.master);
@@ -468,7 +488,7 @@ export class SpatialAudio {
 			lp.frequency.value = 1100;
 			const g = this.ctx.createGain();
 			g.gain.setValueAtTime(0.001, now);
-			g.gain.linearRampToValueAtTime(0.11, now + 0.04);
+			g.gain.linearRampToValueAtTime(0.05, now + 0.04);
 			g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
 			osc.connect(lp);
 			lp.connect(g);
@@ -490,7 +510,7 @@ export class SpatialAudio {
 			lp.frequency.setValueAtTime(2800, now);
 			lp.frequency.exponentialRampToValueAtTime(340, now + 0.15);
 			const g = this.ctx.createGain();
-			g.gain.value = 0.28;
+			g.gain.value = 0.1;
 			src.connect(lp);
 			lp.connect(g);
 			g.connect(this.master);
@@ -501,7 +521,7 @@ export class SpatialAudio {
 			thump.frequency.setValueAtTime(190, now);
 			thump.frequency.exponentialRampToValueAtTime(42, now + 0.12);
 			const tg = this.ctx.createGain();
-			tg.gain.setValueAtTime(0.24, now);
+			tg.gain.setValueAtTime(0.08, now);
 			tg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
 			thump.connect(tg);
 			tg.connect(this.master);
@@ -515,7 +535,10 @@ export class SpatialAudio {
 		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
 		const panner = this.ctx.createPanner();
 		panner.panningModel = "HRTF";
-		panner.refDistance = 3.0;
+		panner.distanceModel = "linear";
+		panner.refDistance = 1.2;
+		panner.maxDistance = 24;
+		panner.rolloffFactor = 1.0;
 		panner.positionX.value = pos.x;
 		panner.positionY.value = pos.y;
 		panner.positionZ.value = pos.z;
@@ -530,7 +553,7 @@ export class SpatialAudio {
 			osc.frequency.setValueAtTime(freq, t0);
 			const g = this.ctx!.createGain();
 			g.gain.setValueAtTime(0.001, t0);
-			g.gain.linearRampToValueAtTime(0.11, t0 + 0.015);
+			g.gain.linearRampToValueAtTime(0.05, t0 + 0.015);
 			g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.35);
 			osc.connect(g);
 			g.connect(panner);
@@ -543,7 +566,7 @@ export class SpatialAudio {
 		crt.frequency.setValueAtTime(1400, now);
 		crt.frequency.exponentialRampToValueAtTime(120, now + 0.42);
 		const cg = this.ctx.createGain();
-		cg.gain.setValueAtTime(0.035, now);
+		cg.gain.setValueAtTime(0.016, now);
 		cg.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
 		crt.connect(cg);
 		cg.connect(panner);

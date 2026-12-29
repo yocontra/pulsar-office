@@ -68,7 +68,16 @@ export class OfficeEngine {
 	private tubes: PneumaticTubeSystem | null = null;
 	private weapons: WeaponSystem;
 	private dynamicKeyLights: THREE.DirectionalLight[] = [];
-	private fillLights: Array<{ light: THREE.PointLight; x: number; z: number }> = [];
+	private pooledFillLights: THREE.PointLight[] = [];
+	private fillAnchors: Array<{
+		x: number;
+		y: number;
+		z: number;
+		color: number;
+		intensity: number;
+		distance: number;
+		decay: number;
+	}> = [];
 	private agentsById = new Map<string, OfficeAgent>();
 	private bossFolders: BossFolderItem[] = [];
 	private handoffs: HandoffLink[] = [];
@@ -85,6 +94,9 @@ export class OfficeEngine {
 	private lastRoomStructureKey = "";
 	private fpsSmooth = 60;
 	private frameMsSmooth = 16.6;
+	private frameCounter = 0;
+	private lastDrawCalls = 0;
+	private lastTriangles = 0;
 	private readonly container: HTMLElement;
 	private readonly callbacks: EngineCallbacks;
 	private resizeObserver: ResizeObserver;
@@ -99,7 +111,7 @@ export class OfficeEngine {
 		this.renderer = new THREE.WebGLRenderer({
 			antialias: false,
 			powerPreference: "high-performance",
-			preserveDrawingBuffer: true,
+			preserveDrawingBuffer: false,
 		});
 		this.renderer.setPixelRatio(window.devicePixelRatio);
 		this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
@@ -107,7 +119,9 @@ export class OfficeEngine {
 		this.renderer.toneMappingExposure = 0.80;
 		this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 		this.renderer.shadowMap.enabled = true;
+		this.renderer.shadowMap.autoUpdate = false;
 		this.renderer.shadowMap.type = THREE.PCFShadowMap;
+		this.renderer.info.autoReset = false;
 		this.renderer.domElement.className = "office-canvas";
 		container.appendChild(this.renderer.domElement);
 
@@ -191,6 +205,14 @@ export class OfficeEngine {
 		const lobbyFill = new THREE.PointLight(0xeef9f6, 11.5, 16, 1.5);
 		lobbyFill.position.set(0, 3.05, 0.5);
 		this.scene.add(lobbyFill);
+
+		// Fixed pool of 4 room/corridor fill lights (always visible to prevent shader recompiles!)
+		for (let i = 0; i < 4; i++) {
+			const p = new THREE.PointLight(0xf3faf7, 0, 16, 1.35);
+			p.visible = true;
+			this.scene.add(p);
+			this.pooledFillLights.push(p);
+		}
 
 		this.resizeObserver = new ResizeObserver(() => this.handleResize());
 		this.resizeObserver.observe(container);
@@ -344,36 +366,62 @@ export class OfficeEngine {
 		}
 		this.scene.add(this.arch.group);
 
-		this.fillLights = [];
-		// Add crisp warm-neutral indoor ceiling fill light inside every project room + Boss's Office
+		// Record room/corridor fill anchors and drive them through the 4 pooled PointLights
+		this.fillAnchors = [];
 		for (const room of layout.rooms) {
-			const rLight = new THREE.PointLight(0xf3faf7, 13.5, 16.5, 1.35);
-			rLight.position.set(room.center.x, room.ceilingY - 0.35, room.center.z);
-			this.arch.group.add(rLight);
-			this.fillLights.push({ light: rLight, x: room.center.x, z: room.center.z });
+			this.fillAnchors.push({
+				x: room.center.x,
+				y: room.ceilingY - 0.35,
+				z: room.center.z,
+				color: 0xf3faf7,
+				intensity: 13.5,
+				distance: 16.5,
+				decay: 1.35,
+			});
 		}
-		const bossLight = new THREE.PointLight(0xfff4df, 12.5, 14, 1.35);
-		bossLight.position.set(layout.bossOffice.center.x, layout.bossOffice.ceilingY - 0.35, layout.bossOffice.center.z);
-		this.arch.group.add(bossLight);
-		this.fillLights.push({ light: bossLight, x: layout.bossOffice.center.x, z: layout.bossOffice.center.z });
-		const armoryLight = new THREE.PointLight(0xffe6cc, 13.5, 14, 1.35);
-		armoryLight.position.set(layout.weaponsRoom.center.x, layout.weaponsRoom.ceilingY - 0.35, layout.weaponsRoom.center.z);
-		this.arch.group.add(armoryLight);
-		this.fillLights.push({ light: armoryLight, x: layout.weaponsRoom.center.x, z: layout.weaponsRoom.center.z });
-		const confLight = new THREE.PointLight(0xf3faf6, 15.0, 18, 1.25);
-		confLight.position.set(layout.conferenceRoom.center.x, layout.conferenceRoom.ceilingY - 0.3, layout.conferenceRoom.center.z);
-		this.arch.group.add(confLight);
-		this.fillLights.push({ light: confLight, x: layout.conferenceRoom.center.x, z: layout.conferenceRoom.center.z });
-		// Corridor clean white fluorescent fills spaced evenly (subtle so crimson alert beacons pop!)
+		this.fillAnchors.push({
+			x: layout.bossOffice.center.x,
+			y: layout.bossOffice.ceilingY - 0.35,
+			z: layout.bossOffice.center.z,
+			color: 0xfff4df,
+			intensity: 12.5,
+			distance: 14,
+			decay: 1.35,
+		});
+		this.fillAnchors.push({
+			x: layout.weaponsRoom.center.x,
+			y: layout.weaponsRoom.ceilingY - 0.35,
+			z: layout.weaponsRoom.center.z,
+			color: 0xffe6cc,
+			intensity: 13.5,
+			distance: 14,
+			decay: 1.35,
+		});
+		this.fillAnchors.push({
+			x: layout.conferenceRoom.center.x,
+			y: layout.conferenceRoom.ceilingY - 0.3,
+			z: layout.conferenceRoom.center.z,
+			color: 0xf3faf6,
+			intensity: 15.0,
+			distance: 18,
+			decay: 1.25,
+		});
 		const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
 		const corrLights = Math.max(2, Math.ceil(corrLen / 6.5));
 		for (let i = 0; i < corrLights; i++) {
 			const cz = layout.corridor.maxZ - 2.8 - i * (corrLen / corrLights);
-			const cLight = new THREE.PointLight(0xf2f8fa, 5.4, 10.5, 1.6);
-			cLight.position.set(0, layout.corridor.ceilingY - 0.25, cz);
-			this.arch.group.add(cLight);
-			this.fillLights.push({ light: cLight, x: 0, z: cz });
+			this.fillAnchors.push({
+				x: 0,
+				y: layout.corridor.ceilingY - 0.25,
+				z: cz,
+				color: 0xf2f8fa,
+				intensity: 5.4,
+				distance: 10.5,
+				decay: 1.6,
+			});
 		}
+		this.assignPooledFillLights();
+		this.renderer.shadowMap.needsUpdate = true;
 
 		this.workstations = buildWorkstations(layout, this.assets);
 		this.scene.add(this.workstations.group);
@@ -665,6 +713,28 @@ export class OfficeEngine {
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
 	}
 
+	private assignPooledFillLights(): void {
+		const nearest = this.fillAnchors
+			.map((a) => ({
+				a,
+				d: Math.hypot(a.x - this.player.pos.x, a.z - this.player.pos.z),
+			}))
+			.sort((x, y) => x.d - y.d);
+		for (let i = 0; i < this.pooledFillLights.length; i++) {
+			const light = this.pooledFillLights[i]!;
+			const item = nearest[i];
+			if (item && item.d < 26) {
+				light.position.set(item.a.x, item.a.y, item.a.z);
+				light.color.setHex(item.a.color);
+				light.intensity = item.a.intensity;
+				light.distance = item.a.distance;
+				light.decay = item.a.decay;
+			} else {
+				light.intensity = 0;
+			}
+		}
+	}
+
 	getStats(): EngineStats {
 		const canvas = this.renderer.domElement;
 		return {
@@ -675,8 +745,8 @@ export class OfficeEngine {
 			cssHeight: canvas.clientHeight,
 			bufferWidth: canvas.width,
 			bufferHeight: canvas.height,
-			drawCalls: this.renderer.info.render.calls,
-			triangles: this.renderer.info.render.triangles,
+			drawCalls: this.lastDrawCalls,
+			triangles: this.lastTriangles,
 			rooms: this.layout?.rooms.length ?? 0,
 			agents: this.agentsById.size,
 		};
@@ -702,11 +772,8 @@ export class OfficeEngine {
 			}
 			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed());
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
-			const movingPositions = allAgentPos.filter(
-				(p) => p.locomotion === "walking-to-boss" || p.locomotion === "sprinting-back",
-			);
-			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms, movingPositions);
-			this.workstations?.update(dt, elapsed, this.agentsById);
+			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms);
+			this.workstations?.update(dt, elapsed, this.agentsById, this.player.pos);
 			this.characters?.update(
 				dt,
 				elapsed,
@@ -738,7 +805,7 @@ export class OfficeEngine {
 			);
 			this.tubes?.update(dt);
 
-			// Update shadow-casting key light target and cull distant room/corridor fill lights
+			// Update shadow-casting key light target and reassign the 4 pooled fill lights
 			this.shadowUpdateTimer += dt;
 			if (this.shadowUpdateTimer > 0.25) {
 				this.shadowUpdateTimer = 0;
@@ -749,15 +816,7 @@ export class OfficeEngine {
 					k.target.position.set(sx, 0, sz);
 					k.position.set(sx + 4, 14, sz + 6);
 				}
-				const nearest = this.fillLights
-					.map((f) => ({
-						light: f.light,
-						d: Math.hypot(f.x - this.player.pos.x, f.z - this.player.pos.z),
-					}))
-					.sort((a, b) => a.d - b.d);
-				nearest.forEach((item, idx) => {
-					item.light.visible = idx < 5 && item.d < 28;
-				});
+				this.assignPooledFillLights();
 			}
 
 			// Update per-agent wall occlusion for realistic muffled room sound
@@ -806,7 +865,15 @@ export class OfficeEngine {
 			}
 		}
 
+		// Throttle shadow-map rendering to 30 Hz and measure accurate full-frame draw stats
+		this.frameCounter++;
+		if ((this.frameCounter & 1) === 0) {
+			this.renderer.shadowMap.needsUpdate = true;
+		}
+		this.renderer.info.reset();
 		this.composer.render(dt);
+		this.lastDrawCalls = this.renderer.info.render.calls;
+		this.lastTriangles = this.renderer.info.render.triangles;
 	};
 
 	dispose(): void {

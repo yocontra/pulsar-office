@@ -543,6 +543,7 @@ export class VoiceController {
 			if (match) u.voice = match;
 			u.rate = Math.max(0.85, Math.min(1.25, rate));
 			u.pitch = Math.max(0.85, Math.min(1.2, pitch));
+			u.volume = 0.55;
 			u.onend = () => resolve();
 			u.onerror = () => resolve();
 			speechSynthesis.speak(u);

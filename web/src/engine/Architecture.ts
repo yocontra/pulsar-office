@@ -8,6 +8,7 @@ import {
 	type FloorLayout,
 	ROOM_CEILING_Y,
 	type RoomSpec,
+	WALL_THICKNESS,
 } from "./FloorLayout.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -36,17 +37,12 @@ const RACK_PEG_RADIUS = 0.008;
 
 export interface DoorController {
 	spec: DoorSpec;
-	pivot: THREE.Object3D;
-	openAmount: number;
-	targetOpen: number;
 	signMesh: THREE.Mesh;
 	signMat: THREE.MeshStandardMaterial;
 	signCanvas: HTMLCanvasElement;
 	signCtx: CanvasRenderingContext2D;
 	signTex: THREE.CanvasTexture;
-	beaconLight: THREE.PointLight;
 	beaconBulb: THREE.MeshStandardMaterial;
-	readerLed: THREE.MeshStandardMaterial;
 	bladeMat?: THREE.MeshStandardMaterial;
 	lastAlert: boolean;
 	lastCount: number;
@@ -78,7 +74,6 @@ export interface OfficeArchitecture {
 		elapsed: number,
 		playerPos: THREE.Vector3,
 		rooms: RoomSpec[],
-		movingAgentPositions?: Array<{ x: number; z: number }>,
 	): void;
 	dispose(): void;
 }
@@ -447,9 +442,20 @@ export function buildArchitecture(
 	weaponsFloor.receiveShadow = true;
 	group.add(weaponsFloor);
 
-	// --- Walls + Architectural Baseboards + Top Aluminum Shadow Gap ---
+	// --- Walls + Architectural Baseboards + Top Aluminum Shadow Gap (instanced trim) ---
 	const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 	disposables.push(boxGeo);
+	const trimDummy = new THREE.Object3D();
+	const baseboardMatrices: THREE.Matrix4[] = [];
+	const wallTrimMatrices: THREE.Matrix4[] = [];
+	const pushTrimBox = (target: THREE.Matrix4[], x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+		trimDummy.position.set(x, y, z);
+		trimDummy.rotation.set(0, 0, 0);
+		trimDummy.scale.set(sx, sy, sz);
+		trimDummy.updateMatrix();
+		target.push(trimDummy.matrix.clone());
+	};
+
 	for (const w of layout.walls) {
 		const isLintel = w.height < 1.5;
 		const mesh = new THREE.Mesh(boxGeo, wallMat);
@@ -464,43 +470,47 @@ export function buildArchitecture(
 		group.add(mesh);
 
 		if (!isLintel) {
-			// Charcoal cove baseboard
-			const base = new THREE.Mesh(boxGeo, baseboardMat);
-			base.scale.set(w.width + 0.025, 0.11, w.depth + 0.025);
-			base.position.set(w.cx, 0.055, w.cz);
-			group.add(base);
+			// Charcoal cove baseboard (instanced)
+			pushTrimBox(baseboardMatrices, w.cx, 0.055, w.cz, w.width + 0.025, 0.11, w.depth + 0.025);
 
-			// Recessed mid-wall chair rail / shadow seam for crisp Severance modular rhythm
-			const seam = new THREE.Mesh(boxGeo, alumTrimMat);
-			seam.scale.set(w.width + 0.014, 0.018, w.depth + 0.014);
-			seam.position.set(w.cx, 2.38, w.cz);
-			group.add(seam);
+			// Recessed mid-wall chair rail / shadow seam (instanced)
+			pushTrimBox(wallTrimMatrices, w.cx, 2.38, w.cz, w.width + 0.014, 0.018, w.depth + 0.014);
 
-			// Vertical brushed aluminum panel reveals every 1.6m along longer walls
+			// Vertical brushed aluminum panel reveals every 1.6m along longer walls (instanced)
 			const horizX = w.width > w.depth;
 			const span = horizX ? w.width : w.depth;
 			if (span > 2.2) {
 				const count = Math.floor(span / 1.6);
 				for (let k = 1; k < count; k++) {
 					const offset = -span * 0.5 + (k * span) / count;
-					const strip = new THREE.Mesh(boxGeo, alumTrimMat);
 					if (horizX) {
-						strip.scale.set(0.016, w.height - 0.12, w.depth + 0.012);
-						strip.position.set(w.cx + offset, w.height * 0.5 + 0.05, w.cz);
+						pushTrimBox(wallTrimMatrices, w.cx + offset, w.height * 0.5 + 0.05, w.cz, 0.016, w.height - 0.12, w.depth + 0.012);
 					} else {
-						strip.scale.set(w.width + 0.012, w.height - 0.12, 0.016);
-						strip.position.set(w.cx, w.height * 0.5 + 0.05, w.cz + offset);
+						pushTrimBox(wallTrimMatrices, w.cx, w.height * 0.5 + 0.05, w.cz + offset, w.width + 0.012, w.height - 0.12, 0.016);
 					}
-					group.add(strip);
 				}
 			}
 		}
+	}
+
+	if (baseboardMatrices.length > 0) {
+		const inst = new THREE.InstancedMesh(boxGeo, baseboardMat, baseboardMatrices.length);
+		baseboardMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
+		inst.instanceMatrix.needsUpdate = true;
+		group.add(inst);
+	}
+	if (wallTrimMatrices.length > 0) {
+		const inst = new THREE.InstancedMesh(boxGeo, alumTrimMat, wallTrimMatrices.length);
+		wallTrimMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
+		inst.instanceMatrix.needsUpdate = true;
+		group.add(inst);
 	}
 
 	// --- Luminous Grid Ceilings (grouped so Overview Cutaway mode toggles them cleanly) ---
 	const ceilingGroup = new THREE.Group();
 	ceilingGroup.name = "LumonCeilings";
 	group.add(ceilingGroup);
+	const ceilingBarMatrices: THREE.Matrix4[] = [];
 
 	const buildCeilingGrid = (
 		minX: number,
@@ -526,9 +536,7 @@ export function buildArchitecture(
 		const sx = w / nx;
 		const sz = d / nz;
 		const panelGeo = new THREE.PlaneGeometry(sx * 0.86, sz * 0.86);
-		const frameGeo = new THREE.BoxGeometry(sx, 0.03, 0.045);
-		const frameZGeo = new THREE.BoxGeometry(0.045, 0.03, sz);
-		disposables.push(panelGeo, frameGeo, frameZGeo);
+		disposables.push(panelGeo);
 
 		const lightPositions: Array<[number, number]> = [];
 		for (let ix = 0; ix < nx; ix++) {
@@ -552,19 +560,15 @@ export function buildArchitecture(
 			inst.instanceMatrix.needsUpdate = true;
 			ceilingGroup.add(inst);
 		}
-		// T-bar ribs along Z
+		// T-bar ribs along Z (instanced across entire floor)
 		for (let ix = 0; ix <= nx; ix++) {
 			const x = minX + ix * sx;
-			const bar = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.04, d), alumTrimMat);
-			bar.position.set(x, cy, (minZ + maxZ) * 0.5);
-			ceilingGroup.add(bar);
+			pushTrimBox(ceilingBarMatrices, x, cy, (minZ + maxZ) * 0.5, 0.045, 0.04, d);
 		}
-		// T-bar ribs along X
+		// T-bar ribs along X (instanced across entire floor)
 		for (let iz = 0; iz <= nz; iz++) {
 			const z = minZ + iz * sz;
-			const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, 0.045), alumTrimMat);
-			bar.position.set((minX + maxX) * 0.5, cy, z);
-			ceilingGroup.add(bar);
+			pushTrimBox(ceilingBarMatrices, (minX + maxX) * 0.5, cy, z, w, 0.04, 0.045);
 		}
 	};
 
@@ -649,6 +653,12 @@ export function buildArchitecture(
 		2,
 		2,
 	);
+	if (ceilingBarMatrices.length > 0) {
+		const barInst = new THREE.InstancedMesh(boxGeo, alumTrimMat, ceilingBarMatrices.length);
+		ceilingBarMatrices.forEach((m, i) => barInst.setMatrixAt(i, m));
+		barInst.instanceMatrix.needsUpdate = true;
+		ceilingGroup.add(barInst);
+	}
 	const confFloor = new THREE.Mesh(
 		new THREE.PlaneGeometry(conf.maxX - conf.minX + 0.3, conf.maxZ - conf.minZ + 0.3),
 		bossCarpetMat,
@@ -1059,9 +1069,35 @@ export function buildArchitecture(
 		group.add(lampShade);
 	}
 
-	// Lumon sapphire droplet sculpture on white plinth
+	// Lumon sapphire droplet sculpture on white plinth (non-transmissive glass to avoid full-res scene re-render!)
 	if (assets.models.lumonDrop) {
 		const drop = assets.models.lumonDrop.scene.clone(true);
+		drop.traverse((obj) => {
+			if (!(obj as THREE.Mesh).isMesh) return;
+			const mesh = obj as THREE.Mesh;
+			const isArr = Array.isArray(mesh.material);
+			const mats = isArr ? (mesh.material as THREE.Material[]) : [mesh.material as THREE.Material];
+			const next = mats.map((mat) => {
+				if (
+					mat instanceof THREE.MeshPhysicalMaterial ||
+					(mat as THREE.MeshPhysicalMaterial).transmission > 0
+				) {
+					const phys = (mat as THREE.MeshPhysicalMaterial).clone();
+					phys.transmission = 0;
+					phys.transparent = false;
+					phys.side = THREE.FrontSide;
+					phys.roughness = 0.04;
+					phys.metalness = 0.24;
+					phys.clearcoat = 1.0;
+					phys.clearcoatRoughness = 0.03;
+					phys.envMapIntensity = 2.8;
+					disposables.push(phys);
+					return phys;
+				}
+				return mat;
+			});
+			mesh.material = isArr ? next : next[0]!;
+		});
 		drop.position.set(layout.lobby.dropletPos.x, 0, layout.lobby.dropletPos.z);
 		group.add(drop);
 	}
@@ -1555,9 +1591,21 @@ export function buildArchitecture(
 		});
 	};
 
-	// --- Project Doors + Backlit Red/Green Overhead Door Signs + Corridor Alert Beacons ---
+	// --- Open Walk-Through Portals + Backlit Red/Green Overhead Signs + Pooled Alert Beacons ---
 	const doors: DoorController[] = [];
-	const alertLights: THREE.PointLight[] = [];
+	// Two pooled crimson alert PointLights reused for the nearest alerting portals (no per-door shader spikes!)
+	const alertLights: THREE.PointLight[] = [
+		new THREE.PointLight(0xff1026, 0, 15.0, 1.6),
+		new THREE.PointLight(0xff1026, 0, 15.0, 1.6),
+	];
+	for (const l of alertLights) {
+		l.visible = true;
+		group.add(l);
+	}
+
+	const portalDepth = WALL_THICKNESS + 0.04;
+	const portalJambGeo = new THREE.BoxGeometry(0.06, 2.36, portalDepth);
+	disposables.push(portalJambGeo);
 
 	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" | "conference" }> = [
 		...layout.rooms.map((r) => ({ spec: r.door })),
@@ -1575,39 +1623,21 @@ export function buildArchitecture(
 		doorGroup.position.set(d.pos.x, 0, d.pos.z);
 		doorGroup.rotation.y = d.yaw;
 
-		const pivot = new THREE.Object3D();
-		pivot.position.set(-0.58, 0, 0);
+		// Minimal open brushed-aluminum portal frame (no door leaf — walk straight into every room!)
+		const halfW = d.width * 0.5;
+		const leftJamb = new THREE.Mesh(portalJambGeo, alumTrimMat);
+		leftJamb.position.set(-(halfW + 0.03), d.height * 0.5, 0);
+		doorGroup.add(leftJamb);
+		const rightJamb = new THREE.Mesh(portalJambGeo, alumTrimMat);
+		rightJamb.position.set(halfW + 0.03, d.height * 0.5, 0);
+		doorGroup.add(rightJamb);
+		const lintelGeo = new THREE.BoxGeometry(d.width + 0.12, 0.06, portalDepth);
+		disposables.push(lintelGeo);
+		const lintel = new THREE.Mesh(lintelGeo, alumTrimMat);
+		lintel.position.set(0, d.height + 0.03, 0);
+		doorGroup.add(lintel);
 
-		let readerLed = new THREE.MeshStandardMaterial({
-			color: 0x1bf2a8,
-			emissive: 0x1bf2a8,
-			emissiveIntensity: 2.0,
-		});
-
-		if (assets.models.severanceDoor) {
-			const cloned = assets.models.severanceDoor.scene.clone(true);
-			const leafParts: THREE.Object3D[] = [];
-			cloned.traverse((obj) => {
-				if (
-					obj.name.startsWith("DoorLeaf") ||
-					obj.name.startsWith("Vision") ||
-					obj.name.startsWith("Handle")
-				) {
-					leafParts.push(obj);
-				}
-				if (obj.name.startsWith("BadgeReaderLED") && (obj as THREE.Mesh).isMesh) {
-					(obj as THREE.Mesh).material = readerLed;
-				}
-			});
-			doorGroup.add(cloned);
-			for (const part of leafParts) {
-				part.position.x += 0.58;
-				pivot.add(part);
-			}
-			doorGroup.add(pivot);
-		}
-
-		// Overhead backlit project lightbox sign mounted above doorway facing corridor/lobby
+		// Overhead backlit project lightbox sign mounted above portal facing corridor/lobby
 		const sCanvas = document.createElement("canvas");
 		sCanvas.width = 768;
 		sCanvas.height = 176;
@@ -1665,11 +1695,11 @@ export function buildArchitecture(
 			});
 			disposables.push(bladeMat);
 			const blade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.26, 0.56), bladeMat);
-			blade.position.set(0.92, 2.52, 0.34);
+			blade.position.set(d.width * 0.5 + 0.14, 2.52, 0.34);
 			doorGroup.add(blade);
 		}
 
-		// Small cylindrical corridor warning beacon beside the door sign (glows crimson on alert!)
+		// Small cylindrical corridor warning beacon beside the portal sign (glows crimson on alert!)
 		const beaconBulb = new THREE.MeshStandardMaterial({
 			color: hasAlert ? 0xff1e32 : 0x2c6b58,
 			emissive: hasAlert ? 0xff1e32 : 0x164a3b,
@@ -1681,26 +1711,15 @@ export function buildArchitecture(
 		beacon.rotation.x = Math.PI / 2;
 		doorGroup.add(beacon);
 
-		const beaconLight = new THREE.PointLight(0xff1026, hasAlert ? 14.0 : 0, 15.0, 1.6);
-		beaconLight.visible = hasAlert;
-		beaconLight.position.set(0, 2.65, 0.85);
-		doorGroup.add(beaconLight);
-		alertLights.push(beaconLight);
-
 		group.add(doorGroup);
 		doors.push({
 			spec: d,
-			pivot,
-			openAmount: 0,
-			targetOpen: 0,
 			signMesh,
 			signMat,
 			signCanvas: sCanvas,
 			signCtx: sCtx,
 			signTex: sTex,
-			beaconLight,
 			beaconBulb,
-			readerLed,
 			bladeMat,
 			lastAlert: hasAlert,
 			lastCount: agentCount,
@@ -1720,14 +1739,14 @@ export function buildArchitecture(
 	};
 
 	const update = (
-		dt: number,
+		_dt: number,
 		elapsed: number,
 		playerPos: THREE.Vector3,
 		rooms: RoomSpec[],
-		movingAgentPositions: Array<{ x: number; z: number }> = [],
 	) => {
 		const roomMap = new Map(rooms.map((r) => [r.id, r]));
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.8);
+		const alerting: Array<{ dc: DoorController; dist: number }> = [];
 
 		for (const dc of doors) {
 			const isSpecial =
@@ -1765,58 +1784,51 @@ export function buildArchitecture(
 				dc.beaconBulb.color.setHex(0xff1e32);
 				dc.beaconBulb.emissive.setHex(0xff1e32);
 				dc.beaconBulb.emissiveIntensity = 1.6 + pulse * 3.4;
-				dc.beaconLight.intensity = 11.5 + pulse * 7.5;
-				dc.beaconLight.visible = true;
-				dc.readerLed.color.setHex(0xff2538);
-				dc.readerLed.emissive.setHex(0xff2538);
-				dc.readerLed.emissiveIntensity = 1.5 + pulse * 2.5;
 				if (dc.bladeMat) {
 					dc.bladeMat.color.setHex(0xff283c);
 					dc.bladeMat.emissive.setHex(0xff1e32);
 					dc.bladeMat.emissiveIntensity = 1.5 + pulse * 1.9;
 				}
+				alerting.push({
+					dc,
+					dist: Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z),
+				});
 			} else {
 				dc.signMat.emissiveIntensity = 0.92;
 				dc.beaconBulb.color.setHex(0x2c6b58);
 				dc.beaconBulb.emissive.setHex(0x164a3b);
 				dc.beaconBulb.emissiveIntensity = 0.35;
-				dc.beaconLight.intensity = 0;
-				dc.beaconLight.visible = false;
-				dc.readerLed.color.setHex(0x1bf2a8);
-				dc.readerLed.emissive.setHex(0x1bf2a8);
-				dc.readerLed.emissiveIntensity = 1.8;
 				if (dc.bladeMat) {
 					dc.bladeMat.color.setHex(0x2ec49a);
 					dc.bladeMat.emissive.setHex(0x1e8f70);
 					dc.bladeMat.emissiveIntensity = 0.85;
 				}
 			}
+		}
 
-			// Smooth automatic pneumatic door open when player OR any walking/sprinting agent approaches!
-			let near = Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z) < 2.65;
-			if (!near) {
-				for (const ap of movingAgentPositions) {
-					if (Math.hypot(ap.x - dc.spec.pos.x, ap.z - dc.spec.pos.z) < 2.4) {
-						near = true;
-						break;
-					}
-				}
+		alerting.sort((a, b) => a.dist - b.dist);
+		for (let i = 0; i < alertLights.length; i++) {
+			const light = alertLights[i]!;
+			const target = alerting[i];
+			if (target && target.dist < 28) {
+				const d = target.dc.spec;
+				light.position.set(d.pos.x + d.normalX * 0.85, 2.65, d.pos.z + d.normalZ * 0.85);
+				light.intensity = 11.5 + pulse * 7.5;
+			} else {
+				light.intensity = 0;
 			}
-			dc.targetOpen = near ? 1 : 0;
-			dc.openAmount += (dc.targetOpen - dc.openAmount) * Math.min(1, dt * 6.5);
-			dc.pivot.rotation.y = -dc.openAmount * 1.48;
 		}
 	};
 
 	const dispose = () => {
 		clearDisposedChildren(laptopGroup);
 		clearDisposedChildren(folderGroup);
+		for (const l of alertLights) l.dispose();
 		for (const d of disposables) d.dispose();
 		for (const dc of doors) {
 			dc.signTex.dispose();
 			dc.signMat.dispose();
 			dc.beaconBulb.dispose();
-			dc.readerLed.dispose();
 		}
 		fbTex.dispose();
 		archTex.dispose();

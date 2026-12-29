@@ -43,6 +43,7 @@ export interface WorkstationSystem {
 		dt: number,
 		elapsed: number,
 		agentsById: Map<string, OfficeAgent>,
+		playerPos?: THREE.Vector3,
 	): void;
 	dispose(): void;
 }
@@ -655,7 +656,7 @@ export function buildWorkstations(
 					tex,
 					mat: crtMat,
 					lines: [],
-					lastDrawAt: -10,
+					lastDrawAt: -slot.deskIndex * 0.07,
 					bootAnim: 1,
 					alertFlash: 0,
 				},
@@ -683,7 +684,9 @@ export function buildWorkstations(
 		dt: number,
 		elapsed: number,
 		agentsById: Map<string, OfficeAgent>,
+		playerPos?: THREE.Vector3,
 	) => {
+		let uploadsThisFrame = 0;
 		for (const di of desks.values()) {
 			const agent = di.slot.agentId ? agentsById.get(di.slot.agentId) ?? null : null;
 			const isAlert = agent ? agent.status === "needs-you" || agent.needsYou !== null : false;
@@ -692,7 +695,9 @@ export function buildWorkstations(
 			di.crt.mat.uniforms.uAlert!.value += ((isAlert ? 1 : 0) - di.crt.mat.uniforms.uAlert!.value) * Math.min(1, dt * 6);
 			di.crt.mat.uniforms.uEmpty!.value = agent ? 0 : 1;
 
-			if (di.agentId !== (agent?.id ?? null)) {
+			const prevAgentId = di.agentId;
+			const agentChanged = prevAgentId !== (agent?.id ?? null);
+			if (agentChanged) {
 				di.agentId = agent?.id ?? null;
 				di.crt.bootAnim = 0.08;
 				di.crt.lastDrawAt = -10;
@@ -702,10 +707,20 @@ export function buildWorkstations(
 			}
 			di.crt.mat.uniforms.uBoot!.value = di.crt.bootAnim;
 
-			// Faster refresh (~12 Hz) when displaying live video, ~4 Hz for charts/logs
+			const dist = playerPos
+				? Math.hypot(playerPos.x - di.slot.terminalPos.x, playerPos.z - di.slot.terminalPos.z)
+				: 0;
+			// Skip redrawing empty desks once drawn, skip desks >18m away, and cap canvas uploads at 2/frame
+			const emptyAlreadyDrawn = !agent && !agentChanged && di.crt.lastDrawAt > -5;
 			const redrawInterval = hasVideo ? 0.085 : isAlert ? 0.2 : 0.28;
-			if (elapsed - di.crt.lastDrawAt > redrawInterval) {
+			if (
+				!emptyAlreadyDrawn &&
+				uploadsThisFrame < 2 &&
+				dist <= 18 &&
+				elapsed - di.crt.lastDrawAt > redrawInterval
+			) {
 				di.crt.lastDrawAt = elapsed;
+				uploadsThisFrame++;
 				const lines = agent ? transcriptMap.get(agent.id) ?? [] : [];
 				renderCrtCanvas(
 					di.crt.ctx,

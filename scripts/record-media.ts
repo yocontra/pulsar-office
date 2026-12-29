@@ -71,14 +71,14 @@ function samplePath(keys: Keyframe[], u: number) {
 }
 
 try {
-	const url = `http://127.0.0.1:${port}/?demo=1`;
+	const url = `http://127.0.0.1:${port}/?demo=1&notts=1`;
 	await waitForServer(url);
 	console.log("Preview server ready");
 
 	const gpuArgs =
 		process.platform === "darwin"
-			? ["--use-gl=angle", "--use-angle=metal", "--ignore-gpu-blocklist", "--no-sandbox"]
-			: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"];
+			? ["--use-gl=angle", "--use-angle=metal", "--ignore-gpu-blocklist", "--no-sandbox", "--mute-audio"]
+			: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox", "--mute-audio"];
 
 	const browser = await chromium.launch({ headless: true, args: gpuArgs });
 	const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });

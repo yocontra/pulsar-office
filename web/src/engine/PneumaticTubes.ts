@@ -114,6 +114,15 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 	});
 	const disposables: Array<{ dispose: () => void }> = [glassMat, brassMat];
 
+	// Shared collar/rod geometry instanced across all pneumatic tube runs
+	const collarGeo = new THREE.TorusGeometry(0.06, 0.009, 8, 18);
+	const rodGeo = new THREE.CylinderGeometry(0.007, 0.007, 1, 8);
+	disposables.push(collarGeo, rodGeo);
+	const collarMatrices: THREE.Matrix4[] = [];
+	const rodMatrices: THREE.Matrix4[] = [];
+	const tmpDummy = new THREE.Object3D();
+	const zAxis = new THREE.Vector3(0, 0, 1);
+
 	const addTubeRun = (points: Vec3[], radius = 0.052, ceilingY?: number) => {
 		const vecs = points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
 		const curve = new THREE.CatmullRomCurve3(vecs, false, "catmullrom", 0.14);
@@ -123,24 +132,24 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 		disposables.push(geo);
 
 		// Brass clamp collars anchored straight up to ceiling via thin hanger rods (zero floating rings!)
-		const collarGeo = new THREE.TorusGeometry(radius + 0.008, 0.009, 8, 18);
-		const rodGeo = new THREE.CylinderGeometry(0.007, 0.007, 1, 8);
-		disposables.push(collarGeo, rodGeo);
+		const collarScale = (radius + 0.008) / 0.06;
 		const steps = Math.max(2, Math.floor(curve.getLength() / 2.6));
 		for (let i = 1; i < steps; i++) {
 			const t = i / steps;
 			const pt = curve.getPoint(t);
 			const tan = curve.getTangent(t);
-			const collar = new THREE.Mesh(collarGeo, brassMat);
-			collar.position.copy(pt);
-			collar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), tan);
-			group.add(collar);
+			tmpDummy.position.copy(pt);
+			tmpDummy.quaternion.setFromUnitVectors(zAxis, tan);
+			tmpDummy.scale.set(collarScale, collarScale, 1);
+			tmpDummy.updateMatrix();
+			collarMatrices.push(tmpDummy.matrix.clone());
 			if (ceilingY !== undefined && Math.abs(tan.y) < 0.4 && ceilingY > pt.y + 0.05) {
 				const rodH = ceilingY - pt.y;
-				const rod = new THREE.Mesh(rodGeo, brassMat);
-				rod.scale.set(1, rodH, 1);
-				rod.position.set(pt.x, pt.y + rodH * 0.5, pt.z);
-				group.add(rod);
+				tmpDummy.position.set(pt.x, pt.y + rodH * 0.5, pt.z);
+				tmpDummy.quaternion.identity();
+				tmpDummy.scale.set(1, rodH, 1);
+				tmpDummy.updateMatrix();
+				rodMatrices.push(tmpDummy.matrix.clone());
 			}
 		}
 	};
@@ -169,6 +178,19 @@ export function buildPneumaticTubes(layout: FloorLayout): PneumaticTubeSystem {
 				room.ceilingY,
 			);
 		}
+	}
+
+	if (collarMatrices.length > 0) {
+		const collarInst = new THREE.InstancedMesh(collarGeo, brassMat, collarMatrices.length);
+		collarMatrices.forEach((m, i) => collarInst.setMatrixAt(i, m));
+		collarInst.instanceMatrix.needsUpdate = true;
+		group.add(collarInst);
+	}
+	if (rodMatrices.length > 0) {
+		const rodInst = new THREE.InstancedMesh(rodGeo, brassMat, rodMatrices.length);
+		rodMatrices.forEach((m, i) => rodInst.setMatrixAt(i, m));
+		rodInst.instanceMatrix.needsUpdate = true;
+		group.add(rodInst);
 	}
 
 	const capsuleBodyGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.24, 14);
