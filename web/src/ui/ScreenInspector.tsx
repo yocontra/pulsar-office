@@ -11,6 +11,89 @@ interface ScreenInspectorProps {
 	onVoiceTalk: () => void;
 }
 
+function useAuthedMediaUrl(url: string): string {
+	const [resolved, setResolved] = useState(() => (url.startsWith("/api/") ? "" : url));
+	useEffect(() => {
+		if (!url.startsWith("/api/")) {
+			setResolved(url);
+			return;
+		}
+		let cancelled = false;
+		let objUrl = "";
+		void fetch(url, { headers: { "X-Pulsar": "1" } })
+			.then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+			.then((blob) => {
+				if (cancelled) return;
+				objUrl = URL.createObjectURL(blob);
+				setResolved(objUrl);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+			if (objUrl) URL.revokeObjectURL(objUrl);
+		};
+	}, [url]);
+	return resolved;
+}
+
+function MediaItemView({ item }: { item: NonNullable<OfficeAgent["workBoard"]>["media"][number] }) {
+	const src = useAuthedMediaUrl(item.url);
+	if (item.kind === "video") {
+		return src ? (
+			<video
+				src={src}
+				controls
+				autoPlay
+				loop
+				muted
+				playsInline
+				style={{ width: "100%", display: "block", maxHeight: 300, background: "#000" }}
+			/>
+		) : (
+			<div style={{ height: 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 11 }}>
+				LOADING VIDEO...
+			</div>
+		);
+	}
+	if (item.kind === "model") {
+		return (
+			<a
+				href={src || item.url}
+				download={item.title}
+				style={{
+					display: "flex",
+					flexDirection: "column",
+					alignItems: "center",
+					justifyContent: "center",
+					gap: 8,
+					height: 180,
+					background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)",
+					color: "#74f2ca",
+					textDecoration: "none",
+					fontFamily: "var(--font-mono)",
+				}}
+			>
+				<span style={{ fontSize: 36, lineHeight: 1 }}>◇</span>
+				<span style={{ fontSize: 12, fontWeight: 700 }}>3D GLB ASSET</span>
+				<span style={{ fontSize: 10, opacity: 0.78 }}>CLICK TO DOWNLOAD</span>
+			</a>
+		);
+	}
+	return src ? (
+		<a href={src} target="_blank" rel="noreferrer">
+			<img
+				src={src}
+				alt={item.title}
+				style={{ width: "100%", display: "block", maxHeight: 280, objectFit: "cover" }}
+			/>
+		</a>
+	) : (
+		<div style={{ height: 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 11 }}>
+			LOADING IMAGE...
+		</div>
+	);
+}
+
 function SvgChartCard({ chart }: { chart: WorkChart }) {
 	const w = 640;
 	const h = 210;
@@ -334,47 +417,7 @@ export function ScreenInspector({
 												overflow: "hidden",
 											}}
 										>
-											{item.kind === "video" ? (
-												<video
-													src={item.url}
-													controls
-													autoPlay
-													loop
-													muted
-													playsInline
-													style={{ width: "100%", display: "block", maxHeight: 300, background: "#000" }}
-												/>
-											) : item.kind === "model" ? (
-												<a
-													href={item.url}
-													target="_blank"
-													rel="noreferrer"
-													style={{
-														display: "flex",
-														flexDirection: "column",
-														alignItems: "center",
-														justifyContent: "center",
-														gap: 8,
-														height: 180,
-														background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)",
-														color: "#74f2ca",
-														textDecoration: "none",
-														fontFamily: "var(--font-mono)",
-													}}
-												>
-													<span style={{ fontSize: 36, lineHeight: 1 }}>◇</span>
-													<span style={{ fontSize: 12, fontWeight: 700 }}>3D GLB ASSET</span>
-													<span style={{ fontSize: 10, opacity: 0.78 }}>CLICK TO OPEN / DOWNLOAD</span>
-												</a>
-											) : (
-												<a href={item.url} target="_blank" rel="noreferrer">
-													<img
-														src={item.url}
-														alt={item.title}
-														style={{ width: "100%", display: "block", maxHeight: 280, objectFit: "cover" }}
-													/>
-												</a>
-											)}
+											<MediaItemView item={item} />
 											<div style={{ padding: "8px 10px", fontFamily: "var(--font-mono)", fontSize: 11 }}>
 												<strong style={{ color: "#5ef2c2" }}>{item.kind.toUpperCase()}</strong>{" "}
 												· {item.title}

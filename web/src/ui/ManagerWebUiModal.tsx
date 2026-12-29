@@ -31,7 +31,7 @@ export function ManagerWebUiModal({
 				<div className="lumon-panel-head">
 					<div style={{ display: "flex", alignItems: "center", gap: 10 }}>
 						<span className="lumon-panel-title">
-							MANAGER TERMINAL · PULSAR WEB UI
+							MANAGER TERMINAL · WEB CONSOLE
 						</span>
 						<span className="manager-url-pill">{mode === "live" ? webUiUrl : "PREVIEW CONSOLE"}</span>
 					</div>
@@ -71,14 +71,14 @@ export function ManagerWebUiModal({
 						<iframe
 							key={reloadKey}
 							src={webUiUrl}
-							title="Pulsar Web UI"
+							title="Web Console"
 							className="manager-webui-iframe"
 						/>
 					</div>
 				) : (
 					<div className="manager-webui-fallback">
 						<div className="manager-fallback-banner">
-							In live Pulsar mode, this monitor embeds the full Pulsar Web UI at <code>/p/web/</code> directly inside the Boss's Office (safe even when <code>office</code> is mounted at <code>/</code>).
+							In live mode, this monitor embeds the full Web Console at <code>/p/web/</code> directly inside the Boss's Office (safe even when <code>office</code> is mounted at <code>/</code>).
 						</div>
 						<div className="manager-fallback-stats">
 							<div className="manager-stat-card">

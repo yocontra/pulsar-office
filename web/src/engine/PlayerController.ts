@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {
+	floorSurfaceAt,
 	type FloorLayout,
 	PLAYER_EYE_HEIGHT,
 	PLAYER_RADIUS,
@@ -36,6 +37,11 @@ export class PlayerController {
 	private exitLeanTimer: ReturnType<typeof setTimeout> | null = null;
 	private enabled = true;
 	private touchMoveVec = new THREE.Vector2(0, 0);
+	private recoilPitch = 0;
+	private recoilYaw = 0;
+	private verticalOffset = 0;
+	private verticalVel = 0;
+	private grounded = true;
 
 	private readonly camera: THREE.PerspectiveCamera;
 	private readonly domElement: HTMLElement;
@@ -60,6 +66,9 @@ export class PlayerController {
 		if (!enabled) {
 			this.keys.clear();
 			this.dragging = false;
+			if (document.pointerLockElement === this.domElement) {
+				document.exitPointerLock?.();
+			}
 		}
 	}
 
@@ -73,6 +82,11 @@ export class PlayerController {
 
 	get isLeaningIn(): boolean {
 		return this.leanTarget !== null;
+	}
+
+	addCameraKick(pitchKick: number, yawKick: number): void {
+		this.recoilPitch += pitchKick;
+		this.recoilYaw += yawKick;
 	}
 
 	getSpeed(): number {
@@ -150,15 +164,26 @@ export class PlayerController {
 		this.audio.unlock();
 		if (this.domElement.requestPointerLock && !this.pointerLocked) {
 			try {
-				this.domElement.requestPointerLock();
+				const res = this.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+				if (res && typeof res.catch === "function") res.catch(() => {});
 			} catch {}
 		}
 	}
 
 	private onKeyDown = (e: KeyboardEvent) => {
 		if (!this.enabled) return;
+		if (e.metaKey || e.ctrlKey || e.altKey) return;
 		const tag = (e.target as HTMLElement | null)?.tagName;
 		if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+		if (
+			e.code === "Space" ||
+			e.code === "ArrowUp" ||
+			e.code === "ArrowDown" ||
+			e.code === "ArrowLeft" ||
+			e.code === "ArrowRight"
+		) {
+			e.preventDefault();
+		}
 		this.keys.add(e.code);
 	};
 
@@ -184,10 +209,15 @@ export class PlayerController {
 
 	private onPointerDown = (e: PointerEvent) => {
 		this.audio.unlock();
-		if (!this.enabled || e.button !== 0) return;
-		this.dragging = true;
-		this.lastDragX = e.clientX;
-		this.lastDragY = e.clientY;
+		(document.activeElement as HTMLElement | null)?.blur?.();
+		this.domElement.focus({ preventScroll: true });
+		if (!this.enabled || e.button !== 0 || this.leanTarget) return;
+		if (!this.pointerLocked) {
+			this.requestPointerLock();
+			this.dragging = true;
+			this.lastDragX = e.clientX;
+			this.lastDragY = e.clientY;
+		}
 	};
 
 	private onPointerUp = () => {
@@ -196,7 +226,12 @@ export class PlayerController {
 
 	private onPointerLock = () => {
 		this.pointerLocked = document.pointerLockElement === this.domElement;
+		if (this.pointerLocked) this.dragging = false;
 		this.onPointerLockChange?.(this.pointerLocked);
+	};
+
+	private onPointerLockError = () => {
+		// Silent fallback to drag-to-look when pointer lock is unavailable or denied
 	};
 
 	private onBlur = () => {
@@ -205,6 +240,8 @@ export class PlayerController {
 	};
 
 	private bind(): void {
+		this.domElement.tabIndex = 0;
+		this.domElement.style.outline = "none";
 		window.addEventListener("keydown", this.onKeyDown);
 		window.addEventListener("keyup", this.onKeyUp);
 		window.addEventListener("mousemove", this.onMouseMove);
@@ -212,6 +249,7 @@ export class PlayerController {
 		window.addEventListener("blur", this.onBlur);
 		this.domElement.addEventListener("pointerdown", this.onPointerDown);
 		document.addEventListener("pointerlockchange", this.onPointerLock);
+		document.addEventListener("pointerlockerror", this.onPointerLockError);
 	}
 
 	update(dt: number, layout: FloorLayout): void {
@@ -246,7 +284,7 @@ export class PlayerController {
 		}
 
 		const sprinting = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
-		const speed = sprinting ? 5.2 : 3.15;
+		const speed = sprinting ? 7.2 : 3.4;
 		const forwardX = -Math.sin(this.yaw);
 		const forwardZ = -Math.cos(this.yaw);
 		const rightX = Math.cos(this.yaw);
@@ -267,20 +305,52 @@ export class PlayerController {
 		this.pos.x = resolved.x;
 		this.pos.z = resolved.z;
 
-		// Subtle realistic head-bob & muffled carpet footsteps
+		// Smoothly decay transient weapon camera recoil kick
+		if (Math.abs(this.recoilPitch) > 1e-4 || Math.abs(this.recoilYaw) > 1e-4) {
+			const damp = Math.exp(-dt * 12);
+			this.recoilPitch *= damp;
+			this.recoilYaw *= damp;
+		} else {
+			this.recoilPitch = 0;
+			this.recoilYaw = 0;
+		}
+
+		// Jump physics (Spacebar; clamped below corridor ceiling)
+		if (this.enabled && this.grounded && this.keys.has("Space")) {
+			this.verticalVel = 4.6;
+			this.grounded = false;
+			this.audio.playFootstep(floorSurfaceAt(layout, this.pos.x, this.pos.z), true);
+		}
+		if (!this.grounded) {
+			this.verticalVel -= 14.5 * dt;
+			this.verticalOffset += this.verticalVel * dt;
+			if (this.verticalOffset > 0.82) {
+				this.verticalOffset = 0.82;
+				if (this.verticalVel > 0) this.verticalVel = 0;
+			}
+			if (this.verticalOffset <= 0) {
+				this.verticalOffset = 0;
+				this.verticalVel = 0;
+				this.grounded = true;
+				this.audio.playFootstep(floorSurfaceAt(layout, this.pos.x, this.pos.z), true);
+			}
+		}
+
+		// Subtle realistic head-bob & surface-aware footsteps (suppressed while airborne)
 		const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-		if (hSpeed > 0.35) {
-			const rate = sprinting ? 11.2 : 8.2;
+		if (this.grounded && hSpeed > 0.35) {
+			const rate = sprinting ? 12.2 : 8.4;
 			this.headBobPhase += dt * rate;
-			this.pos.y = PLAYER_EYE_HEIGHT + Math.sin(this.headBobPhase) * 0.022 * Math.min(1, hSpeed / 3.2);
+			const bobY = Math.sin(this.headBobPhase) * 0.022 * Math.min(1, hSpeed / 3.2);
+			this.pos.y = PLAYER_EYE_HEIGHT + bobY;
 			this.stepCooldown -= dt;
 			if (this.stepCooldown <= 0) {
-				this.audio.playFootstep();
-				this.stepCooldown = sprinting ? 0.34 : 0.48;
+				this.audio.playFootstep(floorSurfaceAt(layout, this.pos.x, this.pos.z), sprinting);
+				this.stepCooldown = sprinting ? 0.28 : 0.45;
 			}
 		} else {
-			this.pos.y += (PLAYER_EYE_HEIGHT - this.pos.y) * Math.min(1, dt * 8);
-			this.stepCooldown = 0.1;
+			this.pos.y = PLAYER_EYE_HEIGHT + this.verticalOffset;
+			if (this.grounded) this.stepCooldown = 0.1;
 		}
 
 		this.applyCamera();
@@ -297,7 +367,12 @@ export class PlayerController {
 
 	private applyCamera(): void {
 		this.camera.position.copy(this.pos);
-		const euler = new THREE.Euler(this.pitch, this.yaw, 0, "YXZ");
+		const euler = new THREE.Euler(
+			Math.max(-1.3, Math.min(1.2, this.pitch + this.recoilPitch)),
+			this.yaw + this.recoilYaw,
+			0,
+			"YXZ",
+		);
 		this.camera.quaternion.setFromEuler(euler);
 	}
 
@@ -445,5 +520,6 @@ export class PlayerController {
 		window.removeEventListener("blur", this.onBlur);
 		this.domElement.removeEventListener("pointerdown", this.onPointerDown);
 		document.removeEventListener("pointerlockchange", this.onPointerLock);
+		document.removeEventListener("pointerlockerror", this.onPointerLockError);
 	}
 }

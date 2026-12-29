@@ -253,13 +253,24 @@ export class SpatialAudio {
 		pos: Vec3,
 		pcm: Float32Array,
 		sampleRate: number,
-		pitchRate = 1.0,
+		_pitchRate = 1.0,
 	): Promise<void> {
 		this.unlock();
 		if (!this.ctx || !this.master || pcm.length === 0) return;
-		const buf = this.ctx.createBuffer(1, pcm.length, sampleRate);
-		buf.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0);
-		return this.playAudioBuffer(agentId, pos, buf, pitchRate);
+		// Apply a crisp 4ms fade-in/fade-out ramp to prevent boundary clicks/pops
+		const cleaned = new Float32Array(pcm.length);
+		const fadeLen = Math.min(Math.floor(sampleRate * 0.004), Math.floor(pcm.length * 0.5));
+		for (let i = 0; i < pcm.length; i++) {
+			let s = pcm[i]!;
+			if (!Number.isFinite(s)) s = 0;
+			if (i < fadeLen) s *= i / fadeLen;
+			else if (i >= pcm.length - fadeLen) s *= (pcm.length - 1 - i) / fadeLen;
+			cleaned[i] = s;
+		}
+		const buf = this.ctx.createBuffer(1, cleaned.length, sampleRate);
+		buf.copyToChannel(cleaned as Float32Array<ArrayBuffer>, 0);
+		// Keep playbackRate at 1.0 so Kokoro's native sample cadence stays crystal clear without resampling artifacts
+		return this.playAudioBuffer(agentId, pos, buf, 1.0);
 	}
 
 	private async playAudioBuffer(
@@ -401,20 +412,81 @@ export class SpatialAudio {
 		src.start(now);
 	}
 
-	playFootstep(): void {
-		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+	private stepFlip = false;
+	private agentStepAt = new Map<string, number>();
+
+	private playFootstepLayer(
+		target: AudioNode,
+		surface: "carpet" | "stone" | "tile",
+		sprinting: boolean,
+		volumeScale = 1.0,
+	): void {
+		if (!this.ctx) return;
 		const now = this.ctx.currentTime;
-		const osc = this.ctx.createOscillator();
-		osc.type = "sine";
-		osc.frequency.setValueAtTime(78 + Math.random() * 14, now);
-		osc.frequency.exponentialRampToValueAtTime(34, now + 0.08);
-		const g = this.ctx.createGain();
-		g.gain.setValueAtTime(0.025, now);
-		g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-		osc.connect(g);
-		g.connect(this.master);
-		osc.start(now);
-		osc.stop(now + 0.1);
+		this.stepFlip = !this.stepFlip;
+		const jitter = this.stepFlip ? 1.06 : 0.94;
+
+		// Layer 1: muted heel impact thud
+		const thud = this.ctx.createOscillator();
+		thud.type = surface === "carpet" ? "sine" : "triangle";
+		const baseFreq = surface === "carpet" ? 86 : surface === "stone" ? 112 : 138;
+		thud.frequency.setValueAtTime(baseFreq * jitter, now);
+		thud.frequency.exponentialRampToValueAtTime(36, now + 0.075);
+		const tg = this.ctx.createGain();
+		const thudVol = (sprinting ? 0.13 : 0.088) * volumeScale;
+		tg.gain.setValueAtTime(thudVol, now);
+		tg.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+		thud.connect(tg);
+		tg.connect(target);
+		this.activeSources.add(thud);
+		thud.onended = () => this.activeSources.delete(thud);
+		thud.start(now);
+		thud.stop(now + 0.09);
+
+		// Layer 2: short surface scuff burst
+		const dur = surface === "carpet" ? 0.055 : 0.04;
+		const len = Math.max(128, Math.floor(this.ctx.sampleRate * dur));
+		const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+		const d = buf.getChannelData(0);
+		for (let i = 0; i < len; i++) {
+			const env = Math.sin((i / len) * Math.PI);
+			d[i] = (Math.random() * 2 - 1) * env;
+		}
+		const noise = this.ctx.createBufferSource();
+		noise.buffer = buf;
+		const bp = this.ctx.createBiquadFilter();
+		bp.type = "bandpass";
+		bp.frequency.value = (surface === "carpet" ? 650 : surface === "stone" ? 1900 : 2400) * jitter;
+		bp.Q.value = surface === "carpet" ? 0.9 : 1.8;
+		const ng = this.ctx.createGain();
+		ng.gain.value = (sprinting ? 0.085 : 0.052) * volumeScale * (surface === "carpet" ? 0.72 : 1.0);
+		noise.connect(bp);
+		bp.connect(ng);
+		ng.connect(target);
+		noise.start(now);
+	}
+
+	playFootstep(surface: "carpet" | "stone" | "tile" = "carpet", sprinting = false): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		this.playFootstepLayer(this.master, surface, sprinting, 1.0);
+	}
+
+	playAgentFootstep(
+		agentId: string,
+		pos: Vec3,
+		surface: "carpet" | "stone" | "tile",
+		sprinting: boolean,
+		distanceToPlayer: number,
+	): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		if (distanceToPlayer > 12 || this.activeSources.size > 14) return;
+		const now = this.ctx.currentTime;
+		const prev = this.agentStepAt.get(agentId) ?? 0;
+		if (now - prev < 0.22) return;
+		this.agentStepAt.set(agentId, now);
+		const ch = this.ensureChannel(agentId, pos);
+		if (!ch) return;
+		this.playFootstepLayer(ch.filter, surface, sprinting, 0.82);
 	}
 
 	/** Crisp muted paper folder thud when an agent sets work output onto the Boss's walnut desk. */
@@ -464,80 +536,162 @@ export class SpatialAudio {
 		});
 	}
 
-	/** Synthesized weapon SFX: bat whoosh/crack, saw buzz, or crisp retro sidearm shot. */
+	/** Synthesized weapon SFX: bat whoosh, dual-detuned saw rasp, or layered retro sidearm crack. */
 	playWeaponSwing(kind: WeaponKind): void {
 		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
 		const now = this.ctx.currentTime;
 		if (kind === "bat") {
-			const len = Math.floor(this.ctx.sampleRate * 0.22);
+			const len = Math.floor(this.ctx.sampleRate * 0.24);
 			const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
 			const d = buf.getChannelData(0);
 			for (let i = 0; i < len; i++) {
-				d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
+				const t = i / len;
+				d[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI) * (0.4 + 0.6 * Math.sin(t * Math.PI));
 			}
 			const src = this.ctx.createBufferSource();
 			src.buffer = buf;
 			const bp = this.ctx.createBiquadFilter();
 			bp.type = "bandpass";
-			bp.frequency.setValueAtTime(420, now);
-			bp.frequency.exponentialRampToValueAtTime(160, now + 0.2);
+			bp.Q.value = 1.6;
+			bp.frequency.setValueAtTime(280, now);
+			bp.frequency.exponentialRampToValueAtTime(720, now + 0.08);
+			bp.frequency.exponentialRampToValueAtTime(140, now + 0.22);
 			const g = this.ctx.createGain();
-			g.gain.value = 0.085;
+			g.gain.value = 0.14;
 			src.connect(bp);
 			bp.connect(g);
 			g.connect(this.master);
 			src.start(now);
 		} else if (kind === "saw") {
-			const osc = this.ctx.createOscillator();
-			osc.type = "sawtooth";
-			osc.frequency.setValueAtTime(118, now);
-			osc.frequency.linearRampToValueAtTime(162, now + 0.14);
-			osc.frequency.linearRampToValueAtTime(98, now + 0.34);
-			const lp = this.ctx.createBiquadFilter();
-			lp.type = "lowpass";
-			lp.frequency.value = 1100;
-			const g = this.ctx.createGain();
-			g.gain.setValueAtTime(0.001, now);
-			g.gain.linearRampToValueAtTime(0.05, now + 0.04);
-			g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
-			osc.connect(lp);
-			lp.connect(g);
-			g.connect(this.master);
-			osc.start(now);
-			osc.stop(now + 0.38);
+			for (const detune of [-11, 11]) {
+				const osc = this.ctx.createOscillator();
+				osc.type = "sawtooth";
+				osc.detune.value = detune;
+				osc.frequency.setValueAtTime(104, now);
+				osc.frequency.linearRampToValueAtTime(192, now + 0.14);
+				osc.frequency.linearRampToValueAtTime(92, now + 0.36);
+				const lp = this.ctx.createBiquadFilter();
+				lp.type = "lowpass";
+				lp.frequency.value = 1650;
+				const g = this.ctx.createGain();
+				g.gain.setValueAtTime(0.001, now);
+				g.gain.linearRampToValueAtTime(0.055, now + 0.035);
+				g.gain.exponentialRampToValueAtTime(0.001, now + 0.39);
+				osc.connect(lp);
+				lp.connect(g);
+				g.connect(this.master);
+				osc.start(now);
+				osc.stop(now + 0.41);
+			}
 		} else {
-			// Punchy retro sidearm crack
-			const len = Math.floor(this.ctx.sampleRate * 0.16);
+			// Layered sidearm shot: supersonic crack + bass thump + slide clack + brass shell tinkle
+			const len = Math.floor(this.ctx.sampleRate * 0.22);
 			const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
 			const d = buf.getChannelData(0);
 			for (let i = 0; i < len; i++) {
-				d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.2);
+				d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.5);
 			}
 			const src = this.ctx.createBufferSource();
 			src.buffer = buf;
+			const hp = this.ctx.createBiquadFilter();
+			hp.type = "highpass";
+			hp.frequency.value = 260;
 			const lp = this.ctx.createBiquadFilter();
 			lp.type = "lowpass";
-			lp.frequency.setValueAtTime(2800, now);
-			lp.frequency.exponentialRampToValueAtTime(340, now + 0.15);
+			lp.frequency.setValueAtTime(4800, now);
+			lp.frequency.exponentialRampToValueAtTime(420, now + 0.19);
 			const g = this.ctx.createGain();
-			g.gain.value = 0.1;
-			src.connect(lp);
+			g.gain.value = 0.16;
+			src.connect(hp);
+			hp.connect(lp);
 			lp.connect(g);
 			g.connect(this.master);
 			src.start(now);
 
 			const thump = this.ctx.createOscillator();
 			thump.type = "sine";
-			thump.frequency.setValueAtTime(190, now);
-			thump.frequency.exponentialRampToValueAtTime(42, now + 0.12);
+			thump.frequency.setValueAtTime(220, now);
+			thump.frequency.exponentialRampToValueAtTime(40, now + 0.13);
 			const tg = this.ctx.createGain();
-			tg.gain.setValueAtTime(0.08, now);
-			tg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+			tg.gain.setValueAtTime(0.14, now);
+			tg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
 			thump.connect(tg);
 			tg.connect(this.master);
 			thump.start(now);
-			thump.stop(now + 0.14);
+			thump.stop(now + 0.15);
+
+			// Slide clack
+			const clack = this.ctx.createOscillator();
+			clack.type = "square";
+			clack.frequency.setValueAtTime(980, now + 0.06);
+			clack.frequency.exponentialRampToValueAtTime(340, now + 0.095);
+			const cg = this.ctx.createGain();
+			cg.gain.setValueAtTime(0.001, now + 0.058);
+			cg.gain.linearRampToValueAtTime(0.032, now + 0.064);
+			cg.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+			clack.connect(cg);
+			cg.connect(this.master);
+			clack.start(now + 0.058);
+			clack.stop(now + 0.105);
+
+			// Brass shell bounce
+			const ping = this.ctx.createOscillator();
+			ping.type = "sine";
+			ping.frequency.value = 3950 + Math.random() * 450;
+			const pg = this.ctx.createGain();
+			pg.gain.setValueAtTime(0.001, now + 0.34);
+			pg.gain.linearRampToValueAtTime(0.012, now + 0.345);
+			pg.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+			ping.connect(pg);
+			pg.connect(this.master);
+			ping.start(now + 0.34);
+			ping.stop(now + 0.43);
 		}
+	}
+
+	/** Spatialized impact sound when a weapon connects with an agent (walnut crack / saw bite / bullet thud). */
+	playWeaponHit(kind: WeaponKind, pos: Vec3): void {
+		if (!this.ctx || !this.master || this.muted || this.ctx.state !== "running") return;
+		const panner = this.ctx.createPanner();
+		panner.panningModel = "HRTF";
+		panner.distanceModel = "linear";
+		panner.refDistance = 1.2;
+		panner.maxDistance = 22;
+		panner.rolloffFactor = 1.0;
+		panner.positionX.value = pos.x;
+		panner.positionY.value = pos.y;
+		panner.positionZ.value = pos.z;
+		panner.connect(this.master);
+
+		const now = this.ctx.currentTime;
+		const body = this.ctx.createOscillator();
+		body.type = kind === "bat" ? "triangle" : kind === "saw" ? "sawtooth" : "sine";
+		body.frequency.setValueAtTime(kind === "bat" ? 310 : kind === "saw" ? 210 : 160, now);
+		body.frequency.exponentialRampToValueAtTime(kind === "bat" ? 90 : 48, now + 0.14);
+		const bg = this.ctx.createGain();
+		bg.gain.setValueAtTime(kind === "bat" ? 0.15 : 0.11, now);
+		bg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+		body.connect(bg);
+		bg.connect(panner);
+		body.start(now);
+		body.stop(now + 0.17);
+
+		// Crisp impact crack / metallic spark
+		const len = Math.floor(this.ctx.sampleRate * 0.08);
+		const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+		const d = buf.getChannelData(0);
+		for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+		const n = this.ctx.createBufferSource();
+		n.buffer = buf;
+		const bp = this.ctx.createBiquadFilter();
+		bp.type = "bandpass";
+		bp.frequency.value = kind === "saw" ? 2800 : 1200;
+		const ng = this.ctx.createGain();
+		ng.gain.value = 0.09;
+		n.connect(bp);
+		bp.connect(ng);
+		ng.connect(panner);
+		n.start(now);
 	}
 
 	/** Descending Lumon termination chime + CRT power-down sweep when an agent is severed. */

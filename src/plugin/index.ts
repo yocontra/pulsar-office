@@ -37,6 +37,17 @@ export default definePlugin<OfficePluginConfig>({
 
 		// Forward core Pulsar events to `/api/plugins/office/events` SSE stream.
 		const unsubs: Array<() => void> = [];
+		const lastReplyEmit = new Map<string, { text: string; at: number }>();
+		const recentlyTalkedTo = new Map<string, number>();
+
+		const emitAgentReply = (agentId: string, rawText: string, at: number) => {
+			const concise = rawText.replace(/\s+/g, " ").trim().slice(0, 280);
+			if (!concise) return;
+			const prev = lastReplyEmit.get(agentId);
+			if (prev && prev.text === concise && at - prev.at < 3000) return;
+			lastReplyEmit.set(agentId, { text: concise, at });
+			ctx.http.emit("agent-reply", { agentId, text: concise, at });
+		};
 
 		unsubs.push(
 			ctx.pulsar.on("agent", (ev) => {
@@ -66,7 +77,7 @@ export default definePlugin<OfficePluginConfig>({
 				const text = (ev?.summary || ev?.text || ev?.message?.text || ev?.message?.body || "").trim();
 				if (ev?.agentId && text) {
 					const concise = text.replace(/\s+/g, " ").slice(0, 280);
-					ctx.http.emit("agent-reply", { agentId: ev.agentId, text: concise, at: ev.at ?? Date.now() });
+					emitAgentReply(ev.agentId, concise, ev.at ?? Date.now());
 					const mtg = store.getMeeting();
 					if (mtg?.active && mtg.participantIds.includes(ev.agentId)) {
 						const speaker = ctx.pulsar.agents.get(ev.agentId);
@@ -177,6 +188,18 @@ export default definePlugin<OfficePluginConfig>({
 					};
 					store.pushMessage(msg);
 					ctx.http.emit("office-message", msg);
+					if (m.from && m.from !== "operator" && typeof m.body === "string" && m.body.trim()) {
+						const toStr = (m.to ?? "").toLowerCase();
+						const recipients = Array.isArray(ev.recipients) ? ev.recipients : [];
+						const talkedAt = recentlyTalkedTo.get(m.from) ?? 0;
+						const toOperator =
+							toStr.includes("operator") ||
+							recipients.includes("operator") ||
+							msg.at - talkedAt < 120_000;
+						if (toOperator) {
+							emitAgentReply(m.from, m.body, msg.at);
+						}
+					}
 				}
 			}),
 		);
@@ -282,10 +305,11 @@ export default definePlugin<OfficePluginConfig>({
 			if (!body.agentId) {
 				return badRequest("agentId is required for agent scope");
 			}
+			recentlyTalkedTo.set(body.agentId, Date.now());
 			const res = await ctx.pulsar.send({
 				to: `agent:${body.agentId}`,
 				body: body.body.trim(),
-				priority: body.priority ?? "normal",
+				priority: body.priority ?? "urgent",
 				expectReply: true,
 			});
 			return Response.json(res);

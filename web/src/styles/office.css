@@ -144,6 +144,40 @@ select {
 	background: rgba(255, 46, 66, 0.65);
 }
 
+.hud-reticle.is-weapon {
+	width: 12px;
+	height: 12px;
+	margin: -6px 0 0 -6px;
+	border-color: rgba(255, 224, 138, 0.88);
+	background: transparent;
+}
+
+.hud-hitmarker {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 24px;
+	height: 24px;
+	margin: -12px 0 0 -12px;
+	pointer-events: none;
+}
+
+.hud-hitmarker::before,
+.hud-hitmarker::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 22px;
+	height: 2.5px;
+	margin: -1.25px 0 0 -11px;
+	background: #ff3a4d;
+	box-shadow: 0 0 8px rgba(255, 46, 66, 0.9);
+}
+
+.hud-hitmarker::before { transform: rotate(45deg); }
+.hud-hitmarker::after { transform: rotate(-45deg); }
+
 /* Top-left minimalist room indicator */
 .hud-top-left {
 	position: absolute;

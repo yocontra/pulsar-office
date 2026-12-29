@@ -13,7 +13,7 @@ import {
 } from "postprocessing";
 import { N8AOPostPass } from "n8ao";
 import * as THREE from "three";
-import type { BossFolderItem, HandoffLink, MeetingState, OfficeAgent, OfficeMessageEvent } from "../../../src/shared/types.ts";
+import type { BossFolderItem, HandoffLink, MeetingState, OfficeAgent, OfficeMessageEvent, WorkMediaItem } from "../../../src/shared/types.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { buildAgentCharacters, type AgentCharacterSystem } from "./AgentCharacter.ts";
 import { buildArchitecture, type OfficeArchitecture } from "./Architecture.ts";
@@ -21,6 +21,7 @@ import { loadOfficeAssets, type OfficeAssets } from "./AssetLoader.ts";
 import {
 	buildFloorLayout,
 	findRoomContaining,
+	floorSurfaceAt,
 	isInsideBossOffice,
 	isInsideCoffeeRoom,
 	isInsideConferenceRoom,
@@ -87,10 +88,13 @@ export class OfficeEngine {
 	private agentsById = new Map<string, OfficeAgent>();
 	private bossFolders: BossFolderItem[] = [];
 	private handoffs: HandoffLink[] = [];
+	private projectMedia: Record<string, WorkMediaItem[]> = {};
 	private overviewActive = false;
 	private meetingActive = false;
 	private savedFirstPerson: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
 	private lastAgentStatus = new Map<string, string>();
+	private deskOverrides: Record<string, string> = {};
+	private hasLoadedWorld = false;
 	private totalMessages = 0;
 	private rafId = 0;
 	private disposed = false;
@@ -144,7 +148,7 @@ export class OfficeEngine {
 
 		const w = container.clientWidth || window.innerWidth;
 		const h = container.clientHeight || window.innerHeight;
-		this.camera = new THREE.PerspectiveCamera(62, w / h, 0.05, 120);
+		this.camera = new THREE.PerspectiveCamera(62, w / h, 0.15, 120);
 		this.scene.add(this.camera);
 
 		this.audio = new SpatialAudio();
@@ -286,10 +290,10 @@ export class OfficeEngine {
 		return this.layout;
 	}
 
-	private refreshSubagentHuddle(layout: FloorLayout, agents: OfficeAgent[]): void {
+	private refreshSubagentHuddle(layout: FloorLayout, agents: OfficeAgent[], immediate = false): void {
 		if (this.meetingActive) return;
 		const lead = agents.find((a) => a.subagentsRunning > 0) ?? null;
-		const laptopSeats = this.characters?.syncSubagentHuddle(lead, layout, false) ?? [];
+		const laptopSeats = this.characters?.syncSubagentHuddle(lead, layout, false, immediate) ?? [];
 		this.arch?.updateConferenceLaptops(laptopSeats);
 		if (lead) {
 			const subs = lead.subagents?.length
@@ -301,12 +305,28 @@ export class OfficeEngine {
 						status: "running" as const,
 					}));
 			this.arch?.updateConferenceHuddle(lead.name, lead.project, subs);
+			const taskLabel = (lead.activity || lead.project || "Active work").slice(0, 42).toUpperCase();
+			this.arch?.updateConferenceDoorSign({
+				subtitle: `${lead.name.toUpperCase()} + ${subs.length} · ${taskLabel}`,
+				badge: "IN USE",
+				active: true,
+			});
 		} else {
 			this.arch?.updateConferenceBoard(null);
+			this.arch?.updateConferenceDoorSign({
+				subtitle: "OPEN · PRESS [M] IN ANY WING TO MEET",
+				badge: "OPEN",
+				active: false,
+			});
 		}
 	}
 
-	updateAgents(agents: OfficeAgent[], bossFolders?: BossFolderItem[], handoffs?: HandoffLink[]): void {
+	updateAgents(
+		agents: OfficeAgent[],
+		bossFolders?: BossFolderItem[],
+		handoffs?: HandoffLink[],
+		projectMedia?: Record<string, WorkMediaItem[]>,
+	): void {
 		const prevStatus = new Map(this.lastAgentStatus);
 		this.agentsById = new Map(agents.map((a) => [a.id, a]));
 		for (const a of agents) this.lastAgentStatus.set(a.id, a.status);
@@ -318,13 +338,20 @@ export class OfficeEngine {
 			this.handoffs = handoffs;
 			if (this.layout) this.tubes?.setHandoffLinks(handoffs, this.layout.desksByAgent);
 		}
+		if (projectMedia) {
+			this.projectMedia = projectMedia;
+			this.arch?.updateRoomWallArt(this.projectMedia);
+		}
 		if (!this.assets) return;
 		if (!this.layout) {
 			this.rebuildWorld(agents);
 			this.ensureStarted();
 			return;
 		}
-		const nextLayout = buildFloorLayout(agents);
+		const nextLayout = buildFloorLayout(agents, [], this.deskOverrides);
+		for (const [id, slot] of nextLayout.desksByAgent) {
+			this.deskOverrides[id] = slot.key;
+		}
 		const structureKey = nextLayout.rooms
 			.map((r) => `${r.id}:${r.desks.length}`)
 			.join("|");
@@ -338,28 +365,51 @@ export class OfficeEngine {
 			const updated = nextLayout.desksByKey.get(di.slot.key);
 			if (updated) di.slot = updated;
 		});
-		this.characters?.syncAgents(agents, nextLayout.desksByAgent);
+		this.characters?.syncAgents(agents, nextLayout.desksByAgent, nextLayout, false);
 		// Automatically gather lead agent + active subagents on laptops in Conference Room when no manual meeting is active!
-		this.refreshSubagentHuddle(nextLayout, agents);
-		// Trigger physical folder delivery when an agent finishes (busy -> idle), and sprint-back on new task (idle -> busy)!
+		this.refreshSubagentHuddle(nextLayout, agents, false);
+		// Sprint agents back from Coffee Room / Boss's Office whenever they become busy or need attention;
+		// deliver folder when busy -> idle while seated.
 		if (!this.meetingActive) {
 			for (const a of agents) {
 				const old = prevStatus.get(a.id);
-				if (old === "busy" && a.status === "idle") {
+				const actor = this.characters?.getActor(a.id);
+				const needsReturn = a.status === "busy" || a.status === "needs-you" || a.needsYou !== null;
+				const awayInBreakOrBoss =
+					actor?.locomotion === "coffee-social" ||
+					actor?.locomotion === "walking-to-coffee" ||
+					actor?.locomotion === "at-boss-desk" ||
+					actor?.locomotion === "walking-to-boss";
+				if (needsReturn && awayInBreakOrBoss) {
+					if (actor.locomotion === "at-boss-desk" || actor.locomotion === "walking-to-boss") {
+						this.bossFolders = this.bossFolders.filter((f) => f.agentId !== a.id);
+						this.arch?.updateBossFolders(this.bossFolders);
+					}
+					this.characters?.startSprintBackToDesk(a.id, nextLayout);
+				} else if (old === "busy" && a.status === "idle" && actor?.locomotion === "seated") {
 					const slotIdx = this.bossFolders.find((f) => f.agentId === a.id)?.slotIndex ?? this.bossFolders.length % 6;
 					this.characters?.startDeliverToBoss(a.id, nextLayout, slotIdx);
-				} else if (old === "idle" && a.status === "busy") {
-					this.bossFolders = this.bossFolders.filter((f) => f.agentId !== a.id);
-					this.arch?.updateBossFolders(this.bossFolders);
-					this.characters?.startSprintBackToDesk(a.id, nextLayout);
 				}
 			}
 		}
 		this.arch?.fleetBoard.update(nextLayout, agents.length, this.totalMessages);
 	}
 
+	removeAgentImmediately(agentId: string): void {
+		this.characters?.removeActorImmediately(agentId);
+	}
+
+	engageAgent(agentId: string, durationSec = 14): void {
+		this.characters?.engageAgent(agentId, durationSec);
+	}
+
+	setWeaponAiming(on: boolean): void {
+		this.weapons.setAiming(on);
+	}
+
 	private rebuildWorld(agents: OfficeAgent[]): void {
 		if (!this.assets) return;
+		const prevSnapshots = this.hasLoadedWorld ? (this.characters?.exportSnapshots() ?? []) : [];
 		if (this.arch) {
 			this.scene.remove(this.arch.group);
 			this.arch.dispose();
@@ -378,7 +428,10 @@ export class OfficeEngine {
 		}
 
 		this.agentsById = new Map(agents.map((a) => [a.id, a]));
-		const layout = buildFloorLayout(agents);
+		const layout = buildFloorLayout(agents, [], this.deskOverrides);
+		for (const [id, slot] of layout.desksByAgent) {
+			this.deskOverrides[id] = slot.key;
+		}
 		this.layout = layout;
 		this.lastRoomStructureKey = layout.rooms
 			.map((r) => `${r.id}:${r.desks.length}`)
@@ -461,19 +514,26 @@ export class OfficeEngine {
 		this.scene.add(this.workstations.group);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
-		this.characters.syncAgents(agents, layout.desksByAgent);
+		this.characters.syncAgents(agents, layout.desksByAgent, layout, !this.hasLoadedWorld);
 		this.scene.add(this.characters.group);
 
-		// Populate initial subagent laptop huddle if any agent has active subagents
-		this.refreshSubagentHuddle(layout, agents);
+		if (prevSnapshots.length > 0) {
+			this.characters.restoreSnapshots(prevSnapshots, layout);
+		}
 
-		// Place any pre-existing delivered folders on the Boss's desk and position those idle agents there
+		// Populate initial subagent laptop huddle if any agent has active subagents
+		this.refreshSubagentHuddle(layout, agents, !this.hasLoadedWorld);
+
+		// Place any pre-existing delivered folders on the Boss's desk and position those idle agents there on initial load
 		this.arch.updateBossFolders(this.bossFolders);
-		for (const f of this.bossFolders) {
-			if (!f.pickedUp) {
-				this.characters.snapAtBossDesk(f.agentId, layout, f.slotIndex);
+		if (!this.hasLoadedWorld) {
+			for (const f of this.bossFolders) {
+				if (!f.pickedUp) {
+					this.characters.snapAtBossDesk(f.agentId, layout, f.slotIndex);
+				}
 			}
 		}
+		this.hasLoadedWorld = true;
 
 		this.tubes = buildPneumaticTubes(layout, maxAniso);
 		this.scene.add(this.tubes.group);
@@ -484,6 +544,10 @@ export class OfficeEngine {
 		// Preserve rack visibility for already picked-up weapons across layout rebuilds
 		for (const k of this.weapons.getInventory()) {
 			this.arch.setWeaponRackVisible(k, false);
+		}
+
+		if (Object.keys(this.projectMedia).length > 0) {
+			this.arch.updateRoomWallArt(this.projectMedia);
 		}
 
 		this.arch.fleetBoard.update(layout, agents.length, this.totalMessages);
@@ -545,11 +609,25 @@ export class OfficeEngine {
 	}
 
 	teleportToAgent(agentId: string): void {
-		const slot = this.layout?.desksByAgent.get(agentId);
-		if (!slot) return;
+		const layout = this.layout;
+		if (!layout) return;
 		this.setOverviewMode(false);
+		const actor = this.characters?.getActor(agentId);
+		const slot = layout.desksByAgent.get(agentId);
+		if (actor && actor.locomotion !== "seated") {
+			const ax = actor.root.position.x;
+			const az = actor.root.position.z;
+			const px = ax + Math.sin(actor.currentYaw) * 1.65;
+			const pz = az + Math.cos(actor.currentYaw) * 1.65;
+			const lookYaw = Math.atan2(px - ax, pz - az);
+			this.player.teleport(px, pz, lookYaw, -0.14);
+			this.engageAgent(agentId, 18);
+			return;
+		}
+		if (!slot) return;
 		const standYaw = slot.facingYaw;
 		this.player.teleport(slot.standPos.x, slot.standPos.z, standYaw, -0.18);
+		this.engageAgent(agentId, 18);
 	}
 
 	teleportToBossOffice(): void {
@@ -625,9 +703,12 @@ export class OfficeEngine {
 			if (
 				actor.locomotion === "walking-to-coffee" ||
 				actor.locomotion === "coffee-social" ||
+				actor.locomotion === "walking-to-conference" ||
 				actor.locomotion === "in-meeting" ||
+				actor.locomotion === "walking-to-huddle" ||
 				actor.locomotion === "subagent-huddle" ||
-				actor.locomotion === "walking-to-boss"
+				actor.locomotion === "walking-to-boss" ||
+				actor.locomotion === "leaving-to-elevator"
 			) continue;
 			if (actor.locomotion === "at-boss-desk") {
 				const arrived = this.bossDeskArrivedAt.get(a.id) ?? now;
@@ -667,11 +748,16 @@ export class OfficeEngine {
 			this.arch?.setConferenceSpeakerState(
 				meeting.interruptedByOperator ? "operator" : meeting.speakingAgentId ? "agent" : "idle",
 			);
+			this.arch?.updateConferenceDoorSign({
+				subtitle: `${meeting.projectName.toUpperCase()} (${meeting.participantIds.length}) · ${meeting.agenda.slice(0, 30).toUpperCase()}`,
+				badge: "MEETING",
+				active: true,
+			});
 		} else {
-			this.characters?.returnFromConference(prevParticipantIds);
+			this.characters?.returnFromConference(prevParticipantIds, this.layout);
 			this.arch?.setConferenceSpeakerState("idle");
 			// Restore subagent huddle (laptops + whiteboard) if any agent has active subagents!
-			this.refreshSubagentHuddle(this.layout, [...this.agentsById.values()]);
+			this.refreshSubagentHuddle(this.layout, [...this.agentsById.values()], false);
 		}
 	}
 
@@ -714,6 +800,7 @@ export class OfficeEngine {
 			if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.density = 0;
 			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0x111d1b);
 			this.camera.fov = 44;
+			this.camera.near = 1.0;
 			this.camera.far = 240;
 			this.camera.updateProjectionMatrix();
 			this.positionOverviewCamera();
@@ -723,6 +810,7 @@ export class OfficeEngine {
 			if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.density = 0.011;
 			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0xd9e1dd);
 			this.camera.fov = 62;
+			this.camera.near = 0.15;
 			this.camera.far = 120;
 			this.camera.updateProjectionMatrix();
 			if (this.savedFirstPerson) {
@@ -767,21 +855,30 @@ export class OfficeEngine {
 		this.audio.playSeveranceChime(head);
 	}
 
-	useWeapon(onHitAgent: (agentId: string, weapon: WeaponKind) => void): boolean {
+	useWeapon(
+		onHitAgent: (agentId: string, weapon: WeaponKind) => void,
+		onConfirmHit?: (agentId: string, weapon: WeaponKind) => void,
+	): boolean {
 		const eq = this.weapons.getEquipped();
 		if (!eq) return false;
 		if (!this.weapons.triggerAttack()) return false;
 		this.audio.unlock();
 		this.audio.playWeaponSwing(eq);
 
-		// Hit check against nearest aimed agent (short melee arc for bat/saw, ray cone for gun)
-		const maxDist = eq === "gun" ? 14.0 : 2.8;
-		const minDot = eq === "gun" ? 0.94 : 0.72;
+		// Visceral camera recoil kick per weapon
+		if (eq === "gun") this.player.addCameraKick(0.055, (Math.random() - 0.5) * 0.025);
+		else if (eq === "bat") this.player.addCameraKick(0.022, -0.045);
+		else this.player.addCameraKick(0.018, (Math.random() - 0.5) * 0.022);
+
+		// Hit check against nearest aimed agent (short melee arc for bat/saw, tight ADS ray cone for gun)
+		const maxDist = eq === "gun" ? 16.0 : 3.0;
+		const minDot = eq === "gun" ? (this.weapons.isAiming() ? 0.965 : 0.93) : 0.72;
 		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
 		let bestId: string | null = null;
 		let bestDist = Infinity;
 
 		for (const ap of this.getAgentPositions()) {
+			if (ap.locomotion === "dying") continue;
 			const head = this.getAgentHeadPos(ap.agentId) ?? { x: ap.x, y: 1.3, z: ap.z };
 			const delta = new THREE.Vector3(
 				head.x - this.player.pos.x,
@@ -798,9 +895,32 @@ export class OfficeEngine {
 			}
 		}
 
+		if (eq === "gun") {
+			const muzzleWorld = this.weapons.getMuzzleWorldPos();
+			const endWorld = bestId
+				? (() => {
+						const h = this.getAgentHeadPos(bestId);
+						return h ? new THREE.Vector3(h.x, h.y, h.z) : muzzleWorld.clone().addScaledVector(fwd, 12);
+					})()
+				: muzzleWorld.clone().addScaledVector(fwd, 14);
+			this.weapons.spawnShotTracer(muzzleWorld, endWorld);
+		}
+
 		if (bestId) {
-			this.playSeveranceEffect(bestId);
-			onHitAgent(bestId, eq);
+			const hitPos = this.getAgentHeadPos(bestId) ?? { x: this.player.pos.x, y: 1.3, z: this.player.pos.z };
+			this.weapons.spawnImpactSparks(new THREE.Vector3(hitPos.x, hitPos.y - 0.15, hitPos.z));
+			this.audio.playWeaponHit(eq, hitPos);
+			onConfirmHit?.(bestId, eq);
+			const started = this.characters?.triggerHitReaction(bestId, eq, this.player.pos, () => {
+				this.playSeveranceEffect(bestId!);
+				this.removeAgentImmediately(bestId!);
+				onHitAgent(bestId!, eq);
+			});
+			if (!started) {
+				this.playSeveranceEffect(bestId);
+				this.removeAgentImmediately(bestId);
+				onHitAgent(bestId, eq);
+			}
 		}
 		return true;
 	}
@@ -893,6 +1013,11 @@ export class OfficeEngine {
 		if (this.layout) {
 			if (!this.overviewActive) {
 				this.player.update(dt, this.layout);
+				const targetFov = this.weapons.isAiming() && this.weapons.getEquipped() === "gun" ? 50 : 62;
+				if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+					this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
+					this.camera.updateProjectionMatrix();
+				}
 			}
 			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed());
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
@@ -927,7 +1052,15 @@ export class OfficeEngine {
 				() => {
 					// Returned to desk & sat back down
 				},
+				(id, pos, sprinting, dist) => {
+					if (this.layout) {
+						this.audio.playAgentFootstep(id, pos, floorSurfaceAt(this.layout, pos.x, pos.z), sprinting, dist);
+					}
+				},
 			);
+			if (this.characters) {
+				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
+			}
 			this.tubes?.update(dt);
 
 			// Update shadow-casting key light target and reassign the 4 pooled fill lights

@@ -12,6 +12,7 @@ import type {
 	OfficePluginConfig,
 	OfficeStateSnapshot,
 	OfficeSubagentItem,
+	WorkMediaItem,
 } from "../shared/types.ts";
 import { inferCategory, type ArtifactStore } from "./artifacts.ts";
 import type { VoiceEngine } from "./voice.ts";
@@ -399,6 +400,38 @@ export class OfficeStateStore {
 				return mapped;
 			}),
 		);
+		const projectMedia: Record<string, WorkMediaItem[]> = {};
+		const projectKey = (name: string) =>
+			name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "general";
+		const artByProject = new Map<string, { cwd: string; agentId: string }>();
+		for (const a of agents) {
+			const pid = projectKey(a.project);
+			if (a.cwd && !artByProject.has(pid)) artByProject.set(pid, { cwd: a.cwd, agentId: a.id });
+			const imgs = (a.workBoard?.media ?? []).filter((m) => m.kind === "image");
+			if (imgs.length > 0) {
+				const existing = projectMedia[pid] ?? [];
+				for (const img of imgs) {
+					if (!existing.some((e) => e.url === img.url) && existing.length < 6) {
+						existing.push(img);
+					}
+				}
+				projectMedia[pid] = existing;
+			}
+		}
+		await Promise.all(
+			[...artByProject.entries()].map(async ([pid, info]) => {
+				if ((projectMedia[pid]?.length ?? 0) >= 3) return;
+				const scanned = await this.artifacts.resolveProjectArt(info.cwd, info.agentId);
+				if (scanned.length === 0) return;
+				const existing = projectMedia[pid] ?? [];
+				for (const img of scanned) {
+					if (!existing.some((e) => e.url === img.url) && existing.length < 6) {
+						existing.push(img);
+					}
+				}
+				projectMedia[pid] = existing;
+			}),
+		);
 		return {
 			machine: this.ctx.machine,
 			machineId: this.ctx.machineId,
@@ -407,6 +440,7 @@ export class OfficeStateStore {
 			messages: [...this.messages],
 			bossFolders: [...this.bossFolders.values()].sort((a, b) => b.deliveredAt - a.deliveredAt),
 			handoffs: this.getActiveHandoffs(),
+			projectMedia,
 			meeting: this.meeting,
 			layout: this.layout,
 			voice: this.voice.capabilities(),

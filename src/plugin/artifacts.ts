@@ -33,9 +33,13 @@ const SKIP_DIRS = new Set([
 	".venv",
 ]);
 
-const RECENT_MS = 4 * 60 * 60 * 1000;
-const MAX_SCAN_FILES = 40;
-const MAX_DEPTH = 3;
+const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SCAN_FILES = 48;
+const MAX_DEPTH = 4;
+const MIN_MEDIA_BYTES = 8192;
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const PREFERRED_ART_DIRS = ["docs/media", "media", "screenshots", "assets", "renders", "public", "images", "previews"];
+const PBR_MAP_RE = /(?:^|[-_/])(normal|roughness|rough|metallic|metal|ao|orm|albedo|bump|displacement|height|specular|emissive|opacity)(?:[-_./]|$)/i;
 
 const CATEGORIES = new Set<WorkCategory>(["perf", "gameplay", "assets", "code", "general"]);
 
@@ -159,6 +163,7 @@ export class ArtifactStore {
 	private readonly pushed = new Map<string, AgentWorkBoard>();
 	private readonly fileCache = new Map<string, { mtimeMs: number; board: AgentWorkBoard | null }>();
 	private readonly scanCache = new Map<string, { at: number; items: Array<WorkMediaItem & { rel?: string; mtimeMs?: number }> }>();
+	private readonly artCache = new Map<string, { at: number; items: Array<WorkMediaItem & { rel: string; mtimeMs: number }> }>();
 
 	setPushed(agentId: string, raw: unknown): AgentWorkBoard | null {
 		const clean = sanitizeWorkBoard(agentId, raw);
@@ -175,13 +180,40 @@ export class ArtifactStore {
 		return `/api/plugins/office/media?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(relPath.replace(/^\.\//, ""))}&v=${Math.round(version)}`;
 	}
 
+	async resolveProjectArt(cwd: string | null, agentId: string): Promise<WorkMediaItem[]> {
+		if (!cwd) return [];
+		const now = Date.now();
+		const cached = this.artCache.get(cwd);
+		let rawItems: Array<WorkMediaItem & { rel: string; mtimeMs: number }>;
+		if (cached && now - cached.at < 60_000) {
+			rawItems = cached.items;
+		} else {
+			rawItems = await scanProjectImages(cwd);
+			this.artCache.set(cwd, { at: now, items: rawItems });
+		}
+		return rawItems.slice(0, 6).map((f) => ({
+			id: f.id,
+			title: f.title,
+			kind: "image",
+			url: this.buildMediaUrl(agentId, f.rel, f.mtimeMs),
+			caption: f.rel,
+			updatedAt: f.mtimeMs,
+		}));
+	}
+
 	async resolveForAgent(
 		agentId: string,
 		cwd: string | null,
 		activity: string | null,
 	): Promise<AgentWorkBoard | undefined> {
 		const explicit = this.pushed.get(agentId);
-		if (explicit) return explicit;
+		if (explicit) {
+			if (explicit.media.length === 0 && cwd) {
+				const art = await this.resolveProjectArt(cwd, agentId);
+				if (art.length > 0) return { ...explicit, media: art.slice(0, 4) };
+			}
+			return explicit;
+		}
 		if (!cwd) return undefined;
 
 		// 1. Check per-agent `<cwd>/.pulsar-office/artifacts.<agentId>.json` FIRST, then shared `artifacts.json`
@@ -206,7 +238,7 @@ export class ArtifactStore {
 				if (rawBoard) {
 					// Rewrite relative media URLs per requesting agent so shared artifacts.json
 					// never leaks or pins the first agent's agentId into another agent's URLs.
-					const media = rawBoard.media.map((m) =>
+					let media = rawBoard.media.map((m) =>
 						m.url.startsWith("/") || /^https?:\/\//i.test(m.url)
 							? m
 							: {
@@ -214,6 +246,10 @@ export class ArtifactStore {
 									url: this.buildMediaUrl(agentId, m.url, st.mtimeMs),
 								},
 					);
+					if (media.length === 0) {
+						const art = await this.resolveProjectArt(cwd, agentId);
+						if (art.length > 0) media = art.slice(0, 4);
+					}
 					return { ...rawBoard, agentId, media };
 				}
 			} catch {}
@@ -229,7 +265,19 @@ export class ArtifactStore {
 			rawItems = await scanRecentMedia(cwd, now);
 			this.scanCache.set(cwd, { at: now, items: rawItems });
 		}
-		if (rawItems.length === 0) return undefined;
+		if (rawItems.length === 0) {
+			const fallbackArt = await this.resolveProjectArt(cwd, agentId);
+			if (fallbackArt.length === 0) return undefined;
+			return {
+				agentId,
+				updatedAt: fallbackArt[0]?.updatedAt ?? now,
+				summary: activity || `${fallbackArt.length} project visual asset${fallbackArt.length === 1 ? "" : "s"}`,
+				category: inferCategory(activity ?? ""),
+				metrics: [],
+				charts: [],
+				media: fallbackArt.slice(0, 4),
+			};
+		}
 
 		const items: WorkMediaItem[] = rawItems.slice(0, 6).map((f) => ({
 			id: f.id,
@@ -254,6 +302,63 @@ export class ArtifactStore {
 			media: items,
 		};
 	}
+}
+
+async function scanProjectImages(
+	cwd: string,
+): Promise<Array<WorkMediaItem & { rel: string; mtimeMs: number }>> {
+	const found: Array<{ rel: string; name: string; mtimeMs: number; rank: number }> = [];
+	const seen = new Set<string>();
+	const rankOf = (rel: string): number => {
+		const low = rel.toLowerCase();
+		for (let i = 0; i < PREFERRED_ART_DIRS.length; i++) {
+			if (low.includes(`${PREFERRED_ART_DIRS[i]}/`) || low.startsWith(`${PREFERRED_ART_DIRS[i]}/`)) {
+				return i;
+			}
+		}
+		return PREFERRED_ART_DIRS.length + 1;
+	};
+	const walk = async (dir: string, depth: number) => {
+		if (depth > MAX_DEPTH || found.length >= MAX_SCAN_FILES) return;
+		let entries;
+		try {
+			entries = await readdir(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const ent of entries) {
+			if (found.length >= MAX_SCAN_FILES) break;
+			if (ent.name.startsWith(".") && ent.name !== ".pulsar-office") continue;
+			const full = join(dir, ent.name);
+			if (ent.isDirectory()) {
+				if (!SKIP_DIRS.has(ent.name)) await walk(full, depth + 1);
+				continue;
+			}
+			const ext = extname(ent.name).toLowerCase();
+			if (!IMAGE_EXTS.has(ext)) continue;
+			if (PBR_MAP_RE.test(ent.name)) continue;
+			try {
+				const st = await stat(full);
+				if (st.size < MIN_MEDIA_BYTES) continue;
+				const rel = relative(cwd, full).replace(/\\/g, "/");
+				if (seen.has(rel)) continue;
+				seen.add(rel);
+				found.push({ rel, name: ent.name, mtimeMs: st.mtimeMs, rank: rankOf(rel) });
+			} catch {}
+		}
+	};
+	await walk(cwd, 0);
+	found.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : b.mtimeMs - a.mtimeMs));
+	return found.map((f, i) => ({
+		id: `art-${i}`,
+		title: f.name,
+		kind: "image",
+		url: "",
+		rel: f.rel,
+		mtimeMs: f.mtimeMs,
+		caption: f.rel,
+		updatedAt: f.mtimeMs,
+	}));
 }
 
 async function scanRecentMedia(
@@ -281,7 +386,7 @@ async function scanRecentMedia(
 			if (!info) continue;
 			try {
 				const st = await stat(full);
-				if (now - st.mtimeMs <= RECENT_MS) {
+				if (now - st.mtimeMs <= RECENT_MS && (info.kind !== "image" || st.size >= MIN_MEDIA_BYTES)) {
 					found.push({
 						rel: relative(cwd, full).replace(/\\/g, "/"),
 						name: ent.name,

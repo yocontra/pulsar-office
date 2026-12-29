@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { BossFolderItem, MeetingState } from "../../../src/shared/types.ts";
+import type { BossFolderItem, MeetingState, WorkMediaItem } from "../../../src/shared/types.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { cloneTextureRepeat, type OfficeAssets } from "./AssetLoader.ts";
 import {
@@ -44,9 +44,13 @@ export interface DoorController {
 	signTex: THREE.CanvasTexture;
 	beaconBulb: THREE.MeshStandardMaterial;
 	bladeMat?: THREE.MeshStandardMaterial;
+	bladeCanvas?: HTMLCanvasElement;
+	bladeCtx?: CanvasRenderingContext2D;
+	bladeTex?: THREE.CanvasTexture;
 	lastAlert: boolean;
 	lastCount: number;
 	lastAlertCount: number;
+	lastBusyCount: number;
 	isAlert: boolean;
 }
 
@@ -67,8 +71,10 @@ export interface OfficeArchitecture {
 	setCeilingsVisible(visible: boolean): void;
 	updateConferenceBoard(meeting: MeetingState | null): void;
 	updateConferenceHuddle(leadName: string, project: string, subagents: Array<{ role: string; label: string }>): void;
+	updateConferenceDoorSign(info: { subtitle: string; badge: string; active: boolean }): void;
 	updateConferenceLaptops(seats: Array<{ seatIndex: number; label: string; colorHex?: number }>): void;
 	setConferenceSpeakerState(mode: "idle" | "agent" | "operator"): void;
+	updateRoomWallArt(projectMedia: Record<string, WorkMediaItem[]>): void;
 	update(
 		dt: number,
 		elapsed: number,
@@ -76,6 +82,24 @@ export interface OfficeArchitecture {
 		rooms: RoomSpec[],
 	): void;
 	dispose(): void;
+}
+
+type SignTone = "alert" | "active" | "idle" | "vacant" | "brass" | "amber";
+
+const SIGN_PALETTE: Record<SignTone, { bg0: string; bg1: string; bg2: string; stroke: string; dot: string; text: string; sub: string }> = {
+	alert: { bg0: "#4a060e", bg1: "#7d0b18", bg2: "#3b050b", stroke: "#ff4d5c", dot: "#ff2a3c", text: "#ffe3e6", sub: "#ff9ba3" },
+	active: { bg0: "#0b241f", bg1: "#11362e", bg2: "#091e1a", stroke: "#67c7ad", dot: "#5ef2c2", text: "#e3fbf2", sub: "#80d4bc" },
+	idle: { bg0: "#1a2024", bg1: "#242c31", bg2: "#161b1f", stroke: "#7f929b", dot: "#9eb0b8", text: "#e4eaed", sub: "#96a6ae" },
+	vacant: { bg0: "#14181a", bg1: "#1c2225", bg2: "#101416", stroke: "#4f595e", dot: "#5f6b70", text: "#b6c0c4", sub: "#758187" },
+	brass: { bg0: "#1d1a10", bg1: "#2d2614", bg2: "#16130b", stroke: "#d4af62", dot: "#e5c372", text: "#fdf4dc", sub: "#d8bf84" },
+	amber: { bg0: "#2f1206", bg1: "#4a1b08", bg2: "#210c04", stroke: "#ff9248", dot: "#ff7b3b", text: "#ffece0", sub: "#f5b084" },
+};
+
+function roomSignTone(agentCount: number, busyCount: number, alertCount: number): SignTone {
+	if (alertCount > 0) return "alert";
+	if (busyCount > 0) return "active";
+	if (agentCount > 0) return "idle";
+	return "vacant";
 }
 
 function drawDoorSign(
@@ -87,49 +111,42 @@ function drawDoorSign(
 	alertCount: number,
 	overrideSub?: string,
 	overrideBadge?: string,
-	accent?: "default" | "brass" | "amber",
+	accent?: "default" | "brass" | "amber" | "idle" | "vacant",
+	busyCount = 0,
 ) {
 	ctx.clearRect(0, 0, w, h);
-	// Backlit clinical acrylic background
+	const tone: SignTone =
+		alertCount > 0
+			? "alert"
+			: accent === "amber"
+				? "amber"
+				: accent === "brass"
+					? "brass"
+					: accent === "idle"
+						? "idle"
+						: accent === "vacant"
+							? "vacant"
+							: overrideSub
+								? "active"
+								: roomSignTone(agentCount, busyCount, alertCount);
+	const pal = SIGN_PALETTE[tone];
 	const bg = ctx.createLinearGradient(0, 0, 0, h);
-	if (alertCount > 0) {
-		bg.addColorStop(0, "#4a060e");
-		bg.addColorStop(0.5, "#7d0b18");
-		bg.addColorStop(1, "#3b050b");
-	} else if (accent === "amber") {
-		bg.addColorStop(0, "#2f1206");
-		bg.addColorStop(0.5, "#4a1b08");
-		bg.addColorStop(1, "#210c04");
-	} else if (accent === "brass") {
-		bg.addColorStop(0, "#1d1a10");
-		bg.addColorStop(0.5, "#2d2614");
-		bg.addColorStop(1, "#16130b");
-	} else {
-		bg.addColorStop(0, "#0b241f");
-		bg.addColorStop(0.5, "#11362e");
-		bg.addColorStop(1, "#091e1a");
-	}
+	bg.addColorStop(0, pal.bg0);
+	bg.addColorStop(0.5, pal.bg1);
+	bg.addColorStop(1, pal.bg2);
 	ctx.fillStyle = bg;
 	ctx.fillRect(0, 0, w, h);
 
-	const strokeHex = alertCount > 0 ? "#ff4d5c" : accent === "amber" ? "#ff9248" : accent === "brass" ? "#d4af62" : "#67c7ad";
-	const dotHex = alertCount > 0 ? "#ff2a3c" : accent === "amber" ? "#ff7b3b" : accent === "brass" ? "#e5c372" : "#5ef2c2";
-	const textHex = alertCount > 0 ? "#ffe3e6" : accent === "amber" ? "#ffece0" : accent === "brass" ? "#fdf4dc" : "#e3fbf2";
-	const subHex = alertCount > 0 ? "#ff9ba3" : accent === "amber" ? "#f5b084" : accent === "brass" ? "#d8bf84" : "#80d4bc";
-
-	// Crisp border hairline
-	ctx.strokeStyle = strokeHex;
+	ctx.strokeStyle = pal.stroke;
 	ctx.lineWidth = 4;
 	ctx.strokeRect(8, 8, w - 16, h - 16);
 
-	// Left status dot + Lumon drop emblem
-	ctx.fillStyle = dotHex;
+	ctx.fillStyle = pal.dot;
 	ctx.beginPath();
 	ctx.arc(46, h * 0.5, 13, 0, Math.PI * 2);
 	ctx.fill();
 
-	// Room name in crisp Severance grotesque caps
-	ctx.fillStyle = textHex;
+	ctx.fillStyle = pal.text;
 	ctx.textBaseline = "middle";
 	const display = title.toUpperCase().slice(0, 18);
 	const fontSize = display.length > 12 ? 40 : 48;
@@ -137,21 +154,63 @@ function drawDoorSign(
 	ctx.textAlign = "left";
 	ctx.fillText(display, 80, h * 0.44);
 
-	// Subtle department sublabel
 	ctx.font = `500 18px "SF Mono", Menlo, monospace`;
-	ctx.fillStyle = subHex;
+	ctx.fillStyle = pal.sub;
 	const sub =
 		overrideSub ??
 		(alertCount > 0
 			? `ACTION REQUIRED · ${alertCount} ALERT${alertCount === 1 ? "" : "S"} · ${agentCount} AGENT${agentCount === 1 ? "" : "S"}`
-			: `PROJECT WING · ${agentCount} ACTIVE AGENT${agentCount === 1 ? "" : "S"}`);
+			: busyCount > 0
+				? `PROJECT WING · ${busyCount} WORKING · ${agentCount} AGENT${agentCount === 1 ? "" : "S"}`
+				: agentCount > 0
+					? `PROJECT WING · ${agentCount} IDLE AGENT${agentCount === 1 ? "" : "S"}`
+					: "PROJECT WING · NO AGENTS");
 	ctx.fillText(sub, 82, h * 0.78);
 
-	// Right department badge
 	ctx.textAlign = "right";
 	ctx.font = `700 22px "SF Mono", Menlo, monospace`;
-	ctx.fillStyle = dotHex;
-	ctx.fillText(overrideBadge ?? (alertCount > 0 ? "! ALERT" : "NOMINAL"), w - 28, h * 0.48);
+	ctx.fillStyle = pal.dot;
+	const defaultBadge =
+		alertCount > 0
+			? "! ALERT"
+			: busyCount > 0
+				? `${busyCount} ACTIVE`
+				: agentCount > 0
+					? "IDLE"
+					: "VACANT";
+	ctx.fillText(overrideBadge ?? defaultBadge, w - 28, h * 0.48);
+}
+
+function drawHallwayBlade(
+	ctx: CanvasRenderingContext2D,
+	w: number,
+	h: number,
+	title: string,
+	tone: SignTone,
+	statusLabel: string,
+) {
+	const pal = SIGN_PALETTE[tone];
+	ctx.fillStyle = pal.bg1;
+	ctx.fillRect(0, 0, w, h);
+	ctx.strokeStyle = pal.stroke;
+	ctx.lineWidth = 6;
+	ctx.strokeRect(6, 6, w - 12, h - 12);
+
+	ctx.fillStyle = pal.dot;
+	ctx.beginPath();
+	ctx.arc(38, h * 0.36, 12, 0, Math.PI * 2);
+	ctx.fill();
+
+	ctx.fillStyle = pal.dot;
+	ctx.textAlign = "left";
+	ctx.textBaseline = "middle";
+	ctx.font = '700 20px "SF Mono", Menlo, monospace';
+	ctx.fillText(statusLabel.toUpperCase().slice(0, 12), 62, h * 0.36);
+
+	ctx.fillStyle = pal.text;
+	const shortTitle = title.toUpperCase().slice(0, 14);
+	ctx.font = `700 ${shortTitle.length > 10 ? 30 : 36}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+	ctx.fillText(shortTitle, 24, h * 0.72);
 }
 
 function drawFleetBoard(
@@ -195,7 +254,7 @@ function drawFleetBoard(
 	ctx.font = '600 32px "Helvetica Neue", Helvetica, Arial, sans-serif';
 	ctx.textAlign = "left";
 	ctx.textBaseline = "middle";
-	ctx.fillText("PULSAR · OPERATIONS FLOOR", 36, 46);
+	ctx.fillText("OPERATIONS FLOOR · LIVE STATUS", 36, 46);
 
 	const totalAlerts = layout.rooms.reduce((acc, r) => acc + r.alertCount, 0);
 	ctx.textAlign = "right";
@@ -395,7 +454,7 @@ export function buildArchitecture(
 	// --- Floors ---
 	const lobbyW = layout.lobby.maxX - layout.lobby.minX;
 	const lobbyD = layout.lobby.maxZ - layout.lobby.minZ;
-	const lobbyFloor = new THREE.Mesh(new THREE.PlaneGeometry(lobbyW + 0.4, lobbyD + 0.4), lobbyFloorMat);
+	const lobbyFloor = new THREE.Mesh(new THREE.PlaneGeometry(lobbyW, lobbyD), lobbyFloorMat);
 	lobbyFloor.rotation.x = -Math.PI / 2;
 	lobbyFloor.position.set(0, 0, (layout.lobby.minZ + layout.lobby.maxZ) * 0.5);
 	lobbyFloor.receiveShadow = true;
@@ -404,11 +463,11 @@ export function buildArchitecture(
 	// Subtle inlaid dark brass diamond rug line around lobby droplet
 	const inlayRing = new THREE.Mesh(new THREE.RingGeometry(1.75, 1.82, 48), brassFrameMat);
 	inlayRing.rotation.x = -Math.PI / 2;
-	inlayRing.position.set(layout.lobby.dropletPos.x, 0.003, layout.lobby.dropletPos.z);
+	inlayRing.position.set(layout.lobby.dropletPos.x, 0.008, layout.lobby.dropletPos.z);
 	group.add(inlayRing);
 
 	const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
-	const corrFloor = new THREE.Mesh(new THREE.PlaneGeometry(layout.corridor.width + 0.5, corrLen + 0.5), corrCarpetMat);
+	const corrFloor = new THREE.Mesh(new THREE.PlaneGeometry(layout.corridor.width, corrLen), corrCarpetMat);
 	corrFloor.rotation.x = -Math.PI / 2;
 	corrFloor.position.set(0, 0, (layout.corridor.minZ + layout.corridor.maxZ) * 0.5);
 	corrFloor.receiveShadow = true;
@@ -418,7 +477,7 @@ export function buildArchitecture(
 	for (const room of layout.rooms) {
 		const rw = room.maxX - room.minX;
 		const rd = room.maxZ - room.minZ;
-		const floor = new THREE.Mesh(new THREE.PlaneGeometry(rw + 0.3, rd + 0.3), roomCarpetMat);
+		const floor = new THREE.Mesh(new THREE.PlaneGeometry(rw, rd), roomCarpetMat);
 		floor.rotation.x = -Math.PI / 2;
 		floor.position.set(room.center.x, 0, room.center.z);
 		floor.receiveShadow = true;
@@ -436,7 +495,7 @@ export function buildArchitecture(
 	});
 	disposables.push(bossCarpetMat);
 	const bossFloor = new THREE.Mesh(
-		new THREE.PlaneGeometry(boss.maxX - boss.minX + 0.3, boss.maxZ - boss.minZ + 0.3),
+		new THREE.PlaneGeometry(boss.maxX - boss.minX, boss.maxZ - boss.minZ),
 		bossCarpetMat,
 	);
 	bossFloor.rotation.x = -Math.PI / 2;
@@ -455,7 +514,7 @@ export function buildArchitecture(
 	});
 	disposables.push(weaponsFloorMat);
 	const weaponsFloor = new THREE.Mesh(
-		new THREE.PlaneGeometry(weapons.maxX - weapons.minX + 0.3, weapons.maxZ - weapons.minZ + 0.3),
+		new THREE.PlaneGeometry(weapons.maxX - weapons.minX, weapons.maxZ - weapons.minZ),
 		weaponsFloorMat,
 	);
 	weaponsFloor.rotation.x = -Math.PI / 2;
@@ -478,36 +537,36 @@ export function buildArchitecture(
 	};
 
 	for (const w of layout.walls) {
-		const isLintel = w.height < 1.5;
+		const baseY = w.baseY ?? 0;
+		const isLintel = baseY > 0;
 		const mesh = new THREE.Mesh(boxGeo, wallMat);
 		mesh.scale.set(w.width, w.height, w.depth);
-		mesh.position.set(
-			w.cx,
-			isLintel ? ROOM_CEILING_Y - w.height * 0.5 : w.height * 0.5,
-			w.cz,
-		);
+		mesh.position.set(w.cx, baseY + w.height * 0.5, w.cz);
 		mesh.castShadow = true;
 		mesh.receiveShadow = true;
 		group.add(mesh);
 
 		if (!isLintel) {
-			// Charcoal cove baseboard (instanced)
-			pushTrimBox(baseboardMatrices, w.cx, 0.055, w.cz, w.width + 0.025, 0.11, w.depth + 0.025);
+			const horizX = w.width >= w.depth;
+			// Charcoal cove baseboard (instanced; inset length & staggered X/Z height so corners never Z-fight)
+			if (horizX) {
+				pushTrimBox(baseboardMatrices, w.cx, 0.056, w.cz, Math.max(0.05, w.width - 0.004), 0.112, w.depth + 0.026);
+				pushTrimBox(wallTrimMatrices, w.cx, 2.38, w.cz, Math.max(0.05, w.width - 0.004), 0.018, w.depth + 0.018);
+			} else {
+				pushTrimBox(baseboardMatrices, w.cx, 0.054, w.cz, w.width + 0.026, 0.108, Math.max(0.05, w.depth - 0.004));
+				pushTrimBox(wallTrimMatrices, w.cx, 2.38, w.cz, w.width + 0.014, 0.016, Math.max(0.05, w.depth - 0.004));
+			}
 
-			// Recessed mid-wall chair rail / shadow seam (instanced)
-			pushTrimBox(wallTrimMatrices, w.cx, 2.38, w.cz, w.width + 0.014, 0.018, w.depth + 0.014);
-
-			// Vertical brushed aluminum panel reveals every 1.6m along longer walls (instanced)
-			const horizX = w.width > w.depth;
+			// Vertical brushed aluminum panel reveals every 1.6m along longer walls (recessed behind baseboard & rail)
 			const span = horizX ? w.width : w.depth;
 			if (span > 2.2) {
 				const count = Math.floor(span / 1.6);
 				for (let k = 1; k < count; k++) {
 					const offset = -span * 0.5 + (k * span) / count;
 					if (horizX) {
-						pushTrimBox(wallTrimMatrices, w.cx + offset, w.height * 0.5 + 0.05, w.cz, 0.016, w.height - 0.12, w.depth + 0.012);
+						pushTrimBox(wallTrimMatrices, w.cx + offset, w.height * 0.5 + 0.05, w.cz, 0.016, w.height - 0.12, w.depth + 0.008);
 					} else {
-						pushTrimBox(wallTrimMatrices, w.cx, w.height * 0.5 + 0.05, w.cz + offset, w.width + 0.012, w.height - 0.12, 0.016);
+						pushTrimBox(wallTrimMatrices, w.cx, w.height * 0.5 + 0.05, w.cz + offset, w.width + 0.008, w.height - 0.12, 0.016);
 					}
 				}
 			}
@@ -547,9 +606,9 @@ export function buildArchitecture(
 	) => {
 		const w = maxX - minX;
 		const d = maxZ - minZ;
-		const backing = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.5, d + 0.5), ceilingTileMat);
+		const backing = new THREE.Mesh(new THREE.PlaneGeometry(w, d), ceilingTileMat);
 		backing.rotation.x = Math.PI / 2;
-		backing.position.set((minX + maxX) * 0.5, cy + 0.02, (minZ + maxZ) * 0.5);
+		backing.position.set((minX + maxX) * 0.5, cy + 0.024, (minZ + maxZ) * 0.5);
 		ceilingGroup.add(backing);
 
 		const nx = Math.max(1, Math.round(w / cellX));
@@ -573,7 +632,7 @@ export function buildArchitecture(
 			const inst = new THREE.InstancedMesh(panelGeo, panelMat, lightPositions.length);
 			const dummy = new THREE.Object3D();
 			lightPositions.forEach(([px, pz], idx) => {
-				dummy.position.set(px, cy - 0.008, pz);
+				dummy.position.set(px, cy + 0.006, pz);
 				dummy.rotation.set(Math.PI / 2, 0, 0);
 				dummy.updateMatrix();
 				inst.setMatrixAt(idx, dummy.matrix);
@@ -581,15 +640,14 @@ export function buildArchitecture(
 			inst.instanceMatrix.needsUpdate = true;
 			ceilingGroup.add(inst);
 		}
-		// T-bar ribs along Z (instanced across entire floor)
-		for (let ix = 0; ix <= nx; ix++) {
+		// Interior T-bar ribs only (skip perimeter so bars never penetrate or Z-fight with walls)
+		for (let ix = 1; ix < nx; ix++) {
 			const x = minX + ix * sx;
-			pushTrimBox(ceilingBarMatrices, x, cy, (minZ + maxZ) * 0.5, 0.045, 0.04, d);
+			pushTrimBox(ceilingBarMatrices, x, cy - 0.002, (minZ + maxZ) * 0.5, 0.046, 0.036, d - 0.04);
 		}
-		// T-bar ribs along X (instanced across entire floor)
-		for (let iz = 0; iz <= nz; iz++) {
+		for (let iz = 1; iz < nz; iz++) {
 			const z = minZ + iz * sz;
-			pushTrimBox(ceilingBarMatrices, (minX + maxX) * 0.5, cy, z, w, 0.04, 0.045);
+			pushTrimBox(ceilingBarMatrices, (minX + maxX) * 0.5, cy + 0.002, z, w - 0.04, 0.032, 0.042);
 		}
 	};
 
@@ -746,11 +804,11 @@ export function buildArchitecture(
 	disposables.push(coffeeFloorMat, coffeeCreamMat, coffeeWalnutMat, coffeeChromeMat, coffeeMugMat, melonMat, coffeeLedMat, jugMat);
 
 	const coffeeFloor = new THREE.Mesh(
-		new THREE.PlaneGeometry(coffee.maxX - coffee.minX + 0.3, coffee.maxZ - coffee.minZ + 0.3),
+		new THREE.PlaneGeometry(coffee.maxX - coffee.minX, coffee.maxZ - coffee.minZ),
 		coffeeFloorMat,
 	);
 	coffeeFloor.rotation.x = -Math.PI / 2;
-	coffeeFloor.position.set(coffee.center.x, 0.002, coffee.center.z);
+	coffeeFloor.position.set(coffee.center.x, 0, coffee.center.z);
 	coffeeFloor.receiveShadow = true;
 	group.add(coffeeFloor);
 
@@ -841,7 +899,7 @@ export function buildArchitecture(
 	crCtx.fillStyle = "#f2f7f4";
 	crCtx.font = '700 42px "SF Pro Display", Helvetica, Arial, sans-serif';
 	crCtx.textAlign = "center";
-	crCtx.fillText("PULSAR COFFEE BAR", 384, 86);
+	crCtx.fillText("COFFEE BAR", 384, 86);
 	crCtx.fillStyle = "#9fe6cb";
 	crCtx.font = '500 22px "SF Mono", Menlo, monospace';
 	crCtx.fillText("ESPRESSO · BREAK LOUNGE", 384, 134);
@@ -899,7 +957,7 @@ export function buildArchitecture(
 	jug.position.set(coffee.coolerPos.x, 1.18, coffee.coolerPos.z);
 	group.add(jug);
 	const confFloor = new THREE.Mesh(
-		new THREE.PlaneGeometry(conf.maxX - conf.minX + 0.3, conf.maxZ - conf.minZ + 0.3),
+		new THREE.PlaneGeometry(conf.maxX - conf.minX, conf.maxZ - conf.minZ),
 		bossCarpetMat,
 	);
 	confFloor.rotation.x = -Math.PI / 2;
@@ -927,8 +985,8 @@ export function buildArchitecture(
 	tTrim.position.y = 0.74;
 	confTableGroup.add(tTrim);
 	for (const lz of [-1.45, 1.45]) {
-		const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.71, 20), alumTrimMat);
-		leg.position.set(0, 0.355, lz);
+		const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.70, 20), alumTrimMat);
+		leg.position.set(0, 0.35, lz);
 		leg.castShadow = true;
 		confTableGroup.add(leg);
 	}
@@ -1061,7 +1119,7 @@ export function buildArchitecture(
 		new THREE.PlaneGeometry(5.0, 2.42),
 		createEmissiveCanvasMat(wbTex, 0.9, 0.88),
 	);
-	wbScreen.position.z = 0.045;
+	wbScreen.position.z = 0.046;
 	wbFrame.add(wbScreen);
 
 	const setConferenceSpeakerState = (mode: "idle" | "agent" | "operator") => {
@@ -1076,14 +1134,15 @@ export function buildArchitecture(
 		project: string,
 		subagents: Array<{ role: string; label: string }>,
 	) => {
+		const total = subagents.length + 1;
 		drawConferenceHeader({
 			bg: "#061519",
 			border: "#5ce1e6",
 			headerBg: "#0d323a",
-			title: `SUBAGENT HUDDLE · ${leadName.toUpperCase()} (${project.toUpperCase()})`,
-			titleFont: '700 36px "Helvetica Neue", Helvetica, Arial, sans-serif',
+			title: `CONFERENCE ROOM · ${leadName.toUpperCase()} (${project.toUpperCase()})`,
+			titleFont: '700 34px "Helvetica Neue", Helvetica, Arial, sans-serif',
 			titleColor: "#dffcff",
-			rightText: `${subagents.length} LAPTOP${subagents.length === 1 ? "" : "S"} ACTIVE`,
+			rightText: `${total} IN ROOM`,
 			rightColor: "#5ce1e6",
 		});
 
@@ -1150,22 +1209,22 @@ export function buildArchitecture(
 			const slot = conf.seatSlots[item.seatIndex];
 			if (!slot) continue;
 			const lg = new THREE.Group();
-			// Place laptop onto the walnut table surface directly in front of the seated chair!
+			// Place laptop so keyboard sits directly under seated typing hands (0.488m forward, ~0.802m high)
 			const fx = Math.sin(slot.facingYaw);
 			const fz = Math.cos(slot.facingYaw);
-			const distTowardTable = item.seatIndex >= 6 ? 0.85 : 0.72;
-			lg.position.set(slot.pos.x + fx * distTowardTable, 0.778, slot.pos.z + fz * distTowardTable);
+			const distTowardTable = 0.518;
+			lg.position.set(slot.pos.x + fx * distTowardTable, 0.788, slot.pos.z + fz * distTowardTable);
 			// Keyboard faces seated agent (+Z toward chair), glowing code screen faces seated agent's eyes!
 			lg.rotation.y = slot.facingYaw + Math.PI;
 
-			const base = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.016, 0.25), laptopAlumMat);
+			const base = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.024, 0.25), laptopAlumMat);
 			base.castShadow = true;
 			lg.add(base);
 			const kb = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.004, 0.12), laptopKeyMat);
-			kb.position.set(0, 0.01, 0.03);
+			kb.position.set(0, 0.014, 0.03);
 			lg.add(kb);
 			const lidPivot = new THREE.Group();
-			lidPivot.position.set(0, 0.01, -0.115);
+			lidPivot.position.set(0, 0.012, -0.115);
 			lidPivot.rotation.x = -0.34;
 			const lid = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.23, 0.012), laptopAlumMat);
 			lid.position.set(0, 0.115, 0);
@@ -1220,7 +1279,7 @@ export function buildArchitecture(
 	// --- Lobby Centerpieces: Lumon Elevator, Reception Desk, Sapphire Droplet, Live Fleet Board ---
 	// Brushed stainless elevator doors behind player spawn (+Z wall)
 	const elevGroup = new THREE.Group();
-	elevGroup.position.set(0, 0, layout.lobby.maxZ - 0.08);
+	elevGroup.position.set(0, 0, layout.lobby.maxZ - 0.11);
 	const elevFrame = new THREE.Mesh(new THREE.BoxGeometry(2.35, 2.55, 0.18), alumTrimMat);
 	elevFrame.position.y = 1.275;
 	elevGroup.add(elevFrame);
@@ -1246,7 +1305,7 @@ export function buildArchitecture(
 		new THREE.PlaneGeometry(0.28, 0.05),
 		indGlowMat,
 	);
-	indGlow.position.set(0, 2.74, -0.105);
+	indGlow.position.set(0, 2.74, -0.108);
 	indGlow.rotation.y = Math.PI;
 	elevGroup.add(indGlow);
 	group.add(elevGroup);
@@ -1347,14 +1406,14 @@ export function buildArchitecture(
 	actx.font = '600 68px "Helvetica Neue", Helvetica, Arial, sans-serif';
 	actx.textAlign = "center";
 	actx.textBaseline = "middle";
-	actx.fillText("PULSAR OPERATIONS", 512, 82);
+	actx.fillText("OPERATIONS FLOOR", 512, 82);
 	actx.font = '500 22px "SF Mono", Menlo, monospace';
 	actx.fillStyle = "#77d4b8";
-	actx.fillText("AGENT OPERATIONS FLOOR · SUITE 04", 512, 144);
+	actx.fillText("SUITE 04 · AGENT WORKSPACE", 512, 144);
 	const archTex = configureCanvasTex(new THREE.CanvasTexture(archCanvas), maxAniso);
 	const archSignFrontMat = createEmissiveCanvasMat(archTex, 0.62, 0.25);
 	const archSign = new THREE.Mesh(
-		new THREE.BoxGeometry(3.2, 0.56, 0.08),
+		new THREE.BoxGeometry(2.85, 0.42, 0.06),
 		[
 			alumTrimMat,
 			alumTrimMat,
@@ -1364,8 +1423,8 @@ export function buildArchitecture(
 			alumTrimMat,
 		],
 	);
-	// Position proud of north lobby wall & clear of wall seams/ceiling bars
-	archSign.position.set(0, 3.02, layout.lobby.minZ + 0.16);
+	// Mount cleanly on the lobby soffit bulkhead strictly above corridor ceiling (2.95m)
+	archSign.position.set(0, 3.17, layout.lobby.minZ + 0.05);
 	group.add(archSign);
 
 	// Reception Live Fleet Board (mounted on west lobby wall, 2× HiDPI supersampled)
@@ -1386,16 +1445,29 @@ export function buildArchitecture(
 		new THREE.PlaneGeometry(2.88, 1.56),
 		createEmissiveCanvasMat(fbTex, 0.68, 0.16),
 	);
-	fbScreen.position.set(0, 0, 0.05);
+	fbScreen.position.set(0, 0, 0.052);
 	fbFrame.add(fbScreen);
 
-	// Framed Severance paintings in rooms + 1 in lobby east wall
+	// Framed gallery art in rooms + lobby (project rooms swap in real workspace assets dynamically)
+	interface RoomArtSlot {
+		artMat: THREE.MeshStandardMaterial;
+		frameW: number;
+		frameH: number;
+		appliedUrl: string | null;
+	}
+	const roomArtSlots = new Map<string, RoomArtSlot[]>();
+	const artLoader = new THREE.TextureLoader();
+	artLoader.setCrossOrigin("anonymous");
+	const loadedArtTextures = new Map<string, THREE.Texture>();
+	const loadingArtUrls = new Set<string>();
+
 	const mountPainting = (
 		pos: { x: number; y: number; z: number },
 		yaw: number,
 		texIndex: number,
 		w: number,
 		h: number,
+		roomId?: string,
 	) => {
 		const tex = assets.textures.paintings[texIndex % Math.max(1, assets.textures.paintings.length)];
 		const pGroup = new THREE.Group();
@@ -1407,6 +1479,7 @@ export function buildArchitecture(
 		const artMat = tex
 			? new THREE.MeshStandardMaterial({ map: tex, roughness: 0.58, metalness: 0.02 })
 			: new THREE.MeshStandardMaterial({ color: 0x24423b, roughness: 0.65 });
+		disposables.push(artMat);
 		const art = new THREE.Mesh(new THREE.PlaneGeometry(w, h), artMat);
 		art.position.z = 0.038;
 		pGroup.add(art);
@@ -1415,15 +1488,102 @@ export function buildArchitecture(
 		lamp.position.set(0, h * 0.5 + 0.12, 0.10);
 		pGroup.add(lamp);
 		group.add(pGroup);
+		if (roomId) {
+			const list = roomArtSlots.get(roomId) ?? [];
+			list.push({ artMat, frameW: w, frameH: h, appliedUrl: null });
+			roomArtSlots.set(roomId, list);
+		}
+	};
+
+	const applyCoverTexture = (slot: RoomArtSlot, tex: THREE.Texture) => {
+		const img = tex.image as { width?: number; height?: number } | undefined;
+		const clone = tex.clone();
+		clone.colorSpace = THREE.SRGBColorSpace;
+		clone.anisotropy = maxAniso;
+		clone.wrapS = THREE.ClampToEdgeWrapping;
+		clone.wrapT = THREE.ClampToEdgeWrapping;
+		if (img && img.width && img.height) {
+			const imgAspect = img.width / img.height;
+			const frameAspect = slot.frameW / slot.frameH;
+			if (imgAspect > frameAspect) {
+				const rx = frameAspect / imgAspect;
+				clone.repeat.set(rx, 1);
+				clone.offset.set((1 - rx) * 0.5, 0);
+			} else {
+				const ry = imgAspect / frameAspect;
+				clone.repeat.set(1, ry);
+				clone.offset.set(0, (1 - ry) * 0.5);
+			}
+		}
+		clone.needsUpdate = true;
+		disposables.push(clone);
+		slot.artMat.map = clone;
+		slot.artMat.needsUpdate = true;
+	};
+
+	const updateRoomWallArt = (projectMedia: Record<string, WorkMediaItem[]>) => {
+		for (const [roomId, slots] of roomArtSlots) {
+			const imgs = (projectMedia[roomId] ?? []).filter((m) => m.kind === "image" && m.url);
+			if (imgs.length === 0) continue;
+			slots.forEach((slot, idx) => {
+				const item = imgs[idx % imgs.length]!;
+				if (slot.appliedUrl === item.url) return;
+				slot.appliedUrl = item.url;
+				const cached = loadedArtTextures.get(item.url);
+				if (cached) {
+					applyCoverTexture(slot, cached);
+					return;
+				}
+				if (loadingArtUrls.has(item.url)) return;
+				loadingArtUrls.add(item.url);
+				const needsHeader = item.url.startsWith("/api/");
+				const loadPromise = needsHeader
+					? fetch(item.url, { headers: { "X-Pulsar": "1" } })
+							.then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+							.then((blob) => {
+								const objUrl = URL.createObjectURL(blob);
+								return new Promise<THREE.Texture>((resolve, reject) => {
+									artLoader.load(
+										objUrl,
+										(t) => {
+											URL.revokeObjectURL(objUrl);
+											resolve(t);
+										},
+										undefined,
+										(err) => {
+											URL.revokeObjectURL(objUrl);
+											reject(err);
+										},
+									);
+								});
+							})
+					: new Promise<THREE.Texture>((resolve, reject) => {
+							artLoader.load(item.url, resolve, undefined, reject);
+						});
+				void loadPromise
+					.then((tex) => {
+						loadingArtUrls.delete(item.url);
+						loadedArtTextures.set(item.url, tex);
+						for (const list of roomArtSlots.values()) {
+							for (const s of list) {
+								if (s.appliedUrl === item.url) applyCoverTexture(s, tex);
+							}
+						}
+					})
+					.catch(() => {
+						loadingArtUrls.delete(item.url);
+					});
+			});
+		}
 	};
 
 	// Lobby hero painting on north-east lobby shoulder (clear of Boss's Office & Weapons Room doorways!)
 	mountPainting({ x: 3.35, y: 1.82, z: layout.lobby.minZ + 0.08 }, 0, 0, 2.35, 1.32);
 
-	// Room paintings
+	// Room paintings (dynamically replaced with each project's real assets when available)
 	for (const room of layout.rooms) {
 		for (const p of room.paintings) {
-			mountPainting(p.pos, p.yaw, p.textureIndex, p.width, p.height);
+			mountPainting(p.pos, p.yaw, p.textureIndex, p.width, p.height, room.id);
 		}
 	}
 
@@ -1509,7 +1669,7 @@ export function buildArchitecture(
 	mctx.fillRect(14, 14, 484, 58);
 	mctx.fillStyle = "#d8f8ed";
 	mctx.font = '700 24px "SF Mono", Menlo, monospace';
-	mctx.fillText("PULSAR COMMAND CENTER", 32, 50);
+	mctx.fillText("COMMAND CENTER", 32, 50);
 	mctx.fillStyle = "#5ef2c2";
 	mctx.font = '600 18px "SF Mono", Menlo, monospace';
 	mctx.fillText("● LIVE WEB UI READY", 32, 118);
@@ -1528,6 +1688,8 @@ export function buildArchitecture(
 	mctx.textAlign = "center";
 	mctx.fillText("[F] OPEN MANAGER WEB UI", 256, 335);
 	const mgrTex = configureCanvasTex(new THREE.CanvasTexture(mgrCanvas), maxAniso);
+	// dasher-terminal.glb CRT_Screen UVs map v=0 at top, so flipY must be false
+	mgrTex.flipY = false;
 	disposables.push(mgrTex);
 
 	if (assets.models.dasherTerminal) {
@@ -1576,15 +1738,15 @@ export function buildArchitecture(
 
 	const weaponsGroup = new THREE.Group();
 	weaponsGroup.name = "WeaponsRoomRack";
-	// Workbench along west wall
+	// Workbench along west wall (clear of steel pegboard at minX + 0.14)
 	const wBenchTop = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.07, 4.8), benchMat);
-	wBenchTop.position.set(weapons.minX + 0.56, 0.82, 0);
+	wBenchTop.position.set(weapons.minX + 0.64, 0.82, 0);
 	wBenchTop.castShadow = true;
 	wBenchTop.receiveShadow = true;
 	weaponsGroup.add(wBenchTop);
 	for (const lz of [-2.15, 0, 2.15]) {
 		const leg = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.79, 0.10), pegMat);
-		leg.position.set(weapons.minX + 0.56, 0.395, lz);
+		leg.position.set(weapons.minX + 0.64, 0.395, lz);
 		leg.castShadow = true;
 		weaponsGroup.add(leg);
 	}
@@ -1633,7 +1795,7 @@ export function buildArchitecture(
 		stand.position.set(-0.08, -0.21, 0);
 		slot.add(stand);
 		const strip = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.02, 0.58), redAccentMat);
-		strip.position.set(0.08, -0.19, 0);
+		strip.position.set(0.088, -0.19, 0);
 		slot.add(strip);
 
 		// Small weapon name plaque facing east (2× HiDPI supersampled)
@@ -1770,7 +1932,7 @@ export function buildArchitecture(
 		fctx.fillRect(0, 0, 256, 38);
 		fctx.fillStyle = "#d9fff0";
 		fctx.font = '700 18px "SF Mono", Menlo, monospace';
-		fctx.fillText(`PULSAR · ${f.category.toUpperCase()}`, 12, 24);
+		fctx.fillText(`REPORT · ${f.category.toUpperCase()}`, 12, 24);
 		fctx.fillStyle = "#182420";
 		fctx.font = '700 22px "Helvetica Neue", Arial, sans-serif';
 		fctx.fillText(f.agentName.toUpperCase().slice(0, 14), 12, 74);
@@ -1787,7 +1949,7 @@ export function buildArchitecture(
 			new THREE.MeshStandardMaterial({ map: fTex, roughness: 0.78 }),
 		);
 		label.rotation.x = -Math.PI / 2;
-		label.position.set(0.015, 0.0125, 0);
+		label.position.set(0.015, 0.014, 0);
 		fg.add(label);
 		fg.userData = { folderAgentId: f.agentId, fTex };
 		return fg;
@@ -1814,8 +1976,9 @@ export function buildArchitecture(
 		group.add(l);
 	}
 
-	const portalDepth = WALL_THICKNESS + 0.04;
-	const portalJambGeo = new THREE.BoxGeometry(0.06, 2.36, portalDepth);
+	const jambW = 0.048;
+	const portalDepth = WALL_THICKNESS + 0.036;
+	const portalJambGeo = new THREE.BoxGeometry(jambW, 2.36 - jambW - 0.006, portalDepth);
 	disposables.push(portalJambGeo);
 
 	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" | "conference" | "coffee" }> = [
@@ -1830,33 +1993,48 @@ export function buildArchitecture(
 		const room = special ? undefined : layout.rooms.find((r) => r.id === d.roomId);
 		const hasAlert = special ? false : Boolean(room?.hasAlert);
 		const agentCount = room?.agentCount ?? 0;
+		const busyCount = room?.busyCount ?? 0;
 		const alertCount = room?.alertCount ?? 0;
+		const initialTone: SignTone =
+			special === "boss"
+				? "brass"
+				: special === "weapons" || special === "coffee"
+					? "amber"
+					: special === "conference"
+						? "active"
+						: roomSignTone(agentCount, busyCount, alertCount);
 		const doorGroup = new THREE.Group();
 		doorGroup.position.set(d.pos.x, 0, d.pos.z);
 		doorGroup.rotation.y = d.yaw;
 
-		// Minimal open brushed-aluminum portal frame (no door leaf — walk straight into every room!)
+		// Minimal open brushed-aluminum portal frame strictly INSIDE doorway opening (zero wall/baseboard Z-fighting!)
 		const halfW = d.width * 0.5;
+		const frameZ = -WALL_THICKNESS * 0.5;
+		const jambH = d.height - jambW - 0.006;
 		const leftJamb = new THREE.Mesh(portalJambGeo, alumTrimMat);
-		leftJamb.position.set(-(halfW + 0.03), d.height * 0.5, 0);
+		leftJamb.position.set(-(halfW - jambW * 0.5), 0.006 + jambH * 0.5, frameZ);
 		doorGroup.add(leftJamb);
 		const rightJamb = new THREE.Mesh(portalJambGeo, alumTrimMat);
-		rightJamb.position.set(halfW + 0.03, d.height * 0.5, 0);
+		rightJamb.position.set(halfW - jambW * 0.5, 0.006 + jambH * 0.5, frameZ);
 		doorGroup.add(rightJamb);
-		const lintelGeo = new THREE.BoxGeometry(d.width + 0.12, 0.06, portalDepth);
+		const lintelGeo = new THREE.BoxGeometry(d.width - 0.004, jambW, portalDepth + 0.004);
 		disposables.push(lintelGeo);
 		const lintel = new THREE.Mesh(lintelGeo, alumTrimMat);
-		lintel.position.set(0, d.height + 0.03, 0);
+		lintel.position.set(0, d.height - jambW * 0.5, frameZ);
 		doorGroup.add(lintel);
+
+		// Flush brushed-aluminum threshold sill cleanly between left & right jambs
+		const thresholdGeo = new THREE.BoxGeometry(d.width - jambW * 2 - 0.004, 0.004, WALL_THICKNESS);
+		disposables.push(thresholdGeo);
+		const threshold = new THREE.Mesh(thresholdGeo, alumTrimMat);
+		threshold.position.set(0, 0.002, frameZ);
+		doorGroup.add(threshold);
 
 		// Overhead backlit project lightbox sign mounted above portal facing corridor/lobby (2× HiDPI, anti-bloom)
 		const SIGN_W = 768;
 		const SIGN_H = 176;
 		const { canvas: sCanvas, ctx: sCtx } = createHiDpiCanvas(SIGN_W, SIGN_H);
-		drawDoorSign(
-			sCtx,
-			SIGN_W,
-			SIGN_H,
+		const signTitle =
 			special === "boss"
 				? "BOSS'S OFFICE"
 				: special === "weapons"
@@ -1865,7 +2043,12 @@ export function buildArchitecture(
 						? "CONFERENCE ROOM"
 						: special === "coffee"
 							? "COFFEE ROOM"
-							: room!.displayName,
+							: room!.displayName;
+		drawDoorSign(
+			sCtx,
+			SIGN_W,
+			SIGN_H,
+			signTitle,
 			agentCount,
 			alertCount,
 			special === "boss"
@@ -1873,12 +2056,13 @@ export function buildArchitecture(
 				: special === "weapons"
 					? "SECURITY ARMORY · BAT · SAW · SIDEARM"
 					: special === "conference"
-						? "PROJECT MEETINGS · LIVE BARGE-IN VOICE"
+						? "OPEN · PRESS [M] IN ANY WING TO MEET"
 						: special === "coffee"
 							? "BREAK LOUNGE · ESPRESSO & IDLE CHAT"
 							: undefined,
-			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : special === "conference" ? "BOARDROOM" : special === "coffee" ? "LOUNGE" : undefined,
-			special === "boss" ? "brass" : special === "weapons" || special === "coffee" ? "amber" : "default",
+			special === "boss" ? "MANAGER" : special === "weapons" ? "ARMORY" : special === "conference" ? "OPEN" : special === "coffee" ? "LOUNGE" : undefined,
+			special === "boss" ? "brass" : special === "weapons" || special === "coffee" ? "amber" : undefined,
+			busyCount,
 		);
 		const sTex = configureCanvasTex(new THREE.CanvasTexture(sCanvas), maxAniso);
 
@@ -1886,41 +2070,69 @@ export function buildArchitecture(
 			map: sTex,
 			emissiveMap: sTex,
 			emissive: 0xffffff,
-			emissiveIntensity: hasAlert ? 0.88 : 0.68,
+			emissiveIntensity: initialTone === "alert" ? 0.88 : initialTone === "vacant" ? 0.42 : initialTone === "idle" ? 0.56 : 0.68,
 			roughness: 0.18,
 		});
-		const housing = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.42, 0.11), alumTrimMat);
-		housing.position.set(0, 2.66, 0.08);
+		const housing = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.42, 0.10), alumTrimMat);
+		housing.position.set(0, 2.62, 0.08);
 		doorGroup.add(housing);
 
 		const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.66, 0.36), signMat);
-		signMesh.position.set(0, 2.66, 0.14);
+		signMesh.position.set(0, 2.62, 0.135);
 		doorGroup.add(signMesh);
 
-		// Perpendicular double-sided projecting corridor blade flag for instant hall scanning
+		// Perpendicular double-sided TEXT blade sign readable when walking down the hallway!
 		let bladeMat: THREE.MeshStandardMaterial | undefined;
-		if (!special) {
+		let bladeCanvas: HTMLCanvasElement | undefined;
+		let bladeCtx: CanvasRenderingContext2D | undefined;
+		let bladeTex: THREE.CanvasTexture | undefined;
+		if (special !== "conference") {
+			const BLADE_W = 256;
+			const BLADE_H = 128;
+			const created = createHiDpiCanvas(BLADE_W, BLADE_H);
+			bladeCanvas = created.canvas;
+			bladeCtx = created.ctx;
+			const bladeStatus =
+				special === "boss"
+					? "MANAGER"
+					: special === "weapons"
+						? "ARMORY"
+						: special === "coffee"
+							? "LOUNGE"
+							: alertCount > 0
+								? "! ALERT"
+								: busyCount > 0
+									? `${busyCount} ACTIVE`
+									: agentCount > 0
+										? "IDLE"
+										: "VACANT";
+			drawHallwayBlade(bladeCtx, BLADE_W, BLADE_H, signTitle, initialTone, bladeStatus);
+			bladeTex = configureCanvasTex(new THREE.CanvasTexture(bladeCanvas), maxAniso);
 			bladeMat = new THREE.MeshStandardMaterial({
-				color: hasAlert ? 0xff283c : 0x2ec49a,
-				emissive: hasAlert ? 0xff1e32 : 0x1e8f70,
-				emissiveIntensity: hasAlert ? 2.1 : 0.85,
+				map: bladeTex,
+				emissiveMap: bladeTex,
+				emissive: 0xffffff,
+				emissiveIntensity: initialTone === "alert" ? 0.92 : initialTone === "vacant" ? 0.42 : 0.68,
 				roughness: 0.22,
 			});
-			disposables.push(bladeMat);
-			const blade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.26, 0.56), bladeMat);
-			blade.position.set(d.width * 0.5 + 0.14, 2.52, 0.34);
+			disposables.push(bladeMat, bladeTex);
+			const blade = new THREE.Mesh(
+				new THREE.BoxGeometry(0.04, 0.34, 0.68),
+				[bladeMat, bladeMat, alumTrimMat, alumTrimMat, alumTrimMat, alumTrimMat],
+			);
+			blade.position.set(d.width * 0.5 + 0.14, 2.58, 0.36);
 			doorGroup.add(blade);
 		}
 
-		// Small cylindrical corridor warning beacon beside the portal sign (glows crimson on alert!)
+		// Small cylindrical corridor warning beacon above portal sign (strictly below 2.95m corridor ceiling)
 		const beaconBulb = new THREE.MeshStandardMaterial({
-			color: hasAlert ? 0xff1e32 : 0x2c6b58,
-			emissive: hasAlert ? 0xff1e32 : 0x164a3b,
-			emissiveIntensity: hasAlert ? 3.2 : 0.3,
+			color: hasAlert ? 0xff1e32 : busyCount > 0 ? 0x2c9c78 : 0x4b585e,
+			emissive: hasAlert ? 0xff1e32 : busyCount > 0 ? 0x166a50 : 0x22292d,
+			emissiveIntensity: hasAlert ? 3.0 : busyCount > 0 ? 0.5 : 0.15,
 			roughness: 0.12,
 		});
-		const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.12, 16), beaconBulb);
-		beacon.position.set(0, 2.91, 0.16);
+		const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.1, 16), beaconBulb);
+		beacon.position.set(0, 2.88, 0.15);
 		beacon.rotation.x = Math.PI / 2;
 		doorGroup.add(beacon);
 
@@ -1934,9 +2146,13 @@ export function buildArchitecture(
 			signTex: sTex,
 			beaconBulb,
 			bladeMat,
+			bladeCanvas,
+			bladeCtx,
+			bladeTex,
 			lastAlert: hasAlert,
 			lastCount: agentCount,
 			lastAlertCount: alertCount,
+			lastBusyCount: busyCount,
 			isAlert: hasAlert,
 		});
 	}
@@ -1970,6 +2186,7 @@ export function buildArchitecture(
 				dc.spec.roomId === "coffee-room";
 			const room = isSpecial ? undefined : roomMap.get(dc.spec.roomId);
 			const agentCount = room?.agentCount ?? 0;
+			const busyCount = room?.busyCount ?? 0;
 			const alertCount = room?.alertCount ?? 0;
 			const isAlert = isSpecial ? false : alertCount > 0;
 			dc.isAlert = isAlert;
@@ -1978,8 +2195,10 @@ export function buildArchitecture(
 				!isSpecial &&
 				(dc.lastAlert !== isAlert ||
 					dc.lastCount !== agentCount ||
-					dc.lastAlertCount !== alertCount)
+					dc.lastAlertCount !== alertCount ||
+					dc.lastBusyCount !== busyCount)
 			) {
+				const tone = roomSignTone(agentCount, busyCount, alertCount);
 				dc.signCtx.setTransform(SIGN_SCALE, 0, 0, SIGN_SCALE, 0, 0);
 				drawDoorSign(
 					dc.signCtx,
@@ -1988,11 +2207,23 @@ export function buildArchitecture(
 					dc.spec.project,
 					agentCount,
 					alertCount,
+					undefined,
+					undefined,
+					undefined,
+					busyCount,
 				);
 				dc.signTex.needsUpdate = true;
+				if (dc.bladeCtx && dc.bladeTex) {
+					const statusLabel =
+						alertCount > 0 ? "! ALERT" : busyCount > 0 ? `${busyCount} ACTIVE` : agentCount > 0 ? "IDLE" : "VACANT";
+					dc.bladeCtx.setTransform(SIGN_SCALE, 0, 0, SIGN_SCALE, 0, 0);
+					drawHallwayBlade(dc.bladeCtx, 256, 128, dc.spec.project, tone, statusLabel);
+					dc.bladeTex.needsUpdate = true;
+				}
 				dc.lastAlert = isAlert;
 				dc.lastCount = agentCount;
 				dc.lastAlertCount = alertCount;
+				dc.lastBusyCount = busyCount;
 			}
 
 			if (isAlert) {
@@ -2000,25 +2231,24 @@ export function buildArchitecture(
 				dc.beaconBulb.color.setHex(0xff1e32);
 				dc.beaconBulb.emissive.setHex(0xff1e32);
 				dc.beaconBulb.emissiveIntensity = 1.6 + pulse * 3.4;
-				if (dc.bladeMat) {
-					dc.bladeMat.color.setHex(0xff283c);
-					dc.bladeMat.emissive.setHex(0xff1e32);
-					dc.bladeMat.emissiveIntensity = 1.5 + pulse * 1.9;
-				}
+				if (dc.bladeMat) dc.bladeMat.emissiveIntensity = 0.78 + pulse * 0.26;
 				alerting.push({
 					dc,
 					dist: Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z),
 				});
+			} else if (!isSpecial && busyCount === 0) {
+				const vacant = agentCount === 0;
+				dc.signMat.emissiveIntensity = vacant ? 0.42 : 0.56;
+				dc.beaconBulb.color.setHex(vacant ? 0x3a4246 : 0x5d6e75);
+				dc.beaconBulb.emissive.setHex(vacant ? 0x161a1c : 0x262f33);
+				dc.beaconBulb.emissiveIntensity = vacant ? 0.1 : 0.2;
+				if (dc.bladeMat) dc.bladeMat.emissiveIntensity = vacant ? 0.42 : 0.58;
 			} else {
 				dc.signMat.emissiveIntensity = 0.68;
 				dc.beaconBulb.color.setHex(0x2c6b58);
 				dc.beaconBulb.emissive.setHex(0x164a3b);
 				dc.beaconBulb.emissiveIntensity = 0.35;
-				if (dc.bladeMat) {
-					dc.bladeMat.color.setHex(0x2ec49a);
-					dc.bladeMat.emissive.setHex(0x1e8f70);
-					dc.bladeMat.emissiveIntensity = 0.85;
-				}
+				if (dc.bladeMat) dc.bladeMat.emissiveIntensity = 0.68;
 			}
 		}
 
@@ -2036,9 +2266,34 @@ export function buildArchitecture(
 		}
 	};
 
+	let lastConfDoorKey = "";
+	const updateConferenceDoorSign = (info: { subtitle: string; badge: string; active: boolean }) => {
+		const key = `${info.active ? 1 : 0}:${info.badge}:${info.subtitle}`;
+		if (key === lastConfDoorKey) return;
+		lastConfDoorKey = key;
+		const dc = doors.find((d) => d.spec.roomId === "conference-room");
+		if (!dc) return;
+		dc.signCtx.setTransform(SIGN_SCALE, 0, 0, SIGN_SCALE, 0, 0);
+		drawDoorSign(
+			dc.signCtx,
+			768,
+			176,
+			"CONFERENCE ROOM",
+			0,
+			0,
+			info.subtitle.slice(0, 62),
+			info.badge.slice(0, 10),
+			info.active ? "brass" : "default",
+		);
+		dc.signTex.needsUpdate = true;
+		dc.signMat.emissiveIntensity = info.active ? 0.82 : 0.65;
+	};
+
 	const dispose = () => {
 		clearDisposedChildren(laptopGroup);
 		clearDisposedChildren(folderGroup);
+		for (const t of loadedArtTextures.values()) t.dispose();
+		loadedArtTextures.clear();
 		for (const l of alertLights) l.dispose();
 		for (const d of disposables) d.dispose();
 		for (const dc of doors) {
@@ -2062,8 +2317,10 @@ export function buildArchitecture(
 		},
 		updateConferenceBoard: drawConferenceBoard,
 		updateConferenceHuddle,
+		updateConferenceDoorSign,
 		updateConferenceLaptops,
 		setConferenceSpeakerState,
+		updateRoomWallArt,
 		update,
 		dispose,
 	};

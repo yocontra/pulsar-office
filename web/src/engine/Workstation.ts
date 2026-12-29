@@ -39,6 +39,7 @@ export interface WorkstationSystem {
 	desks: Map<string, DeskInstance>;
 	setTranscriptLines(agentId: string, lines: string[]): void;
 	setHoveredDesk(deskKey: string | null): void;
+	syncChairYaws(yawsByDeskKey: Map<string, number>): void;
 	update(
 		dt: number,
 		elapsed: number,
@@ -93,10 +94,35 @@ const CRT_FRAGMENT = /* glsl */ `
 	}
 `;
 
-// Cached live HTMLImageElement & looping HTMLVideoElement pools with LRU eviction for cache-busted CRT updates
+// Cached live HTMLImageElement & looping HTMLVideoElement pools with LRU eviction + X-Pulsar header fetch
 const MAX_MEDIA_CACHE = 24;
 const imgCache = new Map<string, HTMLImageElement>();
 const videoCache = new Map<string, HTMLVideoElement>();
+const objectUrls = new Map<string, string>();
+const inflightMedia = new Set<string>();
+
+function resolveAuthedSrc(url: string, apply: (resolvedUrl: string) => void): void {
+	if (!url.startsWith("/api/")) {
+		apply(url);
+		return;
+	}
+	const existing = objectUrls.get(url);
+	if (existing) {
+		apply(existing);
+		return;
+	}
+	if (inflightMedia.has(url)) return;
+	inflightMedia.add(url);
+	void fetch(url, { headers: { "X-Pulsar": "1" } })
+		.then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+		.then((blob) => {
+			const obj = URL.createObjectURL(blob);
+			objectUrls.set(url, obj);
+			apply(obj);
+		})
+		.catch(() => {})
+		.finally(() => inflightMedia.delete(url));
+}
 
 function touchCache<T>(map: Map<string, T>, key: string, val: T): void {
 	map.delete(key);
@@ -111,6 +137,11 @@ function touchCache<T>(map: Map<string, T>, key: string, val: T): void {
 				v.src = "";
 				v.load();
 			}
+			const obj = objectUrls.get(oldest);
+			if (obj) {
+				URL.revokeObjectURL(obj);
+				objectUrls.delete(oldest);
+			}
 		}
 	}
 }
@@ -120,7 +151,10 @@ function getMediaImage(url: string): HTMLImageElement | null {
 	if (!img) {
 		img = new Image();
 		img.crossOrigin = "anonymous";
-		img.src = url;
+		const target = img;
+		resolveAuthedSrc(url, (src) => {
+			target.src = src;
+		});
 	}
 	touchCache(imgCache, url, img);
 	return img.complete && img.naturalWidth > 0 ? img : null;
@@ -131,13 +165,16 @@ function getMediaVideo(url: string): HTMLVideoElement | null {
 	if (!vid) {
 		vid = document.createElement("video");
 		vid.crossOrigin = "anonymous";
-		vid.src = url;
 		vid.muted = true;
 		vid.loop = true;
 		vid.playsInline = true;
 		vid.autoplay = true;
 		vid.preload = "auto";
-		void vid.play().catch(() => {});
+		const target = vid;
+		resolveAuthedSrc(url, (src) => {
+			target.src = src;
+			void target.play().catch(() => {});
+		});
 	} else if (vid.paused && vid.readyState >= 2) {
 		void vid.play().catch(() => {});
 	}
@@ -295,16 +332,41 @@ function drawMediaOnCanvas(
 	ctx.fillRect(x, y, w, h);
 
 	let drawn = false;
+	const dstX = x + 2;
+	const dstY = y + 2;
+	const dstW = w - 4;
+	const dstH = h - 26;
+	const drawFit = (src: CanvasImageSource, sw: number, sh: number, cover: boolean) => {
+		if (sw <= 0 || sh <= 0) return;
+		const srcAspect = sw / sh;
+		const dstAspect = dstW / dstH;
+		if (cover) {
+			let sx = 0, sy = 0, cw = sw, ch = sh;
+			if (srcAspect > dstAspect) {
+				cw = sh * dstAspect;
+				sx = (sw - cw) * 0.5;
+			} else {
+				ch = sw / dstAspect;
+				sy = (sh - ch) * 0.5;
+			}
+			ctx.drawImage(src, sx, sy, cw, ch, dstX, dstY, dstW, dstH);
+		} else {
+			let dw = dstW, dh = dstH;
+			if (srcAspect > dstAspect) dh = dstW / srcAspect;
+			else dw = dstH * srcAspect;
+			ctx.drawImage(src, dstX + (dstW - dw) * 0.5, dstY + (dstH - dh) * 0.5, dw, dh);
+		}
+	};
 	if (item.kind === "video") {
 		const vid = getMediaVideo(item.url);
 		if (vid) {
-			ctx.drawImage(vid, x + 2, y + 2, w - 4, h - 26);
+			drawFit(vid, vid.videoWidth, vid.videoHeight, false);
 			drawn = true;
 		}
 	} else {
 		const img = getMediaImage(item.url);
 		if (img) {
-			ctx.drawImage(img, x + 2, y + 2, w - 4, h - 26);
+			drawFit(img, img.naturalWidth, img.naturalHeight, true);
 			drawn = true;
 		}
 	}
@@ -363,7 +425,7 @@ function renderCrtCanvas(
 		ctx.font = '700 22px "SF Mono", Menlo, monospace';
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
-		ctx.fillText("PULSAR TERMINAL · STANDBY", w * 0.5, h * 0.34);
+		ctx.fillText("TERMINAL · STANDBY", w * 0.5, h * 0.34);
 
 		ctx.fillStyle = "#b9f5e0";
 		ctx.font = '600 28px "Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -404,7 +466,7 @@ function renderCrtCanvas(
 	ctx.textAlign = "right";
 	ctx.fillStyle = isAlert ? "#ff5c6a" : isBusy ? "#66ffd0" : staleIdle ? "#ff9f43" : "#ffd166";
 	ctx.fillText(
-		isAlert ? "! NEEDS YOU" : isBusy ? "● REFINING" : staleIdle ? "○ STALE 15M+" : "✓ DONE / REPORT",
+		isAlert ? "! NEEDS YOU" : isBusy ? "● WORKING" : staleIdle ? "○ STALE 15M+" : "✓ IDLE",
 		w - 14,
 		21,
 	);
@@ -578,6 +640,8 @@ export function buildWorkstations(
 			const tex = new THREE.CanvasTexture(canvas);
 			tex.colorSpace = THREE.SRGBColorSpace;
 			tex.anisotropy = maxAniso;
+			// dasher-terminal.glb CRT_Screen UVs map v=0 at top, so flipY must be false (not upside-down)
+			tex.flipY = !assets.models.dasherTerminal;
 
 			const crtMat = new THREE.ShaderMaterial({
 				vertexShader: CRT_VERTEX,
@@ -683,6 +747,13 @@ export function buildWorkstations(
 		hoveredDeskKey = deskKey;
 	};
 
+	const syncChairYaws = (yawsByDeskKey: Map<string, number>) => {
+		for (const di of desks.values()) {
+			const target = yawsByDeskKey.get(di.slot.key) ?? di.slot.facingYaw;
+			di.chairGroup.rotation.y = target;
+		}
+	};
+
 	const roomNames = new Map(layout.rooms.map((r) => [r.id, r.displayName]));
 
 	const update = (
@@ -776,5 +847,5 @@ export function buildWorkstations(
 		for (const d of disposables) d.dispose();
 	};
 
-	return { group, desks, setTranscriptLines, setHoveredDesk, update, dispose };
+	return { group, desks, setTranscriptLines, setHoveredDesk, syncChairYaws, update, dispose };
 }

@@ -52,6 +52,8 @@ export class VoiceController {
 	private bargeInActive = false;
 	private bargeInRec: SpeechRecognitionLike | null = null;
 	private bargeInRestartTimer: ReturnType<typeof setTimeout> | null = null;
+	private openMicRestartTimer: ReturnType<typeof setTimeout> | null = null;
+	private openMicActive = false;
 	private bargeInSpeakingSince = 0;
 	private bargeInTriggered = false;
 	private listening = false;
@@ -184,7 +186,7 @@ export class VoiceController {
 	}
 
 	get isListening(): boolean {
-		return this.listening;
+		return this.openMicActive || this.listening;
 	}
 
 	get isSpeaking(): boolean {
@@ -197,13 +199,22 @@ export class VoiceController {
 
 	startListening(): boolean {
 		this.audio.unlock();
-		if (this.listening) return true;
-		// Prefer server STT via MediaRecorder when configured in live Pulsar mode
-		if (this.ttsAvailable && this.sttProvider !== "browser" && typeof MediaRecorder !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function") {
-			void this.startServerSttCapture();
-			return true;
+		if (this.openMicActive) return true;
+		this.openMicActive = true;
+		this.listening = true;
+		this.callbacks.onListeningChange(true);
+		const ok = this.startBrowserSpeechRecognition(true);
+		if (!ok) {
+			if (this.ttsAvailable && this.sttProvider !== "browser" && typeof MediaRecorder !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function") {
+				void this.startServerSttCapture();
+				return true;
+			}
+			this.openMicActive = false;
+			this.listening = false;
+			this.callbacks.onListeningChange(false);
+			return false;
 		}
-		return this.startBrowserSpeechRecognition(false);
+		return true;
 	}
 
 	private async startServerSttCapture(): Promise<void> {
@@ -302,7 +313,11 @@ export class VoiceController {
 				}
 			}
 			const combined = continuous ? (newFinal + " " + interim).trim() : (finalAll + " " + interim).trim();
-			if (this.speaking && combined.length >= 2) {
+			// Suppress acoustic echo when an agent is speaking outside a conference room meeting
+			if (this.speaking && !this.bargeInActive) {
+				return;
+			}
+			if (this.speaking && this.bargeInActive && combined.length >= 2) {
 				this.stopSpeaking();
 				this.callbacks.onBargeIn?.();
 			}
@@ -310,12 +325,18 @@ export class VoiceController {
 			this.callbacks.onInterimTranscript(combined);
 			if (continuous && newFinal.trim()) {
 				this.callbacks.onFinalTranscript(newFinal.trim());
+				this.callbacks.onInterimTranscript("");
 			}
 		};
 		rec.onerror = (ev) => {
 			const code = ev?.error ?? "";
 			if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
 				fatalError = true;
+				if (this.rec === rec) {
+					this.openMicActive = false;
+					this.listening = false;
+					if (!this.disposed) this.callbacks.onListeningChange(false);
+				}
 			}
 			if (!continuous) {
 				this.listening = false;
@@ -334,7 +355,28 @@ export class VoiceController {
 								rec.start();
 							} catch {}
 						}
-					}, 250);
+					}, 220);
+					return;
+				}
+				if (this.openMicActive && !fatalError && !this.disposed && this.rec === rec) {
+					if (this.openMicRestartTimer) clearTimeout(this.openMicRestartTimer);
+					this.openMicRestartTimer = setTimeout(() => {
+						this.openMicRestartTimer = null;
+						if (this.openMicActive && !this.disposed && this.rec === rec) {
+							try {
+								rec.start();
+							} catch {}
+						}
+					}, 220);
+					return;
+				}
+				if (this.rec === rec) {
+					this.rec = null;
+					this.listening = false;
+					if (!this.disposed) {
+						this.callbacks.onListeningChange(false);
+						this.callbacks.onInterimTranscript("");
+					}
 				}
 				return;
 			}
@@ -349,7 +391,7 @@ export class VoiceController {
 		};
 
 		try {
-			if (continuous) {
+			if (continuous && this.bargeInActive && this.bargeInRec === null) {
 				this.bargeInRec = rec;
 			} else {
 				this.rec = rec;
@@ -359,7 +401,8 @@ export class VoiceController {
 			rec.start();
 			return true;
 		} catch {
-			if (!continuous) {
+			if (!this.bargeInActive) {
+				this.openMicActive = false;
 				this.listening = false;
 				this.callbacks.onListeningChange(false);
 			}
@@ -454,16 +497,27 @@ export class VoiceController {
 	}
 
 	stopListening(): void {
-		if (!this.listening) return;
+		this.openMicActive = false;
+		if (this.openMicRestartTimer) {
+			clearTimeout(this.openMicRestartTimer);
+			this.openMicRestartTimer = null;
+		}
 		if (this.mediaRec && this.mediaRec.state !== "inactive") {
 			try {
 				this.mediaRec.stop();
 			} catch {}
 			return;
 		}
+		const r = this.rec;
+		this.rec = null;
+		this.listening = false;
 		try {
-			this.rec?.stop();
+			r?.stop();
 		} catch {}
+		if (!this.disposed) {
+			this.callbacks.onListeningChange(false);
+			this.callbacks.onInterimTranscript("");
+		}
 	}
 
 	stopSpeaking(): void {

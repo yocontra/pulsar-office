@@ -170,6 +170,7 @@ export interface OfficeStateSnapshot {
 	messages: OfficeMessageEvent[];
 	bossFolders: BossFolderItem[];
 	handoffs: HandoffLink[];
+	projectMedia?: Record<string, WorkMediaItem[]>;
 	meeting: MeetingState | null;
 	layout: OfficeLayoutData;
 	voice: VoiceCapabilities;

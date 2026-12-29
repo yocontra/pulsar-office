@@ -67,22 +67,11 @@ async function initModel(ortBaseUrl: string): Promise<void> {
 	try {
 		const gpu = await hasWebGpu();
 		if (gpu.ok) {
-			if (gpu.f16) {
-				try {
-					tts = await tryLoad("webgpu", "fp16");
-				} catch {
-					try {
-						tts = await tryLoad("webgpu", "fp32");
-					} catch {
-						tts = await tryLoad("wasm", "q8");
-					}
-				}
-			} else {
-				try {
-					tts = await tryLoad("webgpu", "fp32");
-				} catch {
-					tts = await tryLoad("wasm", "q8");
-				}
+			// Skip fp16 on WebGPU (corrupts ISTFT vocoder on Apple Silicon and causes choppy/low-bitrate audio).
+			try {
+				tts = await tryLoad("webgpu", "fp32");
+			} catch {
+				tts = await tryLoad("wasm", "q8");
 			}
 		} else {
 			tts = await tryLoad("wasm", "q8");
@@ -126,7 +115,11 @@ self.onmessage = async (ev: MessageEvent<WorkerIn>) => {
 				voice: msg.voice as never,
 				speed: msg.speed ?? 1.0,
 			});
-			const pcm = new Float32Array(out.audio);
+			const pcm = new Float32Array(out.audio.length);
+			for (let i = 0; i < out.audio.length; i++) {
+				const s = out.audio[i]!;
+				pcm[i] = Number.isFinite(s) ? Math.max(-0.98, Math.min(0.98, s)) : 0;
+			}
 			(self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(
 				{
 					type: "audio",

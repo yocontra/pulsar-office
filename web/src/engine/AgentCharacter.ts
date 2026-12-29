@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { OfficeAgent } from "../../../src/shared/types.ts";
+import type { WeaponKind } from "../../../src/shared/firing.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
 import { CHARACTER_CLIPS, type CharacterClipName } from "./characterClips.generated.ts";
 import {
@@ -10,7 +11,33 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 
-export type ActorLocomotion = "seated" | "walking-to-boss" | "at-boss-desk" | "sprinting-back" | "in-meeting" | "subagent-huddle" | "walking-to-coffee" | "coffee-social";
+export type ActorLocomotion =
+	| "seated"
+	| "walking-to-boss"
+	| "at-boss-desk"
+	| "sprinting-back"
+	| "walking-to-conference"
+	| "in-meeting"
+	| "walking-to-huddle"
+	| "subagent-huddle"
+	| "walking-to-coffee"
+	| "coffee-social"
+	| "leaving-to-elevator"
+	| "dying";
+
+export interface ActorSnapshot {
+	agentId: string;
+	x: number;
+	z: number;
+	yaw: number;
+	locomotion: ActorLocomotion;
+	coffeeSlotIndex: number;
+	coffeeTableIndex: number;
+	coffeeFacingYaw: number;
+	folderSlotIndex: number;
+	carryFolder: boolean;
+	conferenceTargetYaw: number;
+}
 
 const CLIP_NAMES = Object.keys(CHARACTER_CLIPS.clips) as CharacterClipName[];
 /** Crossfade length (seconds) into each clip. */
@@ -63,6 +90,15 @@ interface AgentActor {
 	coffeeSlotIndex: number;
 	coffeeTableIndex: number;
 	coffeeFacingYaw: number;
+	carryFolder: boolean;
+	conferenceTargetYaw: number;
+	lastStepCount: number;
+	dyingTimer: number;
+	dyingDuration: number;
+	dyingHitDir: THREE.Vector3;
+	dyingStartPos: THREE.Vector3;
+	onDeathComplete: (() => void) | null;
+	lastAgent: OfficeAgent;
 	/** Baked-clip playback; null when the GLB has no usable clips (procedural fallback). */
 	mixer: THREE.AnimationMixer | null;
 	actions: Partial<Record<CharacterClipName, THREE.AnimationAction>>;
@@ -90,21 +126,29 @@ export interface AgentCharacterSystem {
 	group: THREE.Group;
 	getActor(agentId: string): AgentActor | undefined;
 	getAllPositions(): Array<{ agentId: string; x: number; z: number; locomotion: ActorLocomotion }>;
+	exportSnapshots(): ActorSnapshot[];
+	restoreSnapshots(snapshots: ActorSnapshot[], layout: FloorLayout): void;
+	removeActorImmediately(agentId: string): void;
 	syncAgents(
 		agents: OfficeAgent[],
 		desksByAgent: Map<string, DeskSlot>,
+		layout: FloorLayout,
+		isInitialLoad: boolean,
 	): void;
 	startDeliverToBoss(agentId: string, layout: FloorLayout, slotIndex: number): void;
-	startSprintBackToDesk(agentId: string, layout: FloorLayout): void;
+	startSprintBackToDesk(agentId: string, layout: FloorLayout, opts?: { carryFolder?: boolean; force?: boolean }): void;
 	startGoToCoffee(agentId: string, layout: FloorLayout, slotIndex: number): void;
 	getCoffeeSocialAgents(): Array<{ agentId: string; tableIndex: number }>;
 	setCoffeeSpeaker(speakerId: string | null): void;
+	engageAgent(agentId: string, durationSec?: number): void;
+	getSeatedChairYaws(): Map<string, number>;
+	triggerHitReaction(agentId: string, weapon: WeaponKind, hitFromPos: Vec3, onDeathComplete: () => void): boolean;
 	snapToBossWalkMidway(agentId: string, layout: FloorLayout, frac: number, mode: "walking-to-boss" | "sprinting-back"): void;
 	snapAtBossDesk(agentId: string, layout: FloorLayout, slotIndex: number): void;
 	moveToConferenceSeats(agentIds: string[], layout: FloorLayout): void;
-	returnFromConference(agentIds: string[]): void;
+	returnFromConference(agentIds: string[], layout: FloorLayout): void;
 	setMeetingSpeaker(speakerId: string | null, lookAtPlayer: boolean): void;
-	syncSubagentHuddle(leadAgent: OfficeAgent | null, layout: FloorLayout, meetingActive: boolean): Array<{ seatIndex: number; label: string; colorHex?: number }>;
+	syncSubagentHuddle(leadAgent: OfficeAgent | null, layout: FloorLayout, meetingActive: boolean, immediate?: boolean): Array<{ seatIndex: number; label: string; colorHex?: number }>;
 	update(
 		dt: number,
 		elapsed: number,
@@ -114,6 +158,7 @@ export interface AgentCharacterSystem {
 		onKeystroke: (agentId: string, pos: THREE.Vector3, dist: number) => void,
 		onFolderDropped: (agentId: string, slotIndex: number) => void,
 		onReturnedToDesk: (agentId: string) => void,
+		onFootstep?: (agentId: string, pos: THREE.Vector3, sprinting: boolean, dist: number) => void,
 	): void;
 	dispose(): void;
 }
@@ -634,6 +679,15 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			coffeeSlotIndex: -1,
 			coffeeTableIndex: -1,
 			coffeeFacingYaw: 0,
+			carryFolder: false,
+			conferenceTargetYaw: 0,
+			lastStepCount: 0,
+			dyingTimer: 0,
+			dyingDuration: 1.35,
+			dyingHitDir: new THREE.Vector3(0, 0, 1),
+			dyingStartPos: new THREE.Vector3(),
+			onDeathComplete: null,
+			lastAgent: agent,
 			mixer,
 			actions,
 			currentClip: null,
@@ -699,26 +753,219 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.disposables.length = 0;
 	};
 
-	const syncAgents: AgentCharacterSystem["syncAgents"] = (agents, desksByAgent) => {
-		const liveIds = new Set(agents.map((a) => a.id));
-		// Remove gone/killed agents
-		for (const [id, actor] of actors) {
-			if (!liveIds.has(id) || !desksByAgent.has(id)) {
-				releaseActor(actor);
-				actors.delete(id);
+	const ELEVATOR_POS: Vec3 = { x: 0, y: 0, z: 4.1 };
+	const engagedUntil = new Map<string, number>();
+
+	const engageAgent: AgentCharacterSystem["engageAgent"] = (agentId, durationSec = 14) => {
+		engagedUntil.set(agentId, performance.now() + durationSec * 1000);
+	};
+
+	const getSeatedChairYaws: AgentCharacterSystem["getSeatedChairYaws"] = () => {
+		const map = new Map<string, number>();
+		for (const actor of actors.values()) {
+			if (actor.locomotion === "seated") {
+				map.set(actor.deskKey, actor.currentYaw);
 			}
 		}
-		// Add new or reassigned agents
+		return map;
+	};
+
+	const triggerHitReaction: AgentCharacterSystem["triggerHitReaction"] = (agentId, _weapon, hitFromPos, onDeathComplete) => {
+		const actor = actors.get(agentId);
+		if (!actor || actor.locomotion === "dying") return false;
+		actor.locomotion = "dying";
+		actor.dyingTimer = 0;
+		actor.dyingDuration = 1.35;
+		actor.dyingStartPos.copy(actor.root.position);
+		const dx = actor.root.position.x - hitFromPos.x;
+		const dz = actor.root.position.z - hitFromPos.z;
+		const len = Math.max(0.01, Math.hypot(dx, dz));
+		actor.dyingHitDir.set(dx / len, 0, dz / len);
+		actor.onDeathComplete = onDeathComplete;
+		actor.carryFolder = false;
+		actor.folderMesh.visible = false;
+		actor.mugMesh.visible = false;
+		stopClips(actor);
+		// Face attacker briefly in shock
+		actor.currentYaw = Math.atan2(hitFromPos.x - actor.root.position.x, hitFromPos.z - actor.root.position.z);
+		actor.root.rotation.y = actor.currentYaw;
+		// Immediate crimson HIT badge
+		actor.badgeCtx.setTransform(2, 0, 0, 2, 0, 0);
+		actor.badgeCtx.clearRect(0, 0, 512, 128);
+		actor.badgeCtx.fillStyle = "rgba(120, 8, 22, 0.94)";
+		actor.badgeCtx.fillRect(16, 12, 480, 104);
+		actor.badgeCtx.strokeStyle = "#ff4e5e";
+		actor.badgeCtx.lineWidth = 6;
+		actor.badgeCtx.strokeRect(16, 12, 480, 104);
+		actor.badgeCtx.fillStyle = "#ffe5e8";
+		actor.badgeCtx.font = '700 42px "SF Mono", Menlo, monospace';
+		actor.badgeCtx.textAlign = "center";
+		actor.badgeCtx.textBaseline = "middle";
+		actor.badgeCtx.fillText("! HIT", 256, 64);
+		actor.badgeTex.needsUpdate = true;
+		actor.badgeSprite.visible = true;
+		actor.badgeSprite.material.opacity = 1;
+		return true;
+	};
+
+	const removeActorImmediately: AgentCharacterSystem["removeActorImmediately"] = (agentId) => {
+		const actor = actors.get(agentId);
+		if (!actor) return;
+		releaseActor(actor);
+		actors.delete(agentId);
+	};
+
+	const startSprintBackToDesk: AgentCharacterSystem["startSprintBackToDesk"] = (agentId, layout, opts) => {
+		const actor = actors.get(agentId);
+		if (!actor) return;
+		if (!opts?.force && (actor.locomotion === "seated" || actor.locomotion === "sprinting-back")) {
+			return;
+		}
+		const carry = opts?.carryFolder ?? (actor.locomotion === "at-boss-desk" || actor.locomotion === "walking-to-boss");
+		actor.path = buildAgentWalkPath(
+			layout,
+			{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
+			actor.slot.standPos,
+		);
+		actor.pathIdx = 1;
+		actor.locomotion = "sprinting-back";
+		actor.carryFolder = carry;
+		actor.folderMesh.visible = carry;
+		actor.mugMesh.visible = false;
+		actor.coffeeSlotIndex = -1;
+		actor.coffeeTableIndex = -1;
+		actor.meetingYaw = undefined;
+		actor.sitSlide = 0;
+	};
+
+	const startLeaveToElevator = (actor: AgentActor, layout: FloorLayout) => {
+		actor.path = buildAgentWalkPath(
+			layout,
+			{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
+			ELEVATOR_POS,
+		);
+		actor.pathIdx = 1;
+		actor.locomotion = "leaving-to-elevator";
+		actor.carryFolder = false;
+		actor.folderMesh.visible = false;
+		actor.mugMesh.visible = false;
+		actor.coffeeSlotIndex = -1;
+		actor.coffeeTableIndex = -1;
+		actor.meetingYaw = undefined;
+		actor.sitSlide = 0;
+	};
+
+	const syncAgents: AgentCharacterSystem["syncAgents"] = (agents, desksByAgent, layout, isInitialLoad) => {
+		const liveIds = new Set(agents.map((a) => a.id));
+		// Agents no longer listed walk out to the Lobby elevator instead of vanishing
+		for (const actor of actors.values()) {
+			if (actor.locomotion === "dying") continue;
+			if (!liveIds.has(actor.agentId) || !desksByAgent.has(actor.agentId)) {
+				if (actor.locomotion !== "leaving-to-elevator") {
+					startLeaveToElevator(actor, layout);
+				}
+			}
+		}
+		// Keep existing actors alive in place; walk newly-arrived actors from the elevator
 		for (const a of agents) {
 			const slot = desksByAgent.get(a.id);
 			if (!slot) continue;
 			const existing = actors.get(a.id);
-			if (existing && existing.deskKey === slot.key) {
+			if (existing) {
+				existing.lastAgent = a;
 				existing.slot = slot;
+				existing.deskKey = slot.key;
+				if (existing.locomotion === "dying") continue;
+				if (existing.locomotion === "leaving-to-elevator") {
+					startSprintBackToDesk(a.id, layout, { carryFolder: false });
+				} else if (
+					existing.locomotion === "seated" &&
+					Math.hypot(existing.root.position.x - slot.seatPos.x, existing.root.position.z - slot.seatPos.z) > 0.35
+				) {
+					startSprintBackToDesk(a.id, layout, { carryFolder: false, force: true });
+				}
 				continue;
 			}
-			if (existing) releaseActor(existing);
-			actors.set(a.id, createActor(a, slot));
+			const created = createActor(a, slot);
+			actors.set(a.id, created);
+			if (!isInitialLoad) {
+				created.root.position.set(ELEVATOR_POS.x, 0, ELEVATOR_POS.z);
+				created.currentYaw = Math.PI;
+				created.root.rotation.y = created.currentYaw;
+				created.spawnAnim = 1;
+				startSprintBackToDesk(a.id, layout, { carryFolder: false, force: true });
+			}
+		}
+	};
+
+	const exportSnapshots: AgentCharacterSystem["exportSnapshots"] = () =>
+		[...actors.values()].map((a) => ({
+			agentId: a.agentId,
+			x: a.root.position.x,
+			z: a.root.position.z,
+			yaw: a.currentYaw,
+			locomotion: a.locomotion,
+			coffeeSlotIndex: a.coffeeSlotIndex,
+			coffeeTableIndex: a.coffeeTableIndex,
+			coffeeFacingYaw: a.coffeeFacingYaw,
+			folderSlotIndex: a.folderSlotIndex,
+			carryFolder: a.carryFolder,
+			conferenceTargetYaw: a.conferenceTargetYaw,
+		}));
+
+	const restoreSnapshots: AgentCharacterSystem["restoreSnapshots"] = (snapshots, layout) => {
+		for (const snap of snapshots) {
+			const actor = actors.get(snap.agentId);
+			if (!actor) continue;
+			actor.root.position.set(snap.x, 0, snap.z);
+			actor.currentYaw = snap.yaw;
+			actor.root.rotation.y = snap.yaw;
+			actor.spawnAnim = 1;
+			actor.folderSlotIndex = snap.folderSlotIndex;
+			actor.coffeeSlotIndex = snap.coffeeSlotIndex;
+			actor.coffeeTableIndex = snap.coffeeTableIndex;
+			actor.coffeeFacingYaw = snap.coffeeFacingYaw;
+			actor.carryFolder = snap.carryFolder;
+			actor.conferenceTargetYaw = snap.conferenceTargetYaw;
+			actor.locomotion = snap.locomotion;
+			actor.sitSlide = 0;
+
+			if (snap.locomotion === "walking-to-boss") {
+				actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, layout.bossOffice.dropStandPos);
+				actor.pathIdx = 1;
+				actor.folderMesh.visible = true;
+				actor.mugMesh.visible = false;
+			} else if (snap.locomotion === "walking-to-coffee") {
+				const slot = layout.coffeeRoom.socialSlots[Math.max(0, snap.coffeeSlotIndex) % layout.coffeeRoom.socialSlots.length];
+				if (slot) {
+					actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, slot.pos);
+					actor.pathIdx = 1;
+				}
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = true;
+			} else if (snap.locomotion === "coffee-social") {
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = true;
+			} else if (snap.locomotion === "at-boss-desk") {
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = false;
+			} else if (snap.locomotion === "sprinting-back") {
+				actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, actor.slot.standPos);
+				actor.pathIdx = 1;
+				actor.folderMesh.visible = snap.carryFolder;
+				actor.mugMesh.visible = false;
+			} else if (snap.locomotion === "walking-to-conference" || snap.locomotion === "walking-to-huddle") {
+				actor.path = buildAgentWalkPath(layout, { x: snap.x, y: 0, z: snap.z }, layout.conferenceRoom.seatSlots[6]?.pos ?? layout.conferenceRoom.center);
+				actor.pathIdx = 1;
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = false;
+			} else if (snap.locomotion === "in-meeting" || snap.locomotion === "subagent-huddle") {
+				actor.meetingYaw = snap.conferenceTargetYaw;
+				actor.folderMesh.visible = false;
+				actor.mugMesh.visible = false;
+			} else if (snap.locomotion === "leaving-to-elevator") {
+				startLeaveToElevator(actor, layout);
+			}
 		}
 	};
 
@@ -728,8 +975,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		if (
 			actor.locomotion === "walking-to-boss" ||
 			actor.locomotion === "at-boss-desk" ||
+			actor.locomotion === "walking-to-conference" ||
 			actor.locomotion === "in-meeting" ||
-			actor.locomotion === "subagent-huddle"
+			actor.locomotion === "walking-to-huddle" ||
+			actor.locomotion === "subagent-huddle" ||
+			actor.locomotion === "leaving-to-elevator"
 		) return;
 		actor.folderSlotIndex = slotIndex;
 		actor.path = buildAgentWalkPath(
@@ -739,8 +989,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		);
 		actor.pathIdx = 1;
 		actor.locomotion = "walking-to-boss";
+		actor.carryFolder = true;
 		actor.folderMesh.visible = true;
 		actor.mugMesh.visible = false;
+		actor.coffeeSlotIndex = -1;
+		actor.coffeeTableIndex = -1;
 		actor.sitSlide = 0;
 	};
 
@@ -750,8 +1003,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		if (
 			actor.locomotion === "walking-to-coffee" ||
 			actor.locomotion === "coffee-social" ||
+			actor.locomotion === "walking-to-conference" ||
 			actor.locomotion === "in-meeting" ||
-			actor.locomotion === "subagent-huddle"
+			actor.locomotion === "walking-to-huddle" ||
+			actor.locomotion === "subagent-huddle" ||
+			actor.locomotion === "leaving-to-elevator"
 		) return;
 		const slot = layout.coffeeRoom.socialSlots[slotIndex % layout.coffeeRoom.socialSlots.length];
 		if (!slot) return;
@@ -765,31 +1021,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		);
 		actor.pathIdx = 1;
 		actor.locomotion = "walking-to-coffee";
+		actor.carryFolder = false;
 		actor.folderMesh.visible = false;
 		actor.mugMesh.visible = true;
-		actor.sitSlide = 0;
-	};
-
-	const startSprintBackToDesk: AgentCharacterSystem["startSprintBackToDesk"] = (agentId, layout) => {
-		const actor = actors.get(agentId);
-		if (!actor) return;
-		if (
-			actor.locomotion === "seated" ||
-			actor.locomotion === "sprinting-back" ||
-			actor.locomotion === "in-meeting" ||
-			actor.locomotion === "subagent-huddle"
-		) return;
-		actor.path = buildAgentWalkPath(
-			layout,
-			{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
-			actor.slot.standPos,
-		);
-		actor.pathIdx = 1;
-		actor.locomotion = "sprinting-back";
-		actor.folderMesh.visible = true;
-		actor.mugMesh.visible = false;
-		actor.coffeeSlotIndex = -1;
-		actor.coffeeTableIndex = -1;
 		actor.sitSlide = 0;
 	};
 
@@ -812,7 +1046,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.path = path;
 		actor.pathIdx = i + 1;
 		actor.locomotion = mode;
+		actor.carryFolder = true;
 		actor.folderMesh.visible = true;
+		actor.mugMesh.visible = false;
 		actor.sitSlide = 0;
 		// A snap is a cut, not a blend: the stride must already be in full swing on the next frame
 		playClip(actor, mode === "walking-to-boss" ? "WalkCarryFolder" : "SprintCarryFolder", 0);
@@ -826,7 +1062,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.currentYaw = Math.PI / 2; // Facing east toward Boss's walnut desk
 		actor.root.rotation.y = actor.currentYaw;
 		actor.locomotion = "at-boss-desk";
+		actor.carryFolder = false;
 		actor.folderMesh.visible = false;
+		actor.mugMesh.visible = false;
 		actor.sitSlide = 0;
 		playClip(actor, "StandAtBossDesk", 0);
 	};
@@ -1021,28 +1259,94 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		onKeystroke,
 		onFolderDropped,
 		onReturnedToDesk,
+		onFootstep,
 	) => {
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);
 		const lookBlend = 1 - Math.exp(-dt * 7);
+		const nowMs = performance.now();
 		mixerFrame++;
 
+		const toRemove: string[] = [];
+
 		for (const actor of actors.values()) {
-			const agent = agentsById.get(actor.agentId);
-			if (!agent) continue;
+			const agent = agentsById.get(actor.agentId) ?? actor.lastAgent;
+			actor.lastAgent = agent;
+
+			// Dramatic hit-reaction & collapse before removal!
+			if (actor.locomotion === "dying") {
+				actor.dyingTimer += dt;
+				const t = Math.min(1, actor.dyingTimer / actor.dyingDuration);
+				const distD = Math.hypot(playerPos.x - actor.root.position.x, playerPos.z - actor.root.position.z);
+				if (t < 0.38) {
+					// Phase 1: stagger knockback + shock recoil
+					const k = t / 0.38;
+					const push = Math.sin(k * Math.PI * 0.5) * 0.38;
+					const shake = Math.sin(elapsed * 58) * (1 - k) * 0.03;
+					actor.root.position.x = actor.dyingStartPos.x + actor.dyingHitDir.x * push + shake;
+					actor.root.position.z = actor.dyingStartPos.z + actor.dyingHitDir.z * push;
+					actor.root.position.y = actor.dyingStartPos.y;
+					actor.root.rotation.x = -k * 0.34;
+					const spine1 = getBone(actor.bones, "Bip01 Spine1");
+					const head = getBone(actor.bones, "Bip01 Head");
+					const lUpper = getBone(actor.bones, "Bip01 L UpperArm");
+					const rUpper = getBone(actor.bones, "Bip01 R UpperArm");
+					for (const bRef of actor.bones.values()) bRef.bone.quaternion.copy(bRef.restQuat);
+					applyModelSpaceEulerOffset(spine1, actor.modelRoot, -0.45 * k, 0, 0);
+					applyModelSpaceEulerOffset(head, actor.modelRoot, -0.5 * k, 0, 0);
+					if (lUpper) {
+						tmpDir.set(0.55, 0.45, 0.65).normalize();
+						aimBoneInModelSpace(lUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+					if (rUpper) {
+						tmpDir.set(-0.55, 0.45, 0.65).normalize();
+						aimBoneInModelSpace(rUpper, actor.modelRoot, tmpDir, 1.0);
+					}
+				} else if (t < 0.85) {
+					// Phase 2: knees buckle & collapse backward to the floor
+					const k = (t - 0.38) / 0.47;
+					const ease = k * k;
+					actor.root.position.x = actor.dyingStartPos.x + actor.dyingHitDir.x * (0.38 + ease * 0.16);
+					actor.root.position.z = actor.dyingStartPos.z + actor.dyingHitDir.z * (0.38 + ease * 0.16);
+					actor.root.position.y = Math.max(-0.08, -ease * 0.08);
+					actor.root.rotation.x = -0.34 - ease * 1.1;
+				} else {
+					// Phase 3: dissolve scale out before final burst callback
+					const k = (t - 0.85) / 0.15;
+					const s = Math.max(0.05, 1 - k);
+					actor.modelRoot.scale.set(actor.baseScale.x * s, actor.baseScale.y * s, actor.baseScale.z * s);
+				}
+				const headBone = getBone(actor.bones, "Bip01 Head");
+				if (headBone) headBone.bone.getWorldPosition(actor.headPos);
+				actor.badgeSprite.position.y = 1.6 + Math.sin(elapsed * 20) * 0.02;
+				actor.badgeSprite.visible = distD < 18;
+				if (t >= 1) {
+					const cb = actor.onDeathComplete;
+					actor.onDeathComplete = null;
+					if (cb) cb();
+					else toRemove.push(actor.agentId);
+				}
+				continue;
+			}
 
 			const isAlert = agent.status === "needs-you" || agent.needsYou !== null;
 			const isBusy = agent.status === "busy";
 			const talkAmp = getSpeakingAmp(agent.id);
 
-			// Handle locomotion movement along waypoint path (Boss's Office, Coffee Room, or SPRINT back!)
+			// Handle locomotion movement along waypoint path (Boss's Office, Coffee Room, Conference, Elevator, or SPRINT back!)
 			let speed = 0;
 			const isInMeeting = actor.locomotion === "in-meeting" || actor.locomotion === "subagent-huddle";
-			if (
+			const isMovingState =
 				actor.locomotion === "walking-to-boss" ||
 				actor.locomotion === "walking-to-coffee" ||
-				actor.locomotion === "sprinting-back"
-			) {
-				const sprinting = actor.locomotion === "sprinting-back";
+				actor.locomotion === "sprinting-back" ||
+				actor.locomotion === "walking-to-conference" ||
+				actor.locomotion === "walking-to-huddle" ||
+				actor.locomotion === "leaving-to-elevator";
+			if (isMovingState) {
+				const sprinting =
+					actor.locomotion === "sprinting-back" ||
+					actor.locomotion === "walking-to-conference" ||
+					actor.locomotion === "walking-to-huddle";
 				speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
 				let remaining = speed * dt;
 				while (remaining > 0 && actor.pathIdx < actor.path.length) {
@@ -1066,17 +1370,47 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					}
 				}
 				actor.stridePhase += dt * (sprinting ? 12.5 : 6.2);
+				const stepCount = Math.floor(actor.stridePhase / Math.PI);
+				if (stepCount > actor.lastStepCount) {
+					actor.lastStepCount = stepCount;
+					const dStep = Math.hypot(playerPos.x - actor.root.position.x, playerPos.z - actor.root.position.z);
+					onFootstep?.(actor.agentId, actor.root.position, sprinting, dStep);
+				}
 
 				if (actor.pathIdx >= actor.path.length) {
 					if (actor.locomotion === "walking-to-boss") {
+						actor.carryFolder = false;
 						actor.folderMesh.visible = false;
 						actor.locomotion = "at-boss-desk";
 						onFolderDropped(actor.agentId, actor.folderSlotIndex);
 					} else if (actor.locomotion === "walking-to-coffee") {
+						actor.carryFolder = false;
 						actor.folderMesh.visible = false;
 						actor.mugMesh.visible = true;
 						actor.locomotion = "coffee-social";
+					} else if (actor.locomotion === "walking-to-conference") {
+						actor.carryFolder = false;
+						actor.folderMesh.visible = false;
+						actor.mugMesh.visible = false;
+						actor.meetingYaw = actor.conferenceTargetYaw;
+						actor.currentYaw = actor.conferenceTargetYaw;
+						actor.root.rotation.y = actor.conferenceTargetYaw;
+						actor.locomotion = "in-meeting";
+						actor.sitSlide = 0;
+					} else if (actor.locomotion === "walking-to-huddle") {
+						actor.carryFolder = false;
+						actor.folderMesh.visible = false;
+						actor.mugMesh.visible = false;
+						actor.meetingYaw = actor.conferenceTargetYaw;
+						actor.currentYaw = actor.conferenceTargetYaw;
+						actor.root.rotation.y = actor.conferenceTargetYaw;
+						actor.locomotion = "subagent-huddle";
+						actor.sitSlide = 0;
+					} else if (actor.locomotion === "leaving-to-elevator") {
+						toRemove.push(actor.agentId);
+						continue;
 					} else {
+						actor.carryFolder = false;
 						actor.folderMesh.visible = false;
 						actor.mugMesh.visible = false;
 						actor.locomotion = "seated";
@@ -1089,7 +1423,10 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const isMoving =
 				actor.locomotion === "walking-to-boss" ||
 				actor.locomotion === "walking-to-coffee" ||
-				actor.locomotion === "sprinting-back";
+				actor.locomotion === "sprinting-back" ||
+				actor.locomotion === "walking-to-conference" ||
+				actor.locomotion === "walking-to-huddle" ||
+				actor.locomotion === "leaving-to-elevator";
 			const isAtBoss = actor.locomotion === "at-boss-desk";
 			const isCoffee = actor.locomotion === "coffee-social";
 			const isSeated = actor.locomotion === "seated";
@@ -1124,15 +1461,17 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const speakerDx = speakerActor ? speakerActor.root.position.x - actor.root.position.x : 0;
 			const speakerDz = speakerActor ? speakerActor.root.position.z - actor.root.position.z : 0;
 			const speakerAngle = speakerActor ? Math.atan2(speakerDx, speakerDz) : 0;
+			const isEngaged = (engagedUntil.get(actor.agentId) ?? 0) > nowMs;
+			const talkingToPlayer = isEngaged || talkAmp > 0.04 || (isAlert && dist < 4.5);
 			const wantsLook = isInMeeting
 				? meetingLookAtPlayer || Boolean(speakerActor)
 				: isCoffee
-					? Boolean(speakerActor) || dist < 3.4
+					? Boolean(speakerActor) || talkingToPlayer || dist < 3.2
 					: isAtBoss
-						? dist < 8.5
-						: (isAlert && dist < 8.0) || talkAmp > 0.04 || dist < 2.9;
+						? talkingToPlayer || dist < 4.5
+						: talkingToPlayer && dist < 8.5;
 			// Wave latch with hysteresis so the clip never flickers at the range boundary
-			actor.waving = isSeated && isAlert && dist < (actor.waving ? 10.5 : 9.5);
+			actor.waving = isSeated && isAlert && !isEngaged && talkAmp <= 0.04 && dist < (actor.waving ? 10.5 : 9.5);
 
 			if (!isMoving) {
 				let targetYaw = isInMeeting
@@ -1144,24 +1483,33 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							: actor.slot.facingYaw;
 				if (isInMeeting && meetingLookAtPlayer) {
 					const diff = normalizeAngle(playerAngle - targetYaw);
-					targetYaw += Math.max(-0.7, Math.min(0.7, diff));
+					targetYaw += Math.max(-0.85, Math.min(0.85, diff));
 				} else if (speakerActor) {
 					const diff = normalizeAngle(speakerAngle - targetYaw);
 					targetYaw += Math.max(-0.65, Math.min(0.65, diff));
-				} else if (talkAmp > 0.05 || (isAlert && dist < 4.5) || (isAtBoss && dist < 3.8) || (isCoffee && dist < 3.2)) {
+				} else if (isSeated && talkingToPlayer && dist < 8.5) {
+					// Swivel chair + torso to face the operator while talking!
 					const diff = normalizeAngle(playerAngle - targetYaw);
-					targetYaw += Math.max(-0.55, Math.min(0.55, diff));
+					targetYaw += Math.max(-2.6, Math.min(2.6, diff));
+				} else if (talkAmp > 0.05 || (isAtBoss && dist < 3.8) || (isCoffee && dist < 3.2) || isEngaged) {
+					const diff = normalizeAngle(playerAngle - targetYaw);
+					targetYaw += Math.max(-2.2, Math.min(2.2, diff));
 				}
 				const dYaw = normalizeAngle(targetYaw - actor.currentYaw);
-				actor.currentYaw += dYaw * Math.min(1, dt * (actor.sitSlide > 0 ? 12 : 4.5));
+				const turnSpeed = actor.sitSlide > 0 ? 12 : talkingToPlayer ? 6.5 : 4.5;
+				actor.currentYaw += dYaw * Math.min(1, dt * turnSpeed);
 				actor.root.rotation.y = actor.currentYaw;
 			}
 
 			if (actor.bones.size > 0) {
 				const desired: CharacterClipName =
-					actor.locomotion === "walking-to-boss" || actor.locomotion === "walking-to-coffee"
+					actor.locomotion === "walking-to-boss" ||
+					actor.locomotion === "walking-to-coffee" ||
+					actor.locomotion === "leaving-to-elevator"
 						? "WalkCarryFolder"
-						: actor.locomotion === "sprinting-back"
+						: actor.locomotion === "sprinting-back" ||
+							actor.locomotion === "walking-to-conference" ||
+							actor.locomotion === "walking-to-huddle"
 							? "SprintCarryFolder"
 							: isAtBoss || isCoffee
 								? "StandAtBossDesk"
@@ -1175,7 +1523,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 				// Look-at target in model space (+yaw = toward the character's left, +pitch = down)
 				let lookYawTarget = 0;
-				let lookPitchTarget = 0;
+				let lookPitchTarget = isSeated && !wantsLook ? 0.09 : 0;
 				const lookAngle = speakerActor ? speakerAngle : playerAngle;
 				const lookDist = speakerActor ? Math.hypot(speakerDx, speakerDz) : dist;
 				const lookEyeY = speakerActor
@@ -1185,7 +1533,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						: 1.62;
 				if (wantsLook && !isMoving) {
 					const diff = normalizeAngle(lookAngle - actor.currentYaw);
-					lookYawTarget = Math.max(-0.68, Math.min(0.68, diff));
+					lookYawTarget = Math.max(-0.82, Math.min(0.82, diff));
 				}
 
 				if (clipDriven && actor.mixer) {
@@ -1226,20 +1574,25 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					// Jaw has no baked track: rebuild it from rest every frame for lip-sync
 					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 MJaw"), actor.modelRoot, talkAmp * 0.22, 0, 0);
 
-					if (isMoving) {
+					if (isMoving && actor.carryFolder) {
 						actor.folderMesh.visible = placeFolderFromBones(
 							actor,
 							desired === "SprintCarryFolder" ? "SprintCarryFolder" : "WalkCarryFolder",
 						);
+					} else {
+						actor.folderMesh.visible = false;
 					}
 				} else {
 					// --- Fallback: the GLB lacks this clip, pose the skeleton procedurally ---
 					stopClips(actor);
-					const sprinting = actor.locomotion === "sprinting-back";
+					const sprinting =
+						actor.locomotion === "sprinting-back" ||
+						actor.locomotion === "walking-to-conference" ||
+						actor.locomotion === "walking-to-huddle";
 					const bob = isMoving ? Math.abs(Math.sin(actor.stridePhase)) * (sprinting ? 0.055 : 0.025) : 0;
 					if (isSeated) actor.modelRoot.position.copy(FALLBACK_SEAT_OFFSET);
 					else actor.modelRoot.position.set(0, bob, 0);
-					if (isMoving) {
+					if (isMoving && actor.carryFolder) {
 						actor.folderMesh.visible = true;
 						actor.folderMesh.position.set(
 							0.16,
@@ -1247,6 +1600,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							sprinting ? 0.30 : 0.24,
 						);
 						actor.folderMesh.rotation.set(sprinting ? 0.65 : 0.32, 0.25, 0.14);
+					} else {
+						actor.folderMesh.visible = false;
 					}
 					applyProceduralBodyPose(actor, elapsed, isMoving, isAtBoss, isBusy, actor.waving);
 
@@ -1281,6 +1636,10 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const fade = isAlert || isMoving ? 1.0 : Math.max(0, Math.min(1, (dist - 1.55) / 0.85));
 			actor.badgeSprite.material.opacity = fade;
 			actor.badgeSprite.visible = fade > 0.05 && (isAlert || isMoving || dist < 10.5);
+		}
+
+		for (const rid of toRemove) {
+			removeActorImmediately(rid);
 		}
 
 		// Pose active Subagent NPCs seated and typing on their Conference Room laptops
@@ -1374,23 +1733,36 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		applySeatedPlacement(actor);
 	};
 
-	const moveToConferenceSeats = (agentIds: string[], layout: FloorLayout) => {
+	const moveToConferenceSeats: AgentCharacterSystem["moveToConferenceSeats"] = (agentIds, layout) => {
 		const slots = layout.conferenceRoom.seatSlots;
 		agentIds.forEach((id, idx) => {
 			const actor = actors.get(id);
 			const s = slots[idx % Math.max(1, slots.length - 1)];
 			if (!actor || !s) return;
-			seatActorAtSlot(actor, "in-meeting", s);
+			actor.path = buildAgentWalkPath(
+				layout,
+				{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
+				s.pos,
+			);
+			actor.pathIdx = 1;
+			actor.conferenceTargetYaw = s.facingYaw;
+			actor.locomotion = "walking-to-conference";
+			actor.carryFolder = false;
+			actor.folderMesh.visible = false;
+			actor.mugMesh.visible = false;
+			actor.coffeeSlotIndex = -1;
+			actor.coffeeTableIndex = -1;
+			actor.sitSlide = 0;
 		});
 	};
 
-	const returnFromConference = (agentIds: string[]) => {
+	const returnFromConference: AgentCharacterSystem["returnFromConference"] = (agentIds, layout) => {
 		meetingSpeakerId = null;
 		meetingLookAtPlayer = false;
 		for (const id of agentIds) {
 			const actor = actors.get(id);
-			if (!actor || actor.locomotion !== "in-meeting") continue;
-			resetActorToDesk(actor);
+			if (!actor || (actor.locomotion !== "in-meeting" && actor.locomotion !== "walking-to-conference")) continue;
+			startSprintBackToDesk(id, layout, { carryFolder: false });
 		}
 	};
 
@@ -1430,11 +1802,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		subagentActors.length = 0;
 	};
 
-	const syncSubagentHuddle: AgentCharacterSystem["syncSubagentHuddle"] = (leadAgent, layout, meetingActive) => {
+	const syncSubagentHuddle: AgentCharacterSystem["syncSubagentHuddle"] = (leadAgent, layout, meetingActive, immediate = false) => {
 		if (meetingActive || !leadAgent || leadAgent.subagentsRunning <= 0) {
 			if (currentHuddleLeadId) {
 				const prev = actors.get(currentHuddleLeadId);
-				if (prev && prev.locomotion === "subagent-huddle") resetActorToDesk(prev);
+				if (prev && (prev.locomotion === "subagent-huddle" || prev.locomotion === "walking-to-huddle")) {
+					if (immediate) resetActorToDesk(prev);
+					else startSprintBackToDesk(prev.agentId, layout, { carryFolder: false });
+				}
 				currentHuddleLeadId = null;
 			}
 			if (huddleKey !== "") {
@@ -1457,17 +1832,20 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			];
 		}
 
-		// Move previous lead back if changed
+		// Walk previous lead back if changed
 		if (currentHuddleLeadId && currentHuddleLeadId !== leadAgent.id) {
 			const prev = actors.get(currentHuddleLeadId);
-			if (prev && prev.locomotion === "subagent-huddle") resetActorToDesk(prev);
+			if (prev && (prev.locomotion === "subagent-huddle" || prev.locomotion === "walking-to-huddle")) {
+				if (immediate) resetActorToDesk(prev);
+				else startSprintBackToDesk(prev.agentId, layout, { carryFolder: false });
+			}
 		}
 
 		huddleKey = nextKey;
 		currentHuddleLeadId = leadAgent.id;
 		clearSubagentNpcs();
 
-		// Seat lead agent at North head seat of Conference Room table (slot 6)
+		// Move lead agent to North head seat of Conference Room table (slot 6)
 		const leadActor = actors.get(leadAgent.id);
 		const headSlot = layout.conferenceRoom.seatSlots[6]!;
 		if (
@@ -1475,9 +1853,28 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			headSlot &&
 			leadActor.locomotion !== "walking-to-boss" &&
 			leadActor.locomotion !== "sprinting-back" &&
-			leadActor.locomotion !== "in-meeting"
+			leadActor.locomotion !== "in-meeting" &&
+			leadActor.locomotion !== "walking-to-conference" &&
+			leadActor.locomotion !== "leaving-to-elevator"
 		) {
-			seatActorAtSlot(leadActor, "subagent-huddle", headSlot);
+			if (immediate) {
+				seatActorAtSlot(leadActor, "subagent-huddle", headSlot);
+			} else if (leadActor.locomotion !== "subagent-huddle" && leadActor.locomotion !== "walking-to-huddle") {
+				leadActor.path = buildAgentWalkPath(
+					layout,
+					{ x: leadActor.root.position.x, y: 0, z: leadActor.root.position.z },
+					headSlot.pos,
+				);
+				leadActor.pathIdx = 1;
+				leadActor.conferenceTargetYaw = headSlot.facingYaw;
+				leadActor.locomotion = "walking-to-huddle";
+				leadActor.carryFolder = false;
+				leadActor.folderMesh.visible = false;
+				leadActor.mugMesh.visible = false;
+				leadActor.coffeeSlotIndex = -1;
+				leadActor.coffeeTableIndex = -1;
+				leadActor.sitSlide = 0;
+			}
 		}
 
 		// Spawn Subagent NPCs seated around the table on laptops!
@@ -1582,6 +1979,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				z: a.root.position.z,
 				locomotion: a.locomotion,
 			})),
+		exportSnapshots,
+		restoreSnapshots,
+		removeActorImmediately,
 		syncAgents,
 		startDeliverToBoss,
 		startSprintBackToDesk,
@@ -1593,6 +1993,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		setCoffeeSpeaker: (id) => {
 			coffeeSpeakerId = id;
 		},
+		engageAgent,
+		getSeatedChairYaws,
+		triggerHitReaction,
 		snapToBossWalkMidway,
 		snapAtBossDesk,
 		moveToConferenceSeats,

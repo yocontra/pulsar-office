@@ -502,14 +502,23 @@ export class DemoSimulator {
 	}
 
 	snapshot(): OfficeStateSnapshot {
+		const projectMedia: Record<string, NonNullable<OfficeStateSnapshot["projectMedia"]>[string]> = {};
+		for (const a of this.agents) {
+			const pid = a.project.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") || "general";
+			const imgs = (a.workBoard?.media ?? []).filter((m) => m.kind === "image");
+			if (imgs.length > 0) {
+				projectMedia[pid] = [...(projectMedia[pid] ?? []), ...imgs].slice(0, 6);
+			}
+		}
 		return {
-			machine: "PULSAR-OPS-04",
+			machine: "OPS-FLOOR-04",
 			machineId: "demo-local",
 			version: "demo",
 			agents: structuredClone(this.agents),
 			messages: [...this.messages],
 			bossFolders: structuredClone(this.bossFolders),
 			handoffs: [...this.handoffs],
+			projectMedia,
 			meeting: this.meeting,
 			layout: { desks: {} },
 			voice: {
@@ -687,7 +696,7 @@ export class DemoSimulator {
 	}
 
 	spawnAgent(req: SpawnDeskRequest): OfficeAgent {
-		const proj = req.cwd.split("/").filter(Boolean).pop()?.toUpperCase() || "PULSAR";
+		const proj = req.cwd.split("/").filter(Boolean).pop()?.toUpperCase() || "GENERAL";
 		const id = `demo-${Date.now().toString(36)}`;
 		const name = req.name?.trim() || `Agent-${String(this.agents.length + 1).padStart(2, "0")}`;
 		const avatarIndex = this.agents.length % 4;

@@ -98,6 +98,7 @@ export interface WallSegment {
 	width: number;
 	height: number;
 	depth: number;
+	baseY?: number;
 	kind: "corridor" | "room" | "lobby" | "trim";
 }
 
@@ -260,7 +261,7 @@ export function buildFloorLayout(
 	}
 	// Guarantee at least 2 project wings so empty Pulsar installs still show a rich office!
 	if (projectMap.size === 0) {
-		projectMap.set("pulsar", { name: "PULSAR", cwd: null, agents: [] });
+		projectMap.set("engineering", { name: "ENGINEERING", cwd: null, agents: [] });
 		projectMap.set("research", { name: "SYSTEMS", cwd: null, agents: [] });
 	} else if (projectMap.size === 1) {
 		projectMap.set("overflow", { name: "RESEARCH", cwd: null, agents: [] });
@@ -416,21 +417,21 @@ export function buildFloorLayout(
 		const farYaw = side === "west" ? Math.PI / 2 : -Math.PI / 2;
 		const paintings = [
 			{
-				pos: { x: farWallX + (side === "west" ? 0.04 : -0.04), y: 1.82, z: roomCenterZ },
+				pos: { x: farWallX + (side === "west" ? 0.055 : -0.055), y: 1.82, z: roomCenterZ },
 				yaw: farYaw,
 				textureIndex: i % 3,
 				width: 2.2,
 				height: 1.24,
 			},
 			{
-				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: minZ + 0.04 },
+				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: minZ + 0.055 },
 				yaw: 0,
 				textureIndex: (i + 1) % 3,
 				width: 1.85,
 				height: 1.04,
 			},
 			{
-				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: maxZ - 0.04 },
+				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: maxZ - 0.055 },
 				yaw: Math.PI,
 				textureIndex: (i + 2) % 3,
 				width: 1.85,
@@ -463,7 +464,8 @@ export function buildFloorLayout(
 			cz: roomCenterZ,
 			width: WALL_THICKNESS,
 			height: wallH - DOOR_HEIGHT,
-			depth: DOOR_WIDTH + 0.04,
+			depth: DOOR_WIDTH,
+			baseY: DOOR_HEIGHT,
 			kind: "room",
 		});
 
@@ -533,7 +535,8 @@ export function buildFloorLayout(
 		cz: coffeeCenterZ,
 		width: WALL_THICKNESS,
 		height: coffeeCeilingY - DOOR_HEIGHT,
-		depth: DOOR_WIDTH + 0.04,
+		depth: DOOR_WIDTH,
+		baseY: DOOR_HEIGHT,
 		kind: "room",
 	});
 	// Counter, two bistro tables, and corner water cooler colliders
@@ -615,7 +618,7 @@ export function buildFloorLayout(
 		}
 		openings.sort((a, b) => b.maxZ - a.maxZ); // nearest lobby first (larger Z)
 		const wx = side === "west" ? -corrHalfX - WALL_THICKNESS / 2 : corrHalfX + WALL_THICKNESS / 2;
-		let cursorZ = corrStartZ;
+		let cursorZ = corrStartZ - WALL_THICKNESS;
 		for (const r of openings) {
 			const gapLen = cursorZ - r.maxZ;
 			if (gapLen > 0.05) {
@@ -637,9 +640,10 @@ export function buildFloorLayout(
 	walls.push({
 		cx: 0,
 		cz: corrEndZ - WALL_THICKNESS / 2,
-		width: confDoorW + 0.04,
+		width: confDoorW,
 		height: CORRIDOR_CEILING_Y - DOOR_HEIGHT,
 		depth: WALL_THICKNESS,
+		baseY: DOOR_HEIGHT,
 		kind: "corridor",
 	});
 
@@ -650,31 +654,31 @@ export function buildFloorLayout(
 	const confMaxX = 5.6;
 	const confCenterZ = (confMinZ + confMaxZ) * 0.5;
 	const confCeilingY = 3.25;
-	const confSideWingW = (confMaxX - confMinX - CORRIDOR_WIDTH) * 0.5;
-	addWall(walls, colliders, confMinX - WALL_THICKNESS / 2, confCenterZ, WALL_THICKNESS, confCeilingY, confMaxZ - confMinZ + WALL_THICKNESS * 2, "room");
-	addWall(walls, colliders, confMaxX + WALL_THICKNESS / 2, confCenterZ, WALL_THICKNESS, confCeilingY, confMaxZ - confMinZ + WALL_THICKNESS * 2, "room");
+	const confSideWingW = confMaxX - corrHalfX;
+	addWall(walls, colliders, confMinX - WALL_THICKNESS / 2, confCenterZ, WALL_THICKNESS, confCeilingY, confMaxZ - confMinZ, "room");
+	addWall(walls, colliders, confMaxX + WALL_THICKNESS / 2, confCenterZ, WALL_THICKNESS, confCeilingY, confMaxZ - confMinZ, "room");
 	addWall(walls, colliders, 0, confMinZ - WALL_THICKNESS / 2, confMaxX - confMinX + WALL_THICKNESS * 2, confCeilingY, WALL_THICKNESS, "room");
 	// South flanking shoulders inside Conference Room outside corridor width
-	addWall(walls, colliders, confMinX + confSideWingW * 0.5, confMaxZ + WALL_THICKNESS / 2, confSideWingW, confCeilingY, WALL_THICKNESS, "room");
-	addWall(walls, colliders, confMaxX - confSideWingW * 0.5, confMaxZ + WALL_THICKNESS / 2, confSideWingW, confCeilingY, WALL_THICKNESS, "room");
+	addWall(walls, colliders, -(corrHalfX + WALL_THICKNESS + confSideWingW * 0.5), confMaxZ + WALL_THICKNESS / 2, confSideWingW, confCeilingY, WALL_THICKNESS, "room");
+	addWall(walls, colliders, corrHalfX + WALL_THICKNESS + confSideWingW * 0.5, confMaxZ + WALL_THICKNESS / 2, confSideWingW, confCeilingY, WALL_THICKNESS, "room");
 	// Boardroom table collider
 	colliders.push({
-		minX: -1.05,
-		maxX: 1.05,
-		minZ: confCenterZ - 2.3,
-		maxZ: confCenterZ + 2.3,
+		minX: -1.03,
+		maxX: 1.03,
+		minZ: confCenterZ - 2.26,
+		maxZ: confCenterZ + 2.26,
 		label: "conference-table",
 	});
-	// 8 seated conference slots around the walnut boardroom table (agents sit in 0..6, manager vantage faces North)
+	// 8 seated conference slots around the walnut boardroom table (hands reach laptop keyboards cleanly)
 	const confSeatSlots: Array<{ pos: Vec3; facingYaw: number }> = [
-		{ pos: { x: -1.48, y: 0, z: confCenterZ + 1.15 }, facingYaw: Math.PI / 2 },
-		{ pos: { x: 1.48, y: 0, z: confCenterZ + 1.15 }, facingYaw: -Math.PI / 2 },
-		{ pos: { x: -1.48, y: 0, z: confCenterZ }, facingYaw: Math.PI / 2 },
-		{ pos: { x: 1.48, y: 0, z: confCenterZ }, facingYaw: -Math.PI / 2 },
-		{ pos: { x: -1.48, y: 0, z: confCenterZ - 1.15 }, facingYaw: Math.PI / 2 },
-		{ pos: { x: 1.48, y: 0, z: confCenterZ - 1.15 }, facingYaw: -Math.PI / 2 },
-		{ pos: { x: 0, y: 0, z: confCenterZ - 2.85 }, facingYaw: 0 },
-		{ pos: { x: 0, y: 0, z: confCenterZ + 2.85 }, facingYaw: Math.PI },
+		{ pos: { x: -1.32, y: 0, z: confCenterZ + 1.15 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.32, y: 0, z: confCenterZ + 1.15 }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: -1.32, y: 0, z: confCenterZ }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.32, y: 0, z: confCenterZ }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: -1.32, y: 0, z: confCenterZ - 1.15 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.32, y: 0, z: confCenterZ - 1.15 }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: 0, y: 0, z: confCenterZ - 2.58 }, facingYaw: 0 },
+		{ pos: { x: 0, y: 0, z: confCenterZ + 2.58 }, facingYaw: Math.PI },
 	];
 	const conferenceRoom: ConferenceRoomSpec = {
 		minX: confMinX,
@@ -718,7 +722,8 @@ export function buildFloorLayout(
 		cz: lobbyDoorZ,
 		width: WALL_THICKNESS,
 		height: lobbyWallH - DOOR_HEIGHT,
-		depth: DOOR_WIDTH + 0.04,
+		depth: DOOR_WIDTH,
+		baseY: DOOR_HEIGHT,
 		kind: "lobby",
 	});
 
@@ -736,15 +741,26 @@ export function buildFloorLayout(
 		cz: bossDoorZ,
 		width: WALL_THICKNESS,
 		height: lobbyWallH - DOOR_HEIGHT,
-		depth: DOOR_WIDTH + 0.04,
+		depth: DOOR_WIDTH,
+		baseY: DOOR_HEIGHT,
 		kind: "lobby",
 	});
 
 	addWall(walls, colliders, 0, lobbyMaxZ + WALL_THICKNESS / 2, lobbyHalfX * 2 + WALL_THICKNESS * 2, lobbyWallH, WALL_THICKNESS, "lobby");
 	// North lobby shoulders flanking corridor opening
-	const shoulderW = lobbyHalfX - corrHalfX;
+	const shoulderW = lobbyHalfX + WALL_THICKNESS - corrHalfX;
 	addWall(walls, colliders, -corrHalfX - shoulderW * 0.5, lobbyMinZ - WALL_THICKNESS / 2, shoulderW, lobbyWallH, WALL_THICKNESS, "lobby");
 	addWall(walls, colliders, corrHalfX + shoulderW * 0.5, lobbyMinZ - WALL_THICKNESS / 2, shoulderW, lobbyWallH, WALL_THICKNESS, "lobby");
+	// Lobby-to-Corridor soffit bulkhead (non-colliding; supports overhead sign cleanly above corridor ceiling)
+	walls.push({
+		cx: 0,
+		cz: lobbyMinZ - WALL_THICKNESS / 2,
+		width: CORRIDOR_WIDTH,
+		height: lobbyWallH - CORRIDOR_CEILING_Y,
+		depth: WALL_THICKNESS,
+		baseY: CORRIDOR_CEILING_Y,
+		kind: "lobby",
+	});
 
 	// --- Severance Armory / Weapons Room directly off West side of Reception Lobby ---
 	const weaponsMaxX = -lobbyHalfX - WALL_THICKNESS;
@@ -1067,10 +1083,23 @@ export function isInsideCoffeeRoom(layout: FloorLayout, x: number, z: number): b
 	return x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ;
 }
 
+export function floorSurfaceAt(layout: FloorLayout, x: number, z: number): "carpet" | "stone" | "tile" {
+	if (isInsideCoffeeRoom(layout, x, z) || isInsideWeaponsRoom(layout, x, z)) return "tile";
+	if (
+		x >= layout.lobby.minX &&
+		x <= layout.lobby.maxX &&
+		z >= layout.lobby.minZ &&
+		z <= layout.lobby.maxZ
+	) {
+		return "stone";
+	}
+	return "carpet";
+}
+
 /**
- * Pure deterministic waypoint pathfinder between project desks, Boss's Office, and Coffee Room.
- * Routes cleanly around diamond desk clusters, straight through open portals, down the corridor
- * spine, and across the lobby north of the reception desk.
+ * Pure deterministic waypoint pathfinder between project desks, Boss's Office, Coffee Room,
+ * Conference Room, and the Lobby elevator. Routes cleanly around diamond desk clusters,
+ * reception desk, and boardroom table through open portals.
  */
 export function buildAgentWalkPath(
 	layout: FloorLayout,
@@ -1091,8 +1120,13 @@ export function buildAgentWalkPath(
 	const toBoss = isInsideBossOffice(layout, toPos.x, toPos.z);
 	const fromCoffee = isInsideCoffeeRoom(layout, fromPos.x, fromPos.z);
 	const toCoffee = isInsideCoffeeRoom(layout, toPos.x, toPos.z);
+	const fromConf = isInsideConferenceRoom(layout, fromPos.x, fromPos.z);
+	const toConf = isInsideConferenceRoom(layout, toPos.x, toPos.z);
+	const fromLobby = !fromRoom && !fromCoffee && !fromBoss && !fromConf && fromPos.z > layout.lobby.minZ;
+	const toLobby = !toRoom && !toCoffee && !toBoss && !toConf && toPos.z > layout.lobby.minZ;
 	const coffeeEntryX = layout.coffeeRoom.minX + 0.85;
 	const coffeeDoorZ = layout.coffeeRoom.door.pos.z;
+	const conf = layout.conferenceRoom;
 
 	push(fromPos.x, fromPos.z);
 
@@ -1109,32 +1143,63 @@ export function buildAgentWalkPath(
 	} else if (fromCoffee) {
 		push(coffeeEntryX, coffeeDoorZ);
 		push(0, coffeeDoorZ);
+	} else if (fromConf) {
+		if (fromPos.z < conf.maxZ - 1.4) {
+			const sideX = fromPos.x >= 0 ? 2.1 : -2.1;
+			push(sideX, fromPos.z);
+			push(sideX, conf.maxZ - 0.85);
+		}
+		push(0, conf.maxZ - 0.65);
+		push(0, layout.corridor.minZ + 0.65);
 	} else if (fromBoss) {
 		push(layout.bossOffice.door.pos.x + 0.85, 0);
-		push(layout.bossOffice.door.pos.x - 1.1, 0);
-		push(2.6, 0.9);
-		push(0.4, 1.5);
+		push(2.85, 0);
+		if (!toLobby && !toBoss) {
+			push(2.35, layout.lobby.minZ + 0.65);
+			push(0, layout.lobby.minZ + 0.45);
+		}
+	} else if (fromLobby) {
+		if (toBoss) {
+			push(2.35, 2.2);
+			push(2.85, 0);
+		} else if (!toLobby) {
+			push(2.35, Math.min(fromPos.z, 3.2));
+			push(2.35, 0);
+			push(2.35, layout.lobby.minZ + 0.65);
+			push(0, layout.lobby.minZ + 0.45);
+		}
 	}
 
 	if (toBoss) {
-		// Route down corridor spine -> lobby east aisle (avoiding reception desk & droplet!) -> boss door
-		push(0, layout.lobby.minZ + 0.45);
-		push(2.35, layout.lobby.minZ + 0.65);
-		push(2.85, 0);
+		if (!fromLobby && !fromBoss) {
+			push(0, layout.lobby.minZ + 0.45);
+			push(2.35, layout.lobby.minZ + 0.65);
+			push(2.85, 0);
+		}
 		push(layout.bossOffice.door.pos.x - 0.8, 0);
 		push(layout.bossOffice.door.pos.x + 0.85, 0);
-	} else if (toCoffee) {
+	} else if (toLobby) {
 		if (fromBoss) {
-			push(2.6, layout.lobby.minZ + 0.65);
+			push(2.85, 0);
+			push(2.35, 3.2);
+		} else if (!fromLobby) {
 			push(0, layout.lobby.minZ + 0.45);
+			push(2.35, layout.lobby.minZ + 0.65);
+			push(2.35, 0);
+			push(2.35, 3.2);
 		}
+	} else if (toCoffee) {
 		push(0, coffeeDoorZ);
 		push(coffeeEntryX, coffeeDoorZ);
-	} else if (toRoom) {
-		if (fromBoss) {
-			push(2.6, layout.lobby.minZ + 0.65);
-			push(0, layout.lobby.minZ + 0.45);
+	} else if (toConf) {
+		push(0, layout.corridor.minZ + 0.65);
+		push(0, conf.maxZ - 0.65);
+		if (toPos.z < conf.maxZ - 1.4) {
+			const sideX = toPos.x >= 0 ? 2.1 : -2.1;
+			push(sideX, conf.maxZ - 0.85);
+			push(sideX, toPos.z);
 		}
+	} else if (toRoom) {
 		push(0, toRoom.door.pos.z);
 		const inDoorX = toRoom.side === "west" ? toRoom.maxX - 0.65 : toRoom.minX + 0.65;
 		push(inDoorX, toRoom.door.pos.z);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArtifactStore, sanitizeWorkBoard, serveConfinedMedia } from "../src/plugin/artifacts.ts";
@@ -96,7 +96,9 @@ describe("pulsar-office plugin", () => {
 		const store = new ArtifactStore();
 		const dir = await mkdtemp(join(tmpdir(), "pulsar-office-art-"));
 		try {
-			await writeFile(join(dir, "ok.png"), new Uint8Array([137, 80, 78, 71]));
+			const pngBuf = Buffer.alloc(10_000, 0);
+			pngBuf.set([137, 80, 78, 71]);
+			await writeFile(join(dir, "ok.png"), pngBuf);
 			const req = new Request("http://localhost/media");
 			const blocked = await serveConfinedMedia(req, dir, "../../etc/passwd");
 			expect(blocked.status === 403 || blocked.status === 404 || blocked.status === 415).toBe(true);
@@ -191,7 +193,9 @@ describe("pulsar-office plugin", () => {
 		const store = new ArtifactStore();
 		const dir = await mkdtemp(join(tmpdir(), "pulsar-office-shared-cache-"));
 		try {
-			await writeFile(join(dir, "pic.png"), new Uint8Array([137, 80, 78, 71]));
+			const pngBuf = Buffer.alloc(10_000, 0);
+			pngBuf.set([137, 80, 78, 71]);
+			await writeFile(join(dir, "pic.png"), pngBuf);
 			// Scanned media cache hit
 			const s1 = await store.resolveForAgent("agent-alpha", dir, null);
 			const s2 = await store.resolveForAgent("agent-beta", dir, null);
@@ -284,5 +288,25 @@ describe("pulsar-office plugin", () => {
 		expect(snap.agents.map((a) => a.id)).toEqual(["codex:p1"]);
 		expect(snap.agents[0]?.subagentsRunning).toBe(1);
 		expect(snap.agents[0]?.subagents?.map((s) => s.role)).toEqual(["Carver"]);
+	});
+
+	it("discovers project art images >= 8KB and ignores tiny icons and skipped dirs", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "pulsar-office-art-"));
+		try {
+			await mkdir(join(dir, "docs", "media"), { recursive: true });
+			await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
+			await writeFile(join(dir, "docs", "media", "hero.png"), Buffer.alloc(12_000, 1));
+			await writeFile(join(dir, "docs", "media", "tiny.png"), Buffer.alloc(512, 1));
+			await writeFile(join(dir, "node_modules", "pkg", "ignored.png"), Buffer.alloc(12_000, 1));
+
+			const store = new ArtifactStore();
+			const art = await store.resolveProjectArt(dir, "a1");
+			expect(art.length).toBe(1);
+			expect(art[0]?.title).toBe("hero.png");
+			expect(art[0]?.url).toContain("agentId=a1");
+			expect(art[0]?.url).toContain("hero.png");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });

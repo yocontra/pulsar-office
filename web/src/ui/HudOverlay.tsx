@@ -7,6 +7,7 @@ import {
 	Monitor,
 	Radio,
 	Search,
+	ShieldCheck,
 	Users,
 	Volume2,
 	VolumeX,
@@ -37,6 +38,7 @@ interface HudOverlayProps {
 	pointerLocked: boolean;
 	equippedWeapon: WeaponKind | null;
 	weaponInventory: WeaponKind[];
+	hitmarker: boolean;
 	statusToast: string | null;
 	pendingSever: { agent: OfficeAgent; secondsLeft: number } | null;
 	onUndoSever: () => void;
@@ -51,6 +53,8 @@ interface HudOverlayProps {
 	onOpenManagerWebUi: () => void;
 	onCallRoomMeeting: (roomId: string) => void;
 	onApproveAgent: (agentId: string, approved: boolean) => void;
+	humanVerified: boolean;
+	onOpenVerify: () => void;
 	onPickupWeapon: (kind: WeaponKind) => void;
 	onEquipWeapon: (kind: WeaponKind | null) => void;
 	onInspectAgent: (agent: OfficeAgent) => void;
@@ -82,6 +86,7 @@ export function HudOverlay(props: HudOverlayProps) {
 		pointerLocked,
 		equippedWeapon,
 		weaponInventory,
+		hitmarker,
 		statusToast,
 		pendingSever,
 	} = props;
@@ -95,16 +100,21 @@ export function HudOverlay(props: HudOverlayProps) {
 			{/* Center reticle (hidden in overview cutaway mode) */}
 			{!overviewActive && (
 				<div
-					className={`hud-reticle ${focusTarget.kind !== "none" ? "is-active" : ""} ${focusedAlert ? "is-alert" : ""}`}
+					className={`hud-reticle ${focusTarget.kind !== "none" ? "is-active" : ""} ${focusedAlert ? "is-alert" : ""} ${equippedWeapon ? "is-weapon" : ""}`}
 				/>
 			)}
+			{!overviewActive && hitmarker && <div className="hud-hitmarker" />}
 
 			{/* Current location badge + quick meeting trigger when inside a project wing */}
 			<div className={`hud-top-left ${currentRoomHasAlert ? "has-alert" : ""}`}>
 				<span className={`hud-dot ${currentRoomHasAlert ? "is-alert" : ""}`} />
 				<span>{currentRoomLabel}</span>
 				{mode === "demo" && <span className="hud-mode-pill">DEMO</span>}
-				{pointerLocked && <span style={{ opacity: 0.6 }}>ESC CURSOR</span>}
+				{!overviewActive && (
+					<span style={{ opacity: 0.65 }}>
+						{pointerLocked ? "ESC UNLOCK" : "CLICK TO LOOK · WASD WALK"}
+					</span>
+				)}
 				{currentRoomId && (
 					<button
 						type="button"
@@ -133,7 +143,7 @@ export function HudOverlay(props: HudOverlayProps) {
 					type="button"
 					className="hud-icon-btn"
 					onClick={props.onOpenManagerWebUi}
-					title="Open Embedded Pulsar Web UI"
+					title="Open Embedded Web Console"
 				>
 					<Monitor size={14} />
 					<span>WEB UI</span>
@@ -148,12 +158,21 @@ export function HudOverlay(props: HudOverlayProps) {
 				</button>
 				<button
 					type="button"
+					className={`hud-icon-btn ${props.humanVerified ? "is-active" : ""}`}
+					onClick={props.onOpenVerify}
+					title={props.humanVerified ? "Verified human session active" : "Verify identity with passkey for real approvals"}
+				>
+					<ShieldCheck size={14} color={props.humanVerified ? "#5ef2c2" : "#ffbe5c"} />
+					<span>{props.humanVerified ? "VERIFIED" : "VERIFY"}</span>
+				</button>
+				<button
+					type="button"
 					className={`hud-icon-btn ${listening ? "is-active" : ""}`}
 					onClick={props.onToggleVoice}
-					title="Push to talk [V]"
+					title="Toggle continuous open mic (look at an agent to speak)"
 				>
 					{listening ? <Mic size={14} /> : <MicOff size={14} />}
-					<span>{listening ? "MIC ON" : "VOICE"}</span>
+					<span>{listening ? "MIC LIVE" : "MIC OFF"}</span>
 				</button>
 				<button
 					type="button"
@@ -197,18 +216,21 @@ export function HudOverlay(props: HudOverlayProps) {
 						{alertAgents.length} ACTIVE BLOCKER{alertAgents.length === 1 ? "" : "S"} · [G] NEXT
 					</div>
 					{alertAgents.map((a) => (
-						<div key={a.id} className="hud-alert-toast">
-							<button
-								type="button"
-								className="hud-alert-main"
-								onClick={() => props.onTeleportToAgent(a.id)}
-							>
+						<div
+							key={a.id}
+							className="hud-alert-toast"
+							style={{ cursor: "pointer" }}
+							onClick={() => props.onTeleportToAgent(a.id)}
+							title={`Jump to ${a.name}`}
+						>
+							<div className="hud-alert-main">
 								<strong>! {a.project.toUpperCase()}</strong> · {a.name}
-								<div style={{ opacity: 0.85, marginTop: 2 }}>
+								<span style={{ opacity: 0.65, marginLeft: 6, fontSize: 9 }}>JUMP →</span>
+								<div style={{ opacity: 0.88, marginTop: 2 }}>
 									{a.needsYou?.detail ?? "Needs manager attention"}
 								</div>
-							</button>
-							<div className="hud-alert-actions">
+							</div>
+							<div className="hud-alert-actions" onClick={(e) => e.stopPropagation()}>
 								<button
 									type="button"
 									className="hud-key-btn is-approve"
@@ -245,7 +267,7 @@ export function HudOverlay(props: HudOverlayProps) {
 						</div>
 						<div className="hud-keys">
 							<button type="button" className="hud-key-btn" onClick={props.onToggleVoice}>
-								[V] TALK
+								{listening ? "MIC LIVE · SPEAK" : "TURN MIC ON"}
 							</button>
 							<button type="button" className="hud-key-btn" onClick={() => props.onInspectAgent(focusedAgent)}>
 								[F] INSPECT CRT
@@ -278,7 +300,7 @@ export function HudOverlay(props: HudOverlayProps) {
 								[F] OPEN REPORT
 							</button>
 							<button type="button" className="hud-key-btn" onClick={props.onToggleVoice}>
-								[V] ASSIGN NEXT TASK
+								{listening ? "MIC LIVE · ASSIGN" : "TURN MIC ON"}
 							</button>
 						</div>
 					</div>
@@ -307,14 +329,14 @@ export function HudOverlay(props: HudOverlayProps) {
 				<div className="hud-prompt">
 					<div className="hud-prompt-card">
 						<div className="hud-prompt-title">
-							MANAGER'S COMPUTER · PULSAR WEB UI
+							MANAGER'S COMPUTER · WEB CONSOLE
 						</div>
 						<div className="hud-prompt-sub">
-							Full live Pulsar dashboard embedded inside the Boss's Office
+							Full live dashboard embedded inside the Boss's Office
 						</div>
 						<div className="hud-keys">
 							<button type="button" className="hud-key-btn" onClick={props.onOpenManagerWebUi}>
-								[F] OPEN PULSAR WEB UI
+								[F] OPEN WEB CONSOLE
 							</button>
 						</div>
 					</div>
@@ -397,7 +419,7 @@ export function HudOverlay(props: HudOverlayProps) {
 
 			{/* Minimal controls bar */}
 			<div className="hud-hint-bar">
-				WASD MOVE · [⌘K] JUMP · [G] ALERT · [O] OVERVIEW · [M] MEETING · [V] VOICE · [F] CRT/PC · [TAB] MAP
+				WASD MOVE · SHIFT SPRINT · SPACE JUMP · [⌘K] JUMP TO · [G] ALERT · [O] OVERVIEW · [M] MEETING · [V] MIC · [F] CRT/PC · [TAB] MAP
 			</div>
 
 			{/* Touch D-pad */}

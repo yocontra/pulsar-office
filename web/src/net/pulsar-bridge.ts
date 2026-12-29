@@ -10,8 +10,15 @@ import type {
 	AgentWorkBoard,
 } from "../../../src/shared/types.ts";
 import { DemoSimulator } from "./demo-sim.ts";
+import { authHeaders, fetchPendingApprovals, type PendingApprovalMeta } from "./human-auth.ts";
 
-/** Extract real observed KPI metrics from live agent transcripts when no artifacts.json exists yet. */
+export interface ApproveResult {
+	ok: boolean;
+	needsVerify?: boolean;
+	error?: string;
+}
+
+/** Extract real observed KPI metrics and activity sparkline from live agent transcripts. */
 function extractMetricsFromTranscript(agent: OfficeAgent, lines: string[]): AgentWorkBoard | null {
 	if (lines.length === 0) return null;
 	const text = lines.join(" ");
@@ -20,18 +27,52 @@ function extractMetricsFromTranscript(agent: OfficeAgent, lines: string[]): Agen
 	if (fps) metrics.push({ label: "FPS", value: `${fps[1]} FPS`, status: Number(fps[1]) >= 50 ? "good" : "warn" });
 	const ms = /\b(\d+(?:\.\d+)?)\s*ms\b/i.exec(text);
 	if (ms) metrics.push({ label: "LATENCY", value: `${ms[1]}ms`, status: "good" });
-	const mb = /\b(\d+(?:\.\d+)?)\s*MB\b/.exec(text);
-	if (mb) metrics.push({ label: "SIZE", value: `${mb[1]}MB` });
 	const tests = /\b(\d+)\s*(?:pass|passed)\b/i.exec(text);
 	if (tests) metrics.push({ label: "TESTS", value: `${tests[1]} pass`, status: "good" });
-	if (metrics.length === 0) return null;
+	const toolCount = lines.filter((l) => l.startsWith("[tool]")).length;
+	if (toolCount > 0) metrics.push({ label: "TOOLS", value: `${toolCount} calls` });
+	if (agent.branch && metrics.length < 4) metrics.push({ label: "BRANCH", value: agent.branch.slice(0, 12) });
+
+	const charts: AgentWorkBoard["charts"] = [];
+	if (lines.length >= 3) {
+		const recent = lines.slice(-10);
+		const msMatches = [...text.matchAll(/\b(\d+(?:\.\d+)?)\s*ms\b/gi)]
+			.slice(-8)
+			.map((m, i) => ({ x: i + 1, y: Number(m[1]) }))
+			.filter((pt) => Number.isFinite(pt.y) && pt.y > 0 && pt.y < 10_000);
+		if (msMatches.length >= 3) {
+			charts.push({
+				id: "latency-trend",
+				title: "Observed Timing",
+				unit: "ms",
+				kind: "line",
+				series: [{ label: "timing", color: "#5ef2c2", points: msMatches }],
+			});
+		} else {
+			charts.push({
+				id: "turn-activity",
+				title: "Turn Activity",
+				unit: "ch",
+				kind: "bar",
+				series: [
+					{
+						label: "output",
+						color: "#5ef2c2",
+						points: recent.map((l, i) => ({ x: i + 1, y: Math.max(8, Math.min(120, l.length)) })),
+					},
+				],
+			});
+		}
+	}
+
+	if (metrics.length === 0 && charts.length === 0) return null;
 	return {
 		agentId: agent.id,
 		updatedAt: Date.now(),
 		summary: agent.activity ?? lines[lines.length - 1]!.slice(0, 120),
 		category: fps || ms ? "perf" : "code",
 		metrics: metrics.slice(0, 4),
-		charts: [],
+		charts,
 		media: [],
 	};
 }
@@ -55,6 +96,7 @@ export class OfficeBridge {
 	private disposed = false;
 	private activeMode: "live" | "demo" = "live";
 	private lastSnapshot: OfficeStateSnapshot | null = null;
+	private pendingApprovals = new Map<string, PendingApprovalMeta>();
 
 	constructor(callbacks: OfficeBridgeCallbacks) {
 		this.callbacks = callbacks;
@@ -74,15 +116,20 @@ export class OfficeBridge {
 			return;
 		}
 		try {
-			const snap = await this.client.pluginJson<OfficeStateSnapshot>("office", "/state");
+			const [snap, pending] = await Promise.all([
+				this.client.pluginJson<OfficeStateSnapshot>("office", "/state"),
+				fetchPendingApprovals(),
+			]);
 			if (this.disposed) return;
+			this.pendingApprovals = pending;
+			const merged = this.mergePendingApprovals(snap);
 			this.activeMode = "live";
 			this.callbacks.onModeChange("live");
-			this.lastSnapshot = snap;
-			this.callbacks.onSnapshot(snap);
-			if (snap.meeting) this.callbacks.onMeetingUpdate(snap.meeting);
+			this.lastSnapshot = merged;
+			this.callbacks.onSnapshot(merged);
+			if (merged.meeting) this.callbacks.onMeetingUpdate(merged.meeting);
 			this.subscribeLive();
-			void this.pollTranscripts(snap.agents);
+			void this.pollTranscripts(merged.agents);
 			this.pollTimer = setInterval(() => {
 				void this.refreshState();
 			}, 4000);
@@ -120,13 +167,38 @@ export class OfficeBridge {
 		}, 1800);
 	}
 
+	private mergePendingApprovals(snap: OfficeStateSnapshot): OfficeStateSnapshot {
+		if (this.pendingApprovals.size === 0) return snap;
+		const agents = snap.agents.map((a) => {
+			const ap = this.pendingApprovals.get(a.id);
+			if (!ap) return a;
+			return {
+				...a,
+				status: "needs-you" as const,
+				needsYou: {
+					reason: a.needsYou?.reason ?? "approval",
+					since: a.needsYou?.since ?? Date.now(),
+					detail: a.needsYou?.detail ?? ap.detail ?? (ap.tool ? `Approve ${ap.tool}` : "Approval required"),
+					approvalId: ap.requestId,
+					...(ap.tool ? { tool: ap.tool } : {}),
+				},
+			};
+		});
+		return { ...snap, agents };
+	}
+
 	private async refreshState(): Promise<void> {
 		if (this.disposed || this.activeMode !== "live") return;
 		try {
-			const snap = await this.client.pluginJson<OfficeStateSnapshot>("office", "/state");
-			this.lastSnapshot = snap;
-			this.callbacks.onSnapshot(snap);
-			void this.pollTranscripts(snap.agents);
+			const [snap, pending] = await Promise.all([
+				this.client.pluginJson<OfficeStateSnapshot>("office", "/state"),
+				fetchPendingApprovals(),
+			]);
+			this.pendingApprovals = pending;
+			const merged = this.mergePendingApprovals(snap);
+			this.lastSnapshot = merged;
+			this.callbacks.onSnapshot(merged);
+			void this.pollTranscripts(merged.agents);
 		} catch {}
 	}
 
@@ -196,7 +268,23 @@ export class OfficeBridge {
 		this.unsubs.push(off);
 	}
 
-	async talk(agentId: string, body: string, priority: "urgent" | "normal" | "fyi" = "normal"): Promise<void> {
+	private async pluginPost<T = unknown>(path: string, body: unknown): Promise<T> {
+		const res = await fetch(`/api/plugins/office${path}`, {
+			method: "POST",
+			headers: authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify(body),
+		});
+		if (!res.ok) {
+			const data = await res.json().catch(() => ({}));
+			const err = new Error((data as { error?: { message?: string } })?.error?.message || `HTTP ${res.status}`) as Error & { status?: number; code?: string };
+			err.status = res.status;
+			err.code = (data as { error?: { code?: string } })?.error?.code;
+			throw err;
+		}
+		return (await res.json().catch(() => ({}))) as T;
+	}
+
+	async talk(agentId: string, body: string, priority: "urgent" | "normal" | "fyi" = "urgent"): Promise<void> {
 		if (this.activeMode === "demo") {
 			const reply = this.demo.sendMessage(agentId, body);
 			this.callbacks.onTranscript(agentId, this.demo.getTranscript(agentId));
@@ -205,10 +293,7 @@ export class OfficeBridge {
 			}, 320);
 			return;
 		}
-		await this.client.pluginJson("office", "/talk", {
-			method: "POST",
-			body: JSON.stringify({ agentId, body, priority, scope: "agent" }),
-		});
+		await this.pluginPost("/talk", { agentId, body, priority, scope: "agent" });
 		void this.refreshState();
 	}
 
@@ -227,34 +312,52 @@ export class OfficeBridge {
 			}
 			return;
 		}
-		await this.client.pluginJson("office", "/talk", {
-			method: "POST",
-			body: JSON.stringify(req),
-		});
+		await this.pluginPost("/talk", req);
 		void this.refreshState();
 	}
 
-	/** Real Pulsar approval decision via `/api/v1/approvals/:id/decide` with graceful chat fallback. */
-	async approve(agentId: string, approved: boolean): Promise<void> {
+	/** Real verified-human approval decision via `/api/v1/approvals/:id/decide` with graceful chat fallback. */
+	async approve(agentId: string, decision: boolean | "allow-once" | "allow-session" | "deny"): Promise<ApproveResult> {
+		const mapped = typeof decision === "boolean" ? (decision ? "allow-once" : "deny") : decision;
 		if (this.activeMode === "demo") {
-			const reply = this.demo.approveAgent(agentId, approved);
+			const reply = this.demo.approveAgent(agentId, mapped !== "deny");
 			this.callbacks.onAgentReply(agentId, reply);
-			return;
+			return { ok: true };
+		}
+		let meta = this.pendingApprovals.get(agentId);
+		if (!meta) {
+			this.pendingApprovals = await fetchPendingApprovals();
+			meta = this.pendingApprovals.get(agentId);
 		}
 		const agent = this.lastSnapshot?.agents.find((a) => a.id === agentId);
-		const approvalId = agent?.needsYou?.approvalId;
+		const approvalId = meta?.requestId ?? agent?.needsYou?.approvalId;
 		if (approvalId) {
-			try {
-				await this.client.json(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
-					method: "POST",
-					body: JSON.stringify({ decision: approved ? "allow" : "deny" }),
-				});
+			const payload: Record<string, unknown> = { decision: mapped };
+			if (meta?.inputHash) payload.inputHash = meta.inputHash;
+			if (mapped === "allow-session" && meta?.sessionRules !== undefined) {
+				payload.sessionRules = meta.sessionRules;
+			}
+			const res = await fetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+				method: "POST",
+				headers: authHeaders({ "Content-Type": "application/json" }),
+				body: JSON.stringify(payload),
+			});
+			if (res.ok) {
+				this.pendingApprovals.delete(agentId);
 				void this.refreshState();
-				return;
-			} catch {}
+				return { ok: true };
+			}
+			const errBody = await res.json().catch(() => ({})) as { error?: { code?: string; message?: string } };
+			const code = errBody.error?.code ?? "";
+			const msg = errBody.error?.message ?? `HTTP ${res.status}`;
+			if (res.status === 401 || res.status === 403 || code === "session_required" || code === "human_required" || /passkey|prove|human|verified/i.test(msg)) {
+				return { ok: false, needsVerify: true, error: msg };
+			}
+			return { ok: false, error: msg };
 		}
-		// Fallback for free-form "asked" prompts or when no structured approvalId exists
-		await this.talk(agentId, approved ? "Approved. Please proceed." : "Denied. Stop and wait.", "urgent");
+		// Fallback for free-form "asked" prompts when no structured approvalId exists
+		await this.talk(agentId, mapped !== "deny" ? "Approved. Please proceed." : "Denied. Stop and wait.", "urgent");
+		return { ok: true };
 	}
 
 	async dismissBossFolder(agentId: string): Promise<void> {
@@ -308,10 +411,7 @@ export class OfficeBridge {
 			this.demo.spawnAgent(req);
 			return;
 		}
-		await this.client.pluginJson("office", "/spawn", {
-			method: "POST",
-			body: JSON.stringify(req),
-		});
+		await this.pluginPost("/spawn", req);
 		setTimeout(() => void this.refreshState(), 800);
 	}
 
@@ -320,10 +420,7 @@ export class OfficeBridge {
 			this.demo.killAgent(agentId);
 			return;
 		}
-		await this.client.pluginJson("office", "/kill", {
-			method: "POST",
-			body: JSON.stringify({ agentId }),
-		});
+		await this.pluginPost("/kill", { agentId });
 		setTimeout(() => void this.refreshState(), 500);
 	}
 

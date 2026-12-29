@@ -5,6 +5,7 @@ import {
 	buildFloorLayout,
 	buildMessageTubeSpline,
 	findRoomContaining,
+	floorSurfaceAt,
 	isInsideBossOffice,
 	isInsideCoffeeRoom,
 	isInsideConferenceRoom,
@@ -145,5 +146,70 @@ describe("FloorLayout", () => {
 		const back = buildAgentWalkPath(layout, cf.socialSlots[0]!.pos, desk.standPos);
 		expect(back.length).toBeGreaterThanOrEqual(4);
 		expect(back[back.length - 1]!.x).toBeCloseTo(desk.standPos.x, 1);
+	});
+
+	it("has zero overlapping 3D wall or lintel volumes across layouts", () => {
+		const scenarios: OfficeAgent[][] = [
+			[],
+			[makeAgent("a1", "ALPHA", "busy"), makeAgent("a2", "BETA", "idle"), makeAgent("a3", "GAMMA", "needs-you")],
+			Array.from({ length: 10 }, (_, i) => makeAgent(`a${i}`, `WING-${i % 4}`, i % 2 === 0 ? "busy" : "idle")),
+		];
+		for (const agents of scenarios) {
+			const layout = buildFloorLayout(agents);
+			const overlaps: string[] = [];
+			for (let i = 0; i < layout.walls.length; i++) {
+				const a = layout.walls[i]!;
+				const aMinX = a.cx - a.width * 0.5;
+				const aMaxX = a.cx + a.width * 0.5;
+				const aMinZ = a.cz - a.depth * 0.5;
+				const aMaxZ = a.cz + a.depth * 0.5;
+				const aMinY = a.baseY ?? 0;
+				const aMaxY = aMinY + a.height;
+				for (let j = i + 1; j < layout.walls.length; j++) {
+					const b = layout.walls[j]!;
+					const bMinX = b.cx - b.width * 0.5;
+					const bMaxX = b.cx + b.width * 0.5;
+					const bMinZ = b.cz - b.depth * 0.5;
+					const bMaxZ = b.cz + b.depth * 0.5;
+					const bMinY = b.baseY ?? 0;
+					const bMaxY = bMinY + b.height;
+					const ox = Math.min(aMaxX, bMaxX) - Math.max(aMinX, bMinX);
+					const oy = Math.min(aMaxY, bMaxY) - Math.max(aMinY, bMinY);
+					const oz = Math.min(aMaxZ, bMaxZ) - Math.max(aMinZ, bMinZ);
+					if (ox > 1e-4 && oy > 1e-4 && oz > 1e-4) {
+						overlaps.push(`(${i} ${a.kind} cx=${a.cx.toFixed(2)} cz=${a.cz.toFixed(2)} w=${a.width.toFixed(2)} d=${a.depth.toFixed(2)} y=${aMinY.toFixed(2)}..${aMaxY.toFixed(2)}) vs (${j} ${b.kind} cx=${b.cx.toFixed(2)} cz=${b.cz.toFixed(2)} w=${b.width.toFixed(2)} d=${b.depth.toFixed(2)} y=${bMinY.toFixed(2)}..${bMaxY.toFixed(2)})`);
+					}
+				}
+			}
+			expect(overlaps).toEqual([]);
+		}
+	});
+
+	it("routes Conference Room and Lobby elevator walk paths around furniture", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "ALPHA", "idle")]);
+		const desk = layout.desksByAgent.get("a1")!;
+		const cf = layout.coffeeRoom;
+		const conf = layout.conferenceRoom;
+		const elevator = { x: 0, y: 0, z: 4.1 };
+
+		const toConf = buildAgentWalkPath(layout, desk.standPos, conf.seatSlots[0]!.pos);
+		expect(toConf[toConf.length - 1]!.z).toBeCloseTo(conf.seatSlots[0]!.pos.z, 1);
+
+		const coffeeToConf = buildAgentWalkPath(layout, cf.socialSlots[0]!.pos, conf.seatSlots[6]!.pos);
+		expect(coffeeToConf.some((p) => Math.abs(p.x) > 1.8 && p.z < conf.maxZ)).toBe(true);
+		expect(coffeeToConf[coffeeToConf.length - 1]!.z).toBeCloseTo(conf.seatSlots[6]!.pos.z, 1);
+
+		const coffeeToElev = buildAgentWalkPath(layout, cf.socialSlots[0]!.pos, elevator);
+		expect(coffeeToElev.some((p) => p.x > 2.0 && p.z > layout.lobby.minZ)).toBe(true);
+		expect(coffeeToElev[coffeeToElev.length - 1]!.z).toBeCloseTo(elevator.z, 1);
+	});
+
+	it("classifies floor surface types for footstep audio", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "ALPHA", "busy")]);
+		expect(floorSurfaceAt(layout, 0, 2)).toBe("stone");
+		expect(floorSurfaceAt(layout, layout.coffeeRoom.center.x, layout.coffeeRoom.center.z)).toBe("tile");
+		expect(floorSurfaceAt(layout, layout.weaponsRoom.center.x, layout.weaponsRoom.center.z)).toBe("tile");
+		expect(floorSurfaceAt(layout, layout.rooms[0]!.center.x, layout.rooms[0]!.center.z)).toBe("carpet");
+		expect(floorSurfaceAt(layout, 0, -10)).toBe("carpet");
 	});
 });

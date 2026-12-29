@@ -11,6 +11,7 @@ import { isFiringPhrase, parseVoiceCommand, WEAPON_LABELS, type WeaponKind } fro
 import { OfficeEngine, type EngineStats } from "../engine/OfficeEngine.ts";
 import type { FocusTarget } from "../engine/PlayerController.ts";
 import { VoiceController, type NeuralTtsStatus } from "../engine/VoiceController.ts";
+import { isHumanVerified, onVerifiedChange } from "../net/human-auth.ts";
 import { OfficeBridge } from "../net/pulsar-bridge.ts";
 import { ConferenceOverlay } from "./ConferenceOverlay.tsx";
 import { FloorplanMap } from "./FloorplanMap.tsx";
@@ -18,6 +19,7 @@ import { HireModal } from "./HireModal.tsx";
 import { HudOverlay } from "./HudOverlay.tsx";
 import { IntercomBar } from "./IntercomBar.tsx";
 import { ManagerWebUiModal } from "./ManagerWebUiModal.tsx";
+import { ProveHumanModal } from "./ProveHumanModal.tsx";
 import { QuickJumpModal } from "./QuickJumpModal.tsx";
 import { ScreenInspector } from "./ScreenInspector.tsx";
 
@@ -102,6 +104,7 @@ export function OfficeApp() {
 	const [pointerLocked, setPointerLocked] = useState(false);
 	const [equippedWeapon, setEquippedWeapon] = useState<WeaponKind | null>(null);
 	const [weaponInventory, setWeaponInventory] = useState<WeaponKind[]>([]);
+	const [hitmarker, setHitmarker] = useState(false);
 	const [statusToast, setStatusToast] = useState<string | null>(null);
 	const [pendingSever, setPendingSever] = useState<{ agent: OfficeAgent; secondsLeft: number } | null>(null);
 
@@ -111,6 +114,8 @@ export function OfficeApp() {
 	const [intercomOpen, setIntercomOpen] = useState(false);
 	const [managerWebUiOpen, setManagerWebUiOpen] = useState(false);
 	const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+	const [humanVerified, setHumanVerified] = useState(() => isHumanVerified());
+	const [proveModal, setProveModal] = useState<{ reason: string; onSuccess?: () => void } | null>(null);
 	const [, forceTranscriptTick] = useState(0);
 
 	agentsRef.current = agents;
@@ -120,7 +125,9 @@ export function OfficeApp() {
 	autoSpeakRef.current = autoSpeakReplies;
 	roomIdRef.current = currentRoomId;
 
-	const modalOpen = Boolean(inspectAgentId || hireTarget || mapOpen || intercomOpen || managerWebUiOpen || quickJumpOpen);
+	const modalOpen = Boolean(inspectAgentId || hireTarget || mapOpen || intercomOpen || managerWebUiOpen || quickJumpOpen || proveModal);
+
+	useEffect(() => onVerifiedChange(setHumanVerified), []);
 
 	const flashToast = useCallback((msg: string) => {
 		setStatusToast(msg);
@@ -162,6 +169,7 @@ export function OfficeApp() {
 			}
 
 			if (kind === "chatter") engine.setCoffeeSpeaker(agentId);
+			if (kind === "direct" || kind === "reply") engine.engageAgent(agentId, 16);
 			void voice.speakAsAgent(agentId, agent.voiceId, ear.pos, text, {
 				interrupt,
 				rate: agent.voiceRate,
@@ -191,6 +199,7 @@ export function OfficeApp() {
 		clearPendingSever();
 		if (inspectAgentIdRef.current === agent.id) setInspectAgentId(null);
 		engineRef.current?.playSeveranceEffect(agent.id);
+		engineRef.current?.removeAgentImmediately(agent.id);
 		flashToast(`TERMINATED ${agent.name.toUpperCase()}`);
 		void bridgeRef.current?.kill(agent.id);
 	}, [clearPendingSever, flashToast]);
@@ -262,37 +271,90 @@ export function OfficeApp() {
 		setOverviewActive(next);
 	}, []);
 
-	const resolveVoiceTarget = useCallback((): { id: string; label: string; dist: number | null } | null => {
+	const handleApproveAgent = useCallback((agentId: string, approved: boolean) => {
+		const bridge = bridgeRef.current;
+		if (!bridge) return;
+		const agent = agentsRef.current.find((a) => a.id === agentId);
+		void bridge.approve(agentId, approved).then((res) => {
+			if (res.ok) {
+				flashToast(`${approved ? "APPROVED" : "DENIED"} ${(agent?.name ?? agentId).toUpperCase()}`);
+				return;
+			}
+			if (res.needsVerify) {
+				setProveModal({
+					reason: `Verify your identity to ${approved ? "approve" : "deny"} ${(agent?.name ?? "this agent").toUpperCase()}'s request.`,
+					onSuccess: () => {
+						setProveModal(null);
+						void handleApproveAgent(agentId, approved);
+					},
+				});
+				return;
+			}
+			flashToast(`APPROVAL FAILED: ${res.error ?? "unknown error"}`);
+		});
+	}, [flashToast]);
+
+	const resolveVoiceAudience = useCallback((): {
+		direct: { id: string; label: string; dist: number | null } | null;
+		overhearers: Array<{ id: string; label: string }>;
+	} => {
 		const engine = engineRef.current;
+		const overhearers: Array<{ id: string; label: string }> = [];
+		const addOverhearers = (directId: string | null) => {
+			if (!engine) return;
+			for (const a of agentsRef.current) {
+				if (a.id === directId) continue;
+				const ear = engine.getAgentEarshot(a.id);
+				if (!ear.occluded && ear.dist <= 4.5 && overhearers.length < 2) {
+					overhearers.push({ id: a.id, label: a.name.toUpperCase() });
+				}
+			}
+		};
 		if (inspectAgentIdRef.current) {
 			const a = agentsRef.current.find((it) => it.id === inspectAgentIdRef.current);
 			if (a) {
 				const d = engine?.getAgentEarshot(a.id).dist ?? null;
-				return { id: a.id, label: a.name.toUpperCase(), dist: Number.isFinite(d) ? d : null };
-			}
-		}
-		if ((focusRef.current.kind === "agent" || focusRef.current.kind === "folder") && focusRef.current.agentId) {
-			const a = agentsRef.current.find((it) => it.id === focusRef.current.agentId);
-			if (a) {
-				const ear = engine?.getAgentEarshot(a.id);
-				if (!ear || ear.dist <= 4.0) {
-					return { id: a.id, label: a.name.toUpperCase(), dist: ear && Number.isFinite(ear.dist) ? ear.dist : null };
-				}
+				addOverhearers(a.id);
+				return { direct: { id: a.id, label: a.name.toUpperCase(), dist: Number.isFinite(d) ? d : null }, overhearers };
 			}
 		}
 		if (engine) {
-			let best: { id: string; label: string; dist: number } | null = null;
+			const fwdX = -Math.sin(engine.player.yaw);
+			const fwdZ = -Math.cos(engine.player.yaw);
+			let bestDirect: { id: string; label: string; dist: number; score: number } | null = null;
+			let bestCone: { id: string; label: string; dist: number; score: number } | null = null;
 			for (const a of agentsRef.current) {
 				const ear = engine.getAgentEarshot(a.id);
-				if (ear.occluded || ear.dist > 2.6) continue;
-				if (!best || ear.dist < best.dist) {
-					best = { id: a.id, label: a.name.toUpperCase(), dist: ear.dist };
+				if (ear.occluded || !ear.pos || ear.dist > 7.5) continue;
+				const dx = ear.pos.x - engine.player.pos.x;
+				const dz = ear.pos.z - engine.player.pos.z;
+				const hLen = Math.max(0.01, Math.hypot(dx, dz));
+				const dot = (dx * fwdX + dz * fwdZ) / hLen;
+				if (dot >= 0.72) {
+					const score = ear.dist * (1.25 - dot);
+					if (!bestDirect || score < bestDirect.score) {
+						bestDirect = { id: a.id, label: a.name.toUpperCase(), dist: ear.dist, score };
+					}
+				} else if (dot >= 0.30 && ear.dist <= 5.5) {
+					const score = ear.dist * (1.35 - dot);
+					if (!bestCone || score < bestCone.score) {
+						bestCone = { id: a.id, label: a.name.toUpperCase(), dist: ear.dist, score };
+					}
 				}
 			}
-			if (best) return best;
+			const chosen = bestDirect ?? bestCone;
+			if (chosen) {
+				addOverhearers(chosen.id);
+				return { direct: { id: chosen.id, label: chosen.label, dist: chosen.dist }, overhearers };
+			}
 		}
-		return null;
+		addOverhearers(null);
+		return { direct: null, overhearers };
 	}, []);
+
+	const resolveVoiceTarget = useCallback((): { id: string; label: string; dist: number | null } | null => {
+		return resolveVoiceAudience().direct;
+	}, [resolveVoiceAudience]);
 
 	const handleTalkOrFire = useCallback(
 		(targetId: string, text: string) => {
@@ -307,9 +369,12 @@ export function OfficeApp() {
 					return;
 				}
 			}
-			void bridge.talk(targetId, text);
+			const target = agentsRef.current.find((a) => a.id === targetId);
+			engineRef.current?.engageAgent(targetId, 16);
+			if (target) flashToast(`SENT URGENT TO ${target.name.toUpperCase()}`);
+			void bridge.talk(targetId, text, "urgent");
 		},
-		[scheduleUndoableSever, speakAgentText],
+		[flashToast, scheduleUndoableSever, speakAgentText],
 	);
 
 	useEffect(() => {
@@ -419,10 +484,7 @@ export function OfficeApp() {
 				}
 				if (cmd.kind === "approve" || cmd.kind === "deny") {
 					const t = resolveVoiceTarget()?.id ?? agentsRef.current.find((a) => a.needsYou)?.id;
-					if (t) {
-						void bridgeRef.current?.approve(t, cmd.kind === "approve");
-						flashToast(`${cmd.kind.toUpperCase()} SENT`);
-					}
+					if (t) handleApproveAgent(t, cmd.kind === "approve");
 					return;
 				}
 				// Active Conference Room Meeting receives spoken input only when within earshot of the boardroom
@@ -442,7 +504,7 @@ export function OfficeApp() {
 					const a = agentsRef.current.find((it) => it.name.toLowerCase().includes(cmd.name.toLowerCase()));
 					if (a) {
 						const ear = engine.getAgentEarshot(a.id);
-						if (inspectAgentIdRef.current !== a.id && (ear.dist > 6.5 || ear.occluded)) {
+						if (inspectAgentIdRef.current !== a.id && (ear.dist > 10 || ear.occluded)) {
 							flashToast(`${a.name.toUpperCase()} CAN'T HEAR YOU (${Math.round(ear.dist)}m) — WALK CLOSER OR USE [C] INTERCOM`);
 							return;
 						}
@@ -450,13 +512,16 @@ export function OfficeApp() {
 						return;
 					}
 				}
-				// Strict explicit target within earshot — never silently route across the office!
-				const target = resolveVoiceTarget();
-				if (!target) {
-					flashToast("OUT OF EARSHOT — WALK CLOSER OR USE [C] INTERCOM");
+				// Smart directional audience: direct addressee + nearby overhearers turn to look!
+				const audience = resolveVoiceAudience();
+				if (!audience.direct) {
+					flashToast("NO ONE IN EARSHOT — LOOK AT AN AGENT OR USE [C] INTERCOM");
 					return;
 				}
-				handleTalkOrFire(target.id, text);
+				for (const oh of audience.overhearers) {
+					engine.engageAgent(oh.id, 6);
+				}
+				handleTalkOrFire(audience.direct.id, text);
 			},
 			onSpeakingChange: (aid, sub) => {
 				setSpeakingAgentId(aid);
@@ -486,7 +551,7 @@ export function OfficeApp() {
 					snap.voice.ttsProvider === "elevenlabs" ||
 					snap.voice.ttsProvider === "openai";
 				voice.setServerCloudTts(isCloud);
-				engine.updateAgents(snap.agents, snap.bossFolders, snap.handoffs);
+				engine.updateAgents(snap.agents, snap.bossFolders, snap.handoffs, snap.projectMedia);
 				for (const a of snap.agents) {
 					const isAlert = a.status === "needs-you" || a.needsYou !== null;
 					if (isAlert && !seenAlertsRef.current.has(a.id)) {
@@ -596,21 +661,62 @@ export function OfficeApp() {
 	// Keyboard shortcuts
 	useEffect(() => {
 		const triggerWeaponAttack = () => {
-			engineRef.current?.useWeapon((hitAgentId, weapon) => {
-				const target = agentsRef.current.find((a) => a.id === hitAgentId);
-				if (inspectAgentIdRef.current === hitAgentId) setInspectAgentId(null);
-				if (target) {
-					flashToast(`${WEAPON_LABELS[weapon]} · TERMINATED ${target.name.toUpperCase()}`);
-				}
-				void bridgeRef.current?.kill(hitAgentId);
-			});
+			engineRef.current?.useWeapon(
+				(hitAgentId, weapon) => {
+					const target = agentsRef.current.find((a) => a.id === hitAgentId);
+					if (inspectAgentIdRef.current === hitAgentId) setInspectAgentId(null);
+					if (target) {
+						flashToast(`${WEAPON_LABELS[weapon]} · TERMINATED ${target.name.toUpperCase()}`);
+					}
+					void bridgeRef.current?.kill(hitAgentId);
+				},
+				(hitAgentId) => {
+					setHitmarker(true);
+					window.setTimeout(() => setHitmarker(false), 200);
+					const agent = agentsRef.current.find((a) => a.id === hitAgentId);
+					if (agent && autoSpeakRef.current && !engineRef.current?.audio.isMuted) {
+						const quips = ["Wait—!", "Whoa, hold on!", "Hey, why—!"];
+						speakAgentText(hitAgentId, quips[Math.floor(Math.random() * quips.length)]!, true, "direct");
+					}
+				},
+			);
 		};
 
 		const onMouseDown = (e: MouseEvent) => {
-			if (e.button !== 0 || modalOpen || overviewActive) return;
+			if (modalOpen || overviewActive) return;
+			if (e.button === 2 && engineRef.current?.getWeaponState().equipped) {
+				e.preventDefault();
+				engineRef.current.setWeaponAiming(true);
+				return;
+			}
+			if (e.button !== 0) return;
 			if (document.pointerLockElement && engineRef.current?.getWeaponState().equipped) {
 				triggerWeaponAttack();
 			}
+		};
+
+		const onMouseUp = (e: MouseEvent) => {
+			if (e.button === 2) {
+				engineRef.current?.setWeaponAiming(false);
+			}
+		};
+
+		const onContextMenu = (e: MouseEvent) => {
+			if (!modalOpen && !overviewActive && engineRef.current?.getWeaponState().equipped) {
+				e.preventDefault();
+			}
+		};
+
+		const onWheel = (e: WheelEvent) => {
+			if (modalOpen || overviewActive) return;
+			const st = engineRef.current?.getWeaponState();
+			if (!st || st.inventory.length === 0) return;
+			const cycle: Array<WeaponKind | null> = [null, ...st.inventory];
+			const curIdx = Math.max(0, cycle.indexOf(st.equipped));
+			const delta = e.deltaY > 0 ? 1 : -1;
+			const next = cycle[(curIdx + delta + cycle.length) % cycle.length]!;
+			engineRef.current?.equipWeapon(next);
+			syncWeapons();
 		};
 
 		const onKey = (e: KeyboardEvent) => {
@@ -629,6 +735,7 @@ export function OfficeApp() {
 				setIntercomOpen(false);
 				setManagerWebUiOpen(false);
 				setQuickJumpOpen(false);
+				setProveModal(null);
 				engineRef.current?.player.exitLean();
 				return;
 			}
@@ -733,11 +840,17 @@ export function OfficeApp() {
 		};
 		window.addEventListener("keydown", onKey);
 		window.addEventListener("mousedown", onMouseDown);
+		window.addEventListener("mouseup", onMouseUp);
+		window.addEventListener("contextmenu", onContextMenu);
+		window.addEventListener("wheel", onWheel, { passive: true });
 		return () => {
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("mousedown", onMouseDown);
+			window.removeEventListener("mouseup", onMouseUp);
+			window.removeEventListener("contextmenu", onContextMenu);
+			window.removeEventListener("wheel", onWheel);
 		};
-	}, [callRoomMeeting, flashToast, jumpToNextAlert, mapOpen, modalOpen, overviewActive, scheduleUndoableSever, syncWeapons, toggleOverview]);
+	}, [callRoomMeeting, flashToast, jumpToNextAlert, mapOpen, modalOpen, overviewActive, scheduleUndoableSever, speakAgentText, syncWeapons, toggleOverview]);
 
 	const focusedAgent =
 		(focus.kind === "agent" || focus.kind === "folder") && focus.agentId
@@ -753,12 +866,12 @@ export function OfficeApp() {
 	const layout = engineRef.current?.getFloorLayout() ?? null;
 	const projectNames = [...new Set(agents.map((a) => a.project))];
 
-	const voiceTarget = resolveVoiceTarget();
+	const voiceAudience = resolveVoiceAudience();
 	const voiceTargetLabel = meeting?.active
 		? `CONFERENCE (${meeting.projectName.toUpperCase()})`
-		: voiceTarget
-			? `${voiceTarget.label}${voiceTarget.dist !== null ? ` (${voiceTarget.dist.toFixed(1)}m)` : ""}`
-			: "OUT OF EARSHOT — WALK CLOSER";
+		: voiceAudience.direct
+			? `DIRECT: ${voiceAudience.direct.label}${voiceAudience.direct.dist !== null ? ` (${voiceAudience.direct.dist.toFixed(1)}m)` : ""}${voiceAudience.overhearers.length > 0 ? ` · +${voiceAudience.overhearers.length} NEARBY` : ""}`
+			: "LOOK AT AN AGENT TO SPEAK";
 
 	const handleToggleMute = () => {
 		const next = !muted;
@@ -792,7 +905,7 @@ export function OfficeApp() {
 			{loading && (
 				<div className="office-loading">
 					<div className="lumon-mark" />
-					<h1>PULSAR OFFICE</h1>
+					<h1>OPERATIONS FLOOR</h1>
 					<div className="office-loading-bar">
 						<div className="office-loading-fill" style={{ width: `${loadPct}%` }} />
 					</div>
@@ -827,6 +940,7 @@ export function OfficeApp() {
 					pointerLocked={pointerLocked}
 					equippedWeapon={equippedWeapon}
 					weaponInventory={weaponInventory}
+					hitmarker={hitmarker}
 					statusToast={statusToast}
 					pendingSever={pendingSever}
 					onUndoSever={clearPendingSever}
@@ -840,7 +954,17 @@ export function OfficeApp() {
 					onOpenIntercom={() => setIntercomOpen(true)}
 					onOpenManagerWebUi={() => setManagerWebUiOpen(true)}
 					onCallRoomMeeting={callRoomMeeting}
-					onApproveAgent={(id, ok) => void bridgeRef.current?.approve(id, ok)}
+					onApproveAgent={handleApproveAgent}
+					humanVerified={humanVerified}
+					onOpenVerify={() =>
+						setProveModal({
+							reason: "Confirm your identity with your device passkey to authorize real approvals and stop agents.",
+							onSuccess: () => {
+								setProveModal(null);
+								flashToast("HUMAN IDENTITY VERIFIED");
+							},
+						})
+					}
 					onPickupWeapon={(kind) => {
 						engineRef.current?.pickupWeapon(kind);
 						syncWeapons();
@@ -890,7 +1014,7 @@ export function OfficeApp() {
 						engineRef.current?.player.exitLean();
 					}}
 					onSend={(text) => handleTalkOrFire(inspectedAgent.id, text)}
-					onApprove={(ok) => void bridgeRef.current?.approve(inspectedAgent.id, ok)}
+					onApprove={(ok) => handleApproveAgent(inspectedAgent.id, ok)}
 					onKill={() => handleKill(inspectedAgent)}
 					onVoiceTalk={handleToggleVoice}
 				/>
@@ -900,7 +1024,7 @@ export function OfficeApp() {
 				<HireModal
 					deskKey={hireTarget.deskKey}
 					defaultCwd={hireRoom?.cwd ?? ""}
-					roomName={hireRoom?.displayName ?? "PULSAR"}
+					roomName={hireRoom?.displayName ?? "GENERAL"}
 					onClose={() => setHireTarget(null)}
 					onHire={handleHire}
 				/>
@@ -997,6 +1121,18 @@ export function OfficeApp() {
 					onInspectAgent={(id) => setInspectAgentId(id)}
 					onKillAgent={handleKill}
 					onClose={() => setManagerWebUiOpen(false)}
+				/>
+			)}
+
+			{proveModal && (
+				<ProveHumanModal
+					reason={proveModal.reason}
+					verified={humanVerified}
+					onSuccess={() => {
+						if (proveModal.onSuccess) proveModal.onSuccess();
+						else setProveModal(null);
+					}}
+					onClose={() => setProveModal(null)}
 				/>
 			)}
 		</div>
