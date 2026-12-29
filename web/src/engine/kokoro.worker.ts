@@ -11,16 +11,18 @@ type WorkerIn =
 	| { type: "init"; ortBaseUrl: string }
 	| { type: "generate"; id: number; text: string; voice: string; speed?: number };
 
-async function hasWebGpu(): Promise<boolean> {
+async function hasWebGpu(): Promise<{ ok: boolean; f16: boolean }> {
 	try {
 		const nav = self.navigator as unknown as {
-			gpu?: { requestAdapter?: () => Promise<unknown | null> };
+			gpu?: { requestAdapter?: () => Promise<{ features?: { has?: (name: string) => boolean } } | null> };
 		};
-		if (!nav?.gpu?.requestAdapter) return false;
+		if (!nav?.gpu?.requestAdapter) return { ok: false, f16: false };
 		const adapter = await nav.gpu.requestAdapter();
-		return Boolean(adapter);
+		if (!adapter) return { ok: false, f16: false };
+		const f16 = Boolean(adapter.features?.has?.("shader-f16"));
+		return { ok: true, f16 };
 	} catch {
-		return false;
+		return { ok: false, f16: false };
 	}
 }
 
@@ -46,7 +48,7 @@ async function initModel(ortBaseUrl: string): Promise<void> {
 		}
 	};
 
-	const tryLoad = async (device: "webgpu" | "wasm", dtype: "fp32" | "q8" | "q4f16") => {
+	const tryLoad = async (device: "webgpu" | "wasm", dtype: "fp32" | "fp16" | "q8" | "q4f16") => {
 		activeBackend = device;
 		self.postMessage({
 			type: "status",
@@ -63,11 +65,24 @@ async function initModel(ortBaseUrl: string): Promise<void> {
 	};
 
 	try {
-		if (await hasWebGpu()) {
-			try {
-				tts = await tryLoad("webgpu", "fp32");
-			} catch {
-				tts = await tryLoad("wasm", "q8");
+		const gpu = await hasWebGpu();
+		if (gpu.ok) {
+			if (gpu.f16) {
+				try {
+					tts = await tryLoad("webgpu", "fp16");
+				} catch {
+					try {
+						tts = await tryLoad("webgpu", "fp32");
+					} catch {
+						tts = await tryLoad("wasm", "q8");
+					}
+				}
+			} else {
+				try {
+					tts = await tryLoad("webgpu", "fp32");
+				} catch {
+					tts = await tryLoad("wasm", "q8");
+				}
 			}
 		} else {
 			tts = await tryLoad("wasm", "q8");

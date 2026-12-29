@@ -531,27 +531,6 @@ export class VoiceController {
 		}
 	}
 
-	private speakBrowserFallback(text: string, voiceId: string, rate = 1.0, pitch = 1.0, volumeScale = 1.0): Promise<void> {
-		return new Promise((resolve) => {
-			if (typeof speechSynthesis === "undefined" || volumeScale <= 0.05) {
-				resolve();
-				return;
-			}
-			const u = new SpeechSynthesisUtterance(text);
-			const voices = speechSynthesis.getVoices();
-			const match = voices.find((v) =>
-				v.name.toLowerCase().includes(voiceId.toLowerCase().split(" ")[0] ?? ""),
-			);
-			if (match) u.voice = match;
-			u.rate = Math.max(0.85, Math.min(1.25, rate));
-			u.pitch = Math.max(0.85, Math.min(1.2, pitch));
-			u.volume = Math.max(0, Math.min(1, 0.55 * volumeScale));
-			u.onend = () => resolve();
-			u.onerror = () => resolve();
-			speechSynthesis.speak(u);
-		});
-	}
-
 	private async synthItem(
 		item: { text: string; voiceId: string; rate?: number },
 	): Promise<{ kind: "pcm"; pcm: Float32Array; sampleRate: number } | { kind: "bytes"; bytes: ArrayBuffer } | null> {
@@ -600,8 +579,19 @@ export class VoiceController {
 			} else if (result?.kind === "bytes") {
 				await this.audio.playVoiceBuffer(item.agentId, item.pos, result.bytes, item.pitch ?? 1.0);
 			} else {
-				const scale = this.callbacks.getDistanceScale?.(item.agentId) ?? 1;
-				await this.speakBrowserFallback(item.text, item.voiceId, item.rate ?? 1.02, item.pitch ?? 1.0, scale);
+				// Never play robotic browser speechSynthesis — hold subtitle silently until neural TTS is ready.
+				const holdMs = Math.min(2600, Math.max(1200, item.text.length * 32));
+				await new Promise<void>((resolve) => {
+					const t = setTimeout(resolve, holdMs);
+					const poll = setInterval(() => {
+						if (seq !== this.speakSeq) {
+							clearTimeout(t);
+							clearInterval(poll);
+							resolve();
+						}
+					}, 120);
+					setTimeout(() => clearInterval(poll), holdMs + 40);
+				});
 			}
 		}
 
