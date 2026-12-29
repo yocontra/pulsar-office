@@ -6,6 +6,7 @@ import {
 	buildMessageTubeSpline,
 	findRoomContaining,
 	isInsideBossOffice,
+	isInsideConferenceRoom,
 	isInsideWeaponsRoom,
 	isOccludedByWall,
 	PLAYER_RADIUS,
@@ -114,5 +115,15 @@ describe("FloorLayout", () => {
 		expect(isInsideWeaponsRoom(layout, 0, 0)).toBe(false);
 		expect(layout.bounds.minX).toBeLessThanOrEqual(w.minX);
 		expect(layout.lobby.fleetBoardYaw).toBe(0);
+	});
+
+	it("builds Conference Room at North end of corridor with 8 seat slots", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "PULSAR", "busy")]);
+		const c = layout.conferenceRoom;
+		expect(c.maxZ).toBeLessThan(layout.corridor.minZ);
+		expect(c.seatSlots.length).toBe(8);
+		expect(isInsideConferenceRoom(layout, c.center.x, c.center.z)).toBe(true);
+		expect(isInsideConferenceRoom(layout, 0, 0)).toBe(false);
+		expect(layout.bounds.minZ).toBeLessThanOrEqual(c.minZ);
 	});
 });

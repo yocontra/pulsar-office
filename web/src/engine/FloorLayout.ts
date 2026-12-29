@@ -139,6 +139,22 @@ export interface BossOfficeSpec {
 	vantageLookAt: Vec3;
 }
 
+export interface ConferenceRoomSpec {
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	ceilingY: number;
+	center: Vec3;
+	door: DoorSpec;
+	tablePos: Vec3;
+	whiteboardPos: Vec3;
+	managerSeatPos: Vec3;
+	seatSlots: Array<{ pos: Vec3; facingYaw: number }>;
+	vantagePos: Vec3;
+	vantageLookAt: Vec3;
+}
+
 export interface FloorLayout {
 	lobby: {
 		minX: number;
@@ -155,6 +171,7 @@ export interface FloorLayout {
 	};
 	bossOffice: BossOfficeSpec;
 	weaponsRoom: WeaponsRoomSpec;
+	conferenceRoom: ConferenceRoomSpec;
 	corridor: {
 		minX: number;
 		maxX: number;
@@ -241,7 +258,7 @@ export function buildFloorLayout(
 	const corrHalfX = CORRIDOR_WIDTH * 0.5; // 1.5 m -> 3.0 m wide corridor
 	const corrStartZ = lobbyMinZ; // Corridor runs north (-Z) from lobby
 
-	const roomSpacingZ = 14.2; // Center-to-center along corridor per row (west/east pair)
+	const roomSpacingZ = 12.6; // Compact spacing cuts walking tax while leaving clean 1.2m separation between wings
 	const rooms: RoomSpec[] = [];
 	const desksByKey = new Map<string, DeskSlot>();
 	const desksByAgent = new Map<string, DeskSlot>();
@@ -491,8 +508,79 @@ export function buildFloorLayout(
 		}
 	}
 
-	// Far North dead-end wall of corridor
-	addWall(walls, colliders, 0, corrEndZ - WALL_THICKNESS / 2, CORRIDOR_WIDTH + WALL_THICKNESS * 2, CORRIDOR_CEILING_Y, WALL_THICKNESS, "corridor");
+	// Far North corridor wall split around double-wide Conference Room doorway (x in [-0.9, 0.9])
+	const confDoorW = 1.8;
+	const confShoulderW = (CORRIDOR_WIDTH + WALL_THICKNESS * 2 - confDoorW) * 0.5;
+	addWall(walls, colliders, -(confDoorW * 0.5 + confShoulderW * 0.5), corrEndZ - WALL_THICKNESS / 2, confShoulderW, CORRIDOR_CEILING_Y, WALL_THICKNESS, "corridor");
+	addWall(walls, colliders, confDoorW * 0.5 + confShoulderW * 0.5, corrEndZ - WALL_THICKNESS / 2, confShoulderW, CORRIDOR_CEILING_Y, WALL_THICKNESS, "corridor");
+	walls.push({
+		cx: 0,
+		cz: corrEndZ - WALL_THICKNESS / 2,
+		width: confDoorW + 0.04,
+		height: CORRIDOR_CEILING_Y - DOOR_HEIGHT,
+		depth: WALL_THICKNESS,
+		kind: "corridor",
+	});
+
+	// --- Severance Conference Room at North end of Severed Corridor ---
+	const confMaxZ = corrEndZ - WALL_THICKNESS;
+	const confMinZ = confMaxZ - 9.2;
+	const confMinX = -5.6;
+	const confMaxX = 5.6;
+	const confCenterZ = (confMinZ + confMaxZ) * 0.5;
+	const confCeilingY = 3.25;
+	const confSideWingW = (confMaxX - confMinX - CORRIDOR_WIDTH) * 0.5;
+	addWall(walls, colliders, confMinX - WALL_THICKNESS / 2, confCenterZ, WALL_THICKNESS, confCeilingY, confMaxZ - confMinZ + WALL_THICKNESS * 2, "room");
+	addWall(walls, colliders, confMaxX + WALL_THICKNESS / 2, confCenterZ, WALL_THICKNESS, confCeilingY, confMaxZ - confMinZ + WALL_THICKNESS * 2, "room");
+	addWall(walls, colliders, 0, confMinZ - WALL_THICKNESS / 2, confMaxX - confMinX + WALL_THICKNESS * 2, confCeilingY, WALL_THICKNESS, "room");
+	// South flanking shoulders inside Conference Room outside corridor width
+	addWall(walls, colliders, confMinX + confSideWingW * 0.5, confMaxZ + WALL_THICKNESS / 2, confSideWingW, confCeilingY, WALL_THICKNESS, "room");
+	addWall(walls, colliders, confMaxX - confSideWingW * 0.5, confMaxZ + WALL_THICKNESS / 2, confSideWingW, confCeilingY, WALL_THICKNESS, "room");
+	// Boardroom table collider
+	colliders.push({
+		minX: -1.05,
+		maxX: 1.05,
+		minZ: confCenterZ - 2.3,
+		maxZ: confCenterZ + 2.3,
+		label: "conference-table",
+	});
+	// 8 seated conference slots around the walnut boardroom table (agents sit in 0..6, manager vantage faces North)
+	const confSeatSlots: Array<{ pos: Vec3; facingYaw: number }> = [
+		{ pos: { x: -1.48, y: 0, z: confCenterZ + 1.15 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.48, y: 0, z: confCenterZ + 1.15 }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: -1.48, y: 0, z: confCenterZ }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.48, y: 0, z: confCenterZ }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: -1.48, y: 0, z: confCenterZ - 1.15 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.48, y: 0, z: confCenterZ - 1.15 }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: 0, y: 0, z: confCenterZ - 2.85 }, facingYaw: 0 },
+		{ pos: { x: 0, y: 0, z: confCenterZ + 2.85 }, facingYaw: Math.PI },
+	];
+	const conferenceRoom: ConferenceRoomSpec = {
+		minX: confMinX,
+		maxX: confMaxX,
+		minZ: confMinZ,
+		maxZ: confMaxZ,
+		ceilingY: confCeilingY,
+		center: { x: 0, y: 0, z: confCenterZ },
+		door: {
+			roomId: "conference-room",
+			project: "CONFERENCE ROOM",
+			pos: { x: 0, y: 0, z: corrEndZ },
+			normalX: 0,
+			normalZ: 1,
+			yaw: 0,
+			width: confDoorW,
+			height: DOOR_HEIGHT,
+			signPos: { x: 0, y: 2.58, z: corrEndZ + 0.06 },
+			approachPos: { x: 0, y: 0, z: corrEndZ + 2.2 },
+		},
+		tablePos: { x: 0, y: 0, z: confCenterZ },
+		whiteboardPos: { x: 0, y: 1.88, z: confMinZ + 0.08 },
+		managerSeatPos: { x: 0, y: 0, z: confCenterZ + 3.05 },
+		seatSlots: confSeatSlots,
+		vantagePos: { x: 0, y: 0, z: confMaxZ - 1.15 },
+		vantageLookAt: { x: 0, y: 1.05, z: confCenterZ - 1.6 },
+	};
 
 	// Lobby walls (10.4m wide x 10m deep, opening north to corridor, west to Weapons Room & east to Boss's Office!)
 	const lobbyWallH = 3.4;
@@ -683,6 +771,7 @@ export function buildFloorLayout(
 		},
 		bossOffice,
 		weaponsRoom,
+		conferenceRoom,
 		corridor: {
 			minX: -corrHalfX,
 			maxX: corrHalfX,
@@ -698,7 +787,7 @@ export function buildFloorLayout(
 		walls,
 		tubeManifoldY: TUBE_Y,
 		tubeSpine,
-		bounds: { minX, maxX, minZ: corrEndZ, maxZ: lobbyMaxZ },
+		bounds: { minX, maxX, minZ: confMinZ, maxZ: lobbyMaxZ },
 	};
 }
 
@@ -835,6 +924,11 @@ export function isInsideBossOffice(layout: FloorLayout, x: number, z: number): b
 export function isInsideWeaponsRoom(layout: FloorLayout, x: number, z: number): boolean {
 	const w = layout.weaponsRoom;
 	return x >= w.minX && x <= w.maxX && z >= w.minZ && z <= w.maxZ;
+}
+
+export function isInsideConferenceRoom(layout: FloorLayout, x: number, z: number): boolean {
+	const c = layout.conferenceRoom;
+	return x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ;
 }
 
 /**

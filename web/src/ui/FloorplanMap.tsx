@@ -1,27 +1,35 @@
-import type { OfficeAgent } from "../../../src/shared/types.ts";
-import type { FloorLayout } from "../engine/FloorLayout.ts";
+import type { HandoffLink, OfficeAgent } from "../../../src/shared/types.ts";
+import type { FloorLayout, RoomSpec } from "../engine/FloorLayout.ts";
 
 interface FloorplanMapProps {
 	layout: FloorLayout;
 	agents: OfficeAgent[];
+	handoffs?: HandoffLink[];
 	agentPositions?: Array<{ agentId: string; x: number; z: number; locomotion: string }>;
 	playerPos: { x: number; z: number };
 	onTeleportLobby: () => void;
 	onTeleportBoss: () => void;
 	onTeleportWeaponsRoom: () => void;
+	onTeleportConference: () => void;
 	onTeleportRoom: (roomId: string) => void;
+	onTeleportAgent: (agentId: string) => void;
+	onCallMeeting: (room: RoomSpec) => void;
 	onClose: () => void;
 }
 
 export function FloorplanMap({
 	layout,
 	agents,
+	handoffs = [],
 	agentPositions = [],
 	playerPos,
 	onTeleportLobby,
 	onTeleportBoss,
 	onTeleportWeaponsRoom,
+	onTeleportConference,
 	onTeleportRoom,
+	onTeleportAgent,
+	onCallMeeting,
 	onClose,
 }: FloorplanMapProps) {
 	const pad = 3.5;
@@ -39,12 +47,12 @@ export function FloorplanMap({
 		<div className="modal-backdrop" onClick={onClose}>
 			<div
 				className="lumon-panel"
-				style={{ width: "min(820px, 95vw)" }}
+				style={{ width: "min(860px, 95vw)" }}
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="lumon-panel-head">
 					<span className="lumon-panel-title">
-						Lumon Severed Floor Directory · Click Any Wing to Fast-Travel
+						Severed Floor Radar · Click Any Room or Agent Dot to Jump
 					</span>
 					<button type="button" className="lumon-btn is-ghost" onClick={onClose}>
 						TAB CLOSE
@@ -57,6 +65,30 @@ export function FloorplanMap({
 						role="img"
 						aria-label="Office floorplan map"
 					>
+						{/* Conference Room at North end of corridor */}
+						<g className="floorplan-room" onClick={onTeleportConference}>
+							<rect
+								x={toX(layout.conferenceRoom.minX)}
+								y={toY(layout.conferenceRoom.minZ)}
+								width={layout.conferenceRoom.maxX - layout.conferenceRoom.minX}
+								height={layout.conferenceRoom.maxZ - layout.conferenceRoom.minZ}
+								fill="#103028"
+								stroke="#5ef2c2"
+								strokeWidth={0.2}
+							/>
+							<text
+								x={toX(layout.conferenceRoom.center.x)}
+								y={toY(layout.conferenceRoom.center.z + 0.25)}
+								textAnchor="middle"
+								fill="#d8f8ed"
+								fontSize={0.95}
+								fontFamily="SF Mono, monospace"
+								fontWeight={700}
+							>
+								CONFERENCE ROOM
+							</text>
+						</g>
+
 						{/* Corridor spine */}
 						<rect
 							x={toX(layout.corridor.minX)}
@@ -94,43 +126,73 @@ export function FloorplanMap({
 
 						{/* Project rooms */}
 						{layout.rooms.map((r) => (
-							<g
-								key={r.id}
-								className="floorplan-room"
-								onClick={() => onTeleportRoom(r.id)}
-							>
-								<rect
-									x={toX(r.minX)}
-									y={toY(r.minZ)}
-									width={r.maxX - r.minX}
-									height={r.maxZ - r.minZ}
-									fill={r.hasAlert ? "#3d0810" : "#0e3d28"}
-									stroke={r.hasAlert ? "#ff2e42" : "#5ef2c2"}
-									strokeWidth={r.hasAlert ? 0.24 : 0.14}
-								/>
-								<text
-									x={toX(r.center.x)}
-									y={toY(r.minZ + 1.5)}
-									textAnchor="middle"
-									fill={r.hasAlert ? "#ffc8ce" : "#d8f8ed"}
-									fontSize={0.95}
-									fontFamily="SF Mono, monospace"
-									fontWeight={700}
-								>
-									{r.displayName}
-								</text>
-								<text
-									x={toX(r.center.x)}
-									y={toY(r.maxZ - 0.8)}
-									textAnchor="middle"
-									fill={r.hasAlert ? "#ff6e7b" : "#7ad4b8"}
-									fontSize={0.62}
-									fontFamily="SF Mono, monospace"
-								>
-									{r.agentCount}/{r.desks.length} DESKS
-									{r.hasAlert ? ` · ! ${r.alertCount} ALERT` : ""}
-								</text>
-								{/* Agent dots inside room */}
+							<g key={r.id}>
+								<g className="floorplan-room" onClick={() => onTeleportRoom(r.id)}>
+									<rect
+										x={toX(r.minX)}
+										y={toY(r.minZ)}
+										width={r.maxX - r.minX}
+										height={r.maxZ - r.minZ}
+										fill={r.hasAlert ? "#3d0810" : "#0e3d28"}
+										stroke={r.hasAlert ? "#ff2e42" : "#5ef2c2"}
+										strokeWidth={r.hasAlert ? 0.24 : 0.14}
+									/>
+									<text
+										x={toX(r.center.x)}
+										y={toY(r.minZ + 1.5)}
+										textAnchor="middle"
+										fill={r.hasAlert ? "#ffc8ce" : "#d8f8ed"}
+										fontSize={0.95}
+										fontFamily="SF Mono, monospace"
+										fontWeight={700}
+									>
+										{r.displayName}
+									</text>
+									<text
+										x={toX(r.center.x)}
+										y={toY(r.maxZ - 0.8)}
+										textAnchor="middle"
+										fill={r.hasAlert ? "#ff6e7b" : "#7ad4b8"}
+										fontSize={0.6}
+										fontFamily="SF Mono, monospace"
+									>
+										{r.agentCount}/{r.desks.length} DESKS
+										{r.hasAlert ? ` · ! ${r.alertCount} ALERT` : ""}
+									</text>
+								</g>
+								{/* Call Meeting chip */}
+								{r.agentCount > 0 && (
+									<g
+										className="floorplan-room"
+										onClick={(e) => {
+											e.stopPropagation();
+											onCallMeeting(r);
+										}}
+									>
+										<rect
+											x={toX(r.center.x - 2.3)}
+											y={toY(r.minZ + 2.1)}
+											width={4.6}
+											height={1.15}
+											rx={0.2}
+											fill="rgba(16, 62, 50, 0.9)"
+											stroke="#5ef2c2"
+											strokeWidth={0.08}
+										/>
+										<text
+											x={toX(r.center.x)}
+											y={toY(r.minZ + 2.86)}
+											textAnchor="middle"
+											fill="#d8f8ed"
+											fontSize={0.54}
+											fontFamily="SF Mono, monospace"
+											fontWeight={700}
+										>
+											CALL MEETING
+										</text>
+									</g>
+								)}
+								{/* Clickable agent dots inside room */}
 								{r.desks.map((d) => {
 									const a = d.agentId
 										? agents.find((it) => it.id === d.agentId)
@@ -141,7 +203,8 @@ export function FloorplanMap({
 											key={d.key}
 											cx={toX(d.seatPos.x)}
 											cy={toY(d.seatPos.z)}
-											r={0.34}
+											r={a ? 0.52 : 0.34}
+											style={{ cursor: a ? "pointer" : "default" }}
 											fill={
 												!a
 													? "rgba(180,220,206,0.22)"
@@ -151,13 +214,43 @@ export function FloorplanMap({
 															? "#5ef2c2"
 															: "#9ec8ba"
 											}
-										/>
+											stroke={a ? "#061411" : "none"}
+											strokeWidth={0.08}
+											onClick={(e) => {
+												if (!a) return;
+												e.stopPropagation();
+												onTeleportAgent(a.id);
+											}}
+										>
+											{a && (
+												<title>{`${a.name} (${a.status}) · ${a.branch ?? "main"} — ${a.needsYou?.detail ?? a.activity ?? ""}`}</title>
+											)}
+										</circle>
 									);
 								})}
 							</g>
 						))}
 
-						{/* Weapons Room / Severance Armory off West side of Lobby */}
+						{/* Live handoff / wait beams between desks */}
+						{handoffs.map((h, i) => {
+							const a = layout.desksByAgent.get(h.fromId);
+							const b = layout.desksByAgent.get(h.toId);
+							if (!a || !b) return null;
+							return (
+								<line
+									key={`hf-${i}`}
+									x1={toX(a.seatPos.x)}
+									y1={toY(a.seatPos.z)}
+									x2={toX(b.seatPos.x)}
+									y2={toY(b.seatPos.z)}
+									stroke="#ffbe5c"
+									strokeWidth={0.14}
+									strokeDasharray="0.45 0.3"
+								/>
+							);
+						})}
+
+						{/* Weapons Room / Severance Armory */}
 						<g className="floorplan-room" onClick={onTeleportWeaponsRoom}>
 							<rect
 								x={toX(layout.weaponsRoom.minX)}
@@ -227,11 +320,11 @@ export function FloorplanMap({
 							</text>
 						</g>
 
-						{/* Live moving agents overlay (shows walking to Boss & sprinting back!) */}
+						{/* Live moving agents overlay */}
 						{agentPositions.map((ap) => {
 							const a = agents.find((it) => it.id === ap.agentId);
 							if (!a) return null;
-							const moving = ap.locomotion === "walking-to-boss" || ap.locomotion === "sprinting-back";
+							const moving = ap.locomotion === "walking-to-boss" || ap.locomotion === "sprinting-back" || ap.locomotion === "in-meeting";
 							if (!moving && ap.locomotion !== "at-boss-desk") return null;
 							return (
 								<circle
@@ -239,10 +332,17 @@ export function FloorplanMap({
 									cx={toX(ap.x)}
 									cy={toY(ap.z)}
 									r={0.44}
+									style={{ cursor: "pointer" }}
 									fill={ap.locomotion === "sprinting-back" ? "#ffbe5c" : "#5ef2c2"}
 									stroke="#061411"
 									strokeWidth={0.12}
-								/>
+									onClick={(e) => {
+										e.stopPropagation();
+										onTeleportAgent(ap.agentId);
+									}}
+								>
+									<title>{`${a.name} (${ap.locomotion})`}</title>
+								</circle>
 							);
 						})}
 

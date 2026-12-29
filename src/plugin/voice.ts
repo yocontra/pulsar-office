@@ -21,6 +21,14 @@ const MACOS_VOICES: VoiceOption[] = [
 	{ id: "Tessa", label: "Tessa (ZA)", provider: "macos", gender: "female" },
 	{ id: "Fred", label: "Fred (US)", provider: "macos", gender: "male" },
 	{ id: "Eddy (English (US))", label: "Eddy (US)", provider: "macos", gender: "male" },
+	{ id: "Reed (English (US))", label: "Reed (US)", provider: "macos", gender: "male" },
+	{ id: "Rocko (English (US))", label: "Rocko (US)", provider: "macos", gender: "male" },
+	{ id: "Arthur", label: "Arthur (UK)", provider: "macos", gender: "male" },
+	{ id: "Ralph", label: "Ralph (US)", provider: "macos", gender: "male" },
+	{ id: "Flo (English (US))", label: "Flo (US)", provider: "macos", gender: "female" },
+	{ id: "Sandy (English (US))", label: "Sandy (US)", provider: "macos", gender: "female" },
+	{ id: "Shelley (English (US))", label: "Shelley (US)", provider: "macos", gender: "female" },
+	{ id: "Kathy", label: "Kathy (US)", provider: "macos", gender: "female" },
 ];
 
 const ALLOWED_MACOS_VOICE_SET = new Set(MACOS_VOICES.map((v) => v.id));
@@ -32,6 +40,10 @@ const OPENAI_VOICES: VoiceOption[] = [
 	{ id: "shimmer", label: "Shimmer", provider: "openai", gender: "female" },
 	{ id: "fable", label: "Fable", provider: "openai", gender: "male" },
 	{ id: "alloy", label: "Alloy", provider: "openai", gender: "female" },
+	{ id: "ash", label: "Ash", provider: "openai", gender: "male" },
+	{ id: "sage", label: "Sage", provider: "openai", gender: "female" },
+	{ id: "ballad", label: "Ballad", provider: "openai", gender: "male" },
+	{ id: "coral", label: "Coral", provider: "openai", gender: "female" },
 ];
 
 export const DEFAULT_MAX_VOICE_LEN = 420;

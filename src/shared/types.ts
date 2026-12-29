@@ -9,6 +9,37 @@ export interface OfficeAttention {
 	reason: "approval" | "asked" | "terminal";
 	since: number;
 	detail: string | null;
+	approvalId?: string;
+	tool?: string;
+}
+
+export interface HandoffLink {
+	fromId: string;
+	toId: string;
+	at: number;
+	reason: string;
+}
+
+export interface MeetingMessage {
+	id: string;
+	speakerId: string; // agentId or "operator"
+	speakerName: string;
+	body: string;
+	at: number;
+	interrupted?: boolean;
+}
+
+export interface MeetingState {
+	active: boolean;
+	projectId: string;
+	projectName: string;
+	agenda: string;
+	participantIds: string[];
+	speakingAgentId: string | null;
+	interruptedByOperator: boolean;
+	messages: MeetingMessage[];
+	round: number;
+	maxAutoRounds: number;
 }
 
 export type WorkCategory = "perf" | "gameplay" | "assets" | "code" | "general";
@@ -70,6 +101,13 @@ export interface BossFolderItem {
 	pickedUp: boolean;
 }
 
+export interface OfficeSubagentItem {
+	id: string;
+	role: string;
+	label: string;
+	status: "running" | "idle" | "done";
+}
+
 export interface OfficeAgent {
 	id: string;
 	name: string;
@@ -83,8 +121,12 @@ export interface OfficeAgent {
 	lastSeen: number;
 	needsYou: OfficeAttention | null;
 	subagentsRunning: number;
+	subagents?: OfficeSubagentItem[];
 	avatarIndex: number;
 	voiceId: string;
+	voiceRate?: number;
+	voicePitch?: number;
+	appearanceSeed?: number;
 	deskKey?: string;
 	workBoard?: AgentWorkBoard;
 	taskDoneAt?: number;
@@ -127,6 +169,8 @@ export interface OfficeStateSnapshot {
 	agents: OfficeAgent[];
 	messages: OfficeMessageEvent[];
 	bossFolders: BossFolderItem[];
+	handoffs: HandoffLink[];
+	meeting: MeetingState | null;
 	layout: OfficeLayoutData;
 	voice: VoiceCapabilities;
 	updatedAt: number;
@@ -144,9 +188,11 @@ export interface SpawnDeskRequest {
 }
 
 export interface TalkRequest {
-	agentId: string;
+	agentId?: string;
 	body: string;
 	priority?: "urgent" | "normal" | "fyi";
+	scope?: "agent" | "project" | "all";
+	project?: string;
 }
 
 export interface TtsRequest {

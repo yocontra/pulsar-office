@@ -1,5 +1,7 @@
 import type {
 	BossFolderItem,
+	HandoffLink,
+	MeetingState,
 	OfficeAgent,
 	OfficeMessageEvent,
 	OfficeStateSnapshot,
@@ -22,8 +24,15 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 2,
+		subagents: [
+			{ id: "sub-1", role: "Researcher", label: "Auditing plugin kernel hooks", status: "running" },
+			{ id: "sub-2", role: "Benchmarker", label: "Running dispatch throughput tests", status: "running" },
+		],
 		avatarIndex: 0,
 		voiceId: "Daniel",
+		voiceRate: 1.01,
+		voicePitch: 0.96,
+		appearanceSeed: 101,
 		workBoard: {
 			agentId: "demo-mark",
 			updatedAt: now,
@@ -79,6 +88,9 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		subagentsRunning: 0,
 		avatarIndex: 1,
 		voiceId: "Samantha",
+		voiceRate: 1.05,
+		voicePitch: 1.03,
+		appearanceSeed: 202,
 		workBoard: {
 			agentId: "demo-helly",
 			updatedAt: now,
@@ -115,6 +127,9 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		subagentsRunning: 1,
 		avatarIndex: 2,
 		voiceId: "Rishi",
+		voiceRate: 0.95,
+		voicePitch: 0.94,
+		appearanceSeed: 303,
 		workBoard: {
 			agentId: "demo-irving",
 			updatedAt: now,
@@ -402,6 +417,12 @@ const DEMO_CHAT: Array<[string, string, string, "urgent" | "normal" | "fyi"]> = 
 export class DemoSimulator {
 	private agents: OfficeAgent[] = structuredClone(INITIAL_AGENTS);
 	private bossFolders: BossFolderItem[] = structuredClone(INITIAL_FOLDERS);
+	private handoffs: HandoffLink[] = [
+		{ fromId: "demo-mark", toId: "demo-helly", at: now - 15_000, reason: "Waiting on CSP approval" },
+	];
+	private meeting: MeetingState | null = null;
+	private meetingTimer: ReturnType<typeof setTimeout> | null = null;
+	private meetingListeners = new Set<(m: MeetingState | null) => void>();
 	private messages: OfficeMessageEvent[] = [];
 	private transcripts = new Map<string, string[]>(
 		Object.entries(TRANSCRIPT_SNIPPETS).map(([k, v]) => [k, [...v]]),
@@ -483,6 +504,8 @@ export class DemoSimulator {
 			agents: structuredClone(this.agents),
 			messages: [...this.messages],
 			bossFolders: structuredClone(this.bossFolders),
+			handoffs: [...this.handoffs],
+			meeting: this.meeting,
 			layout: { desks: {} },
 			voice: {
 				ttsProvider: "browser",
@@ -508,6 +531,94 @@ export class DemoSimulator {
 	onMessage(fn: (msg: OfficeMessageEvent) => void): () => void {
 		this.msgListeners.add(fn);
 		return () => this.msgListeners.delete(fn);
+	}
+
+	onMeeting(fn: (m: MeetingState | null) => void): () => void {
+		this.meetingListeners.add(fn);
+		return () => this.meetingListeners.delete(fn);
+	}
+
+	private emitMeeting(): void {
+		const copy = this.meeting ? { ...this.meeting, messages: [...this.meeting.messages] } : null;
+		for (const fn of this.meetingListeners) fn(copy);
+	}
+
+	dismissFolder(agentId: string): void {
+		this.bossFolders = this.bossFolders.filter((f) => f.agentId !== agentId);
+		this.emitSnapshot();
+	}
+
+	startMeeting(projectId: string, projectName: string, agenda: string, participantIds: string[]): MeetingState {
+		if (this.meetingTimer) clearTimeout(this.meetingTimer);
+		this.meeting = {
+			active: true,
+			projectId,
+			projectName,
+			agenda: agenda.trim() || `Sync on ${projectName}`,
+			participantIds,
+			speakingAgentId: null,
+			interruptedByOperator: false,
+			messages: [],
+			round: 0,
+			maxAutoRounds: 6,
+		};
+		this.emitMeeting();
+		this.meetingTimer = setTimeout(() => this.advanceMeetingTurn(), 600);
+		return this.meeting;
+	}
+
+	advanceMeetingTurn(): void {
+		if (!this.meeting || !this.meeting.active) return;
+		if (this.meeting.round >= this.meeting.maxAutoRounds) return;
+		const ids = this.meeting.participantIds;
+		if (ids.length === 0) return;
+		const speakerId = ids[this.meeting.round % ids.length]!;
+		const speaker = this.agents.find((a) => a.id === speakerId);
+		if (!speaker) return;
+		const prev = this.meeting.messages[this.meeting.messages.length - 1];
+		const line = prev
+			? prev.speakerId === "operator"
+				? `Got it, manager. On "${prev.body.slice(0, 48)}", I'm updating ${speaker.branch ?? "main"} now.`
+				: `Building on ${prev.speakerName}'s point — ${speaker.workBoard?.summary ?? speaker.activity ?? "my checks are clean"}.`
+			: `${speaker.workBoard?.summary ?? speaker.activity ?? "Ready to sync"}. What do you think team?`;
+		this.meeting.messages.push({
+			id: `dmtg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+			speakerId: speaker.id,
+			speakerName: speaker.name,
+			body: line,
+			at: Date.now(),
+		});
+		this.meeting.speakingAgentId = speaker.id;
+		this.meeting.interruptedByOperator = false;
+		this.meeting.round += 1;
+		this.emitMeeting();
+	}
+
+	interruptMeeting(text: string, interrupted: boolean): MeetingState | null {
+		if (!this.meeting || !this.meeting.active) return null;
+		if (this.meetingTimer) clearTimeout(this.meetingTimer);
+		this.meeting.messages.push({
+			id: `dmtg-op-${Date.now()}`,
+			speakerId: "operator",
+			speakerName: "Manager",
+			body: text,
+			at: Date.now(),
+			...(interrupted ? { interrupted: true } : {}),
+		});
+		this.meeting.speakingAgentId = null;
+		this.meeting.interruptedByOperator = interrupted;
+		this.meeting.round = 0;
+		this.emitMeeting();
+		this.meetingTimer = setTimeout(() => this.advanceMeetingTurn(), 650);
+		return this.meeting;
+	}
+
+	endMeeting(): void {
+		if (this.meetingTimer) clearTimeout(this.meetingTimer);
+		if (!this.meeting) return;
+		const ended = { ...this.meeting, active: false, speakingAgentId: null };
+		this.meeting = null;
+		for (const fn of this.meetingListeners) fn(ended);
 	}
 
 	private emitSnapshot(): void {

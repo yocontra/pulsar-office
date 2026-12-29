@@ -91,9 +91,26 @@ const CRT_FRAGMENT = /* glsl */ `
 	}
 `;
 
-// Cached live HTMLImageElement & looping HTMLVideoElement pools for real-time 3D CRT playback!
+// Cached live HTMLImageElement & looping HTMLVideoElement pools with LRU eviction for cache-busted CRT updates
+const MAX_MEDIA_CACHE = 24;
 const imgCache = new Map<string, HTMLImageElement>();
 const videoCache = new Map<string, HTMLVideoElement>();
+
+function touchCache<T>(map: Map<string, T>, key: string, val: T): void {
+	map.delete(key);
+	map.set(key, val);
+	if (map.size > MAX_MEDIA_CACHE) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) {
+			const v = map.get(oldest);
+			map.delete(oldest);
+			if (v instanceof HTMLVideoElement) {
+				v.pause();
+				v.src = "";
+			}
+		}
+	}
+}
 
 function getMediaImage(url: string): HTMLImageElement | null {
 	let img = imgCache.get(url);
@@ -101,8 +118,8 @@ function getMediaImage(url: string): HTMLImageElement | null {
 		img = new Image();
 		img.crossOrigin = "anonymous";
 		img.src = url;
-		imgCache.set(url, img);
 	}
+	touchCache(imgCache, url, img);
 	return img.complete && img.naturalWidth > 0 ? img : null;
 }
 
@@ -118,10 +135,10 @@ function getMediaVideo(url: string): HTMLVideoElement | null {
 		vid.autoplay = true;
 		vid.preload = "auto";
 		void vid.play().catch(() => {});
-		videoCache.set(url, vid);
 	} else if (vid.paused && vid.readyState >= 2) {
 		void vid.play().catch(() => {});
 	}
+	touchCache(videoCache, url, vid);
 	return vid.readyState >= 2 ? vid : null;
 }
 
@@ -377,12 +394,14 @@ function renderCrtCanvas(
 	ctx.textBaseline = "middle";
 	ctx.fillStyle = isAlert ? "#ffe2e5" : "#c8ffee";
 	ctx.font = '700 17px "SF Mono", Menlo, monospace';
-	ctx.fillText(`${agent.name.toUpperCase()} · ${agent.harness.toUpperCase()}`, 14, 21);
+	const branchTag = agent.branch ? ` [${agent.branch.slice(0, 14)}]` : "";
+	ctx.fillText(`${agent.name.toUpperCase()} · ${agent.harness.toUpperCase()}${branchTag}`, 14, 21);
 
+	const staleIdle = !isAlert && !isBusy && Date.now() - agent.lastSeen > 15 * 60 * 1000;
 	ctx.textAlign = "right";
-	ctx.fillStyle = isAlert ? "#ff5c6a" : isBusy ? "#66ffd0" : "#ffd166";
+	ctx.fillStyle = isAlert ? "#ff5c6a" : isBusy ? "#66ffd0" : staleIdle ? "#ff9f43" : "#ffd166";
 	ctx.fillText(
-		isAlert ? "! NEEDS YOU" : isBusy ? "● REFINING" : "✓ DONE / REPORT",
+		isAlert ? "! NEEDS YOU" : isBusy ? "● REFINING" : staleIdle ? "○ STALE 15M+" : "✓ DONE / REPORT",
 		w - 14,
 		21,
 	);

@@ -1,9 +1,13 @@
 import {
+	Check,
+	Eye,
 	Map as MapIcon,
 	Mic,
 	MicOff,
 	Monitor,
 	Radio,
+	Search,
+	Users,
 	Volume2,
 	VolumeX,
 	X,
@@ -16,11 +20,15 @@ import type { FocusTarget } from "../engine/PlayerController.ts";
 interface HudOverlayProps {
 	mode: "live" | "demo";
 	currentRoomLabel: string;
+	currentRoomId: string | null;
 	currentRoomHasAlert: boolean;
+	overviewActive: boolean;
 	focusTarget: FocusTarget;
 	focusedAgent: OfficeAgent | null;
 	alertAgents: OfficeAgent[];
+	voiceTargetLabel: string;
 	muted: boolean;
+	autoSpeakReplies: boolean;
 	listening: boolean;
 	interimTranscript: string;
 	speakingAgentName: string | null;
@@ -29,11 +37,19 @@ interface HudOverlayProps {
 	equippedWeapon: WeaponKind | null;
 	weaponInventory: WeaponKind[];
 	statusToast: string | null;
+	pendingSever: { agent: OfficeAgent; secondsLeft: number } | null;
+	onUndoSever: () => void;
+	onConfirmSeverNow: () => void;
 	onToggleMute: () => void;
+	onToggleAutoSpeak: () => void;
 	onToggleVoice: () => void;
+	onToggleOverview: () => void;
+	onOpenQuickJump: () => void;
 	onOpenMap: () => void;
 	onOpenIntercom: () => void;
 	onOpenManagerWebUi: () => void;
+	onCallRoomMeeting: (roomId: string) => void;
+	onApproveAgent: (agentId: string, approved: boolean) => void;
 	onPickupWeapon: (kind: WeaponKind) => void;
 	onEquipWeapon: (kind: WeaponKind | null) => void;
 	onInspectAgent: (agent: OfficeAgent) => void;
@@ -48,11 +64,15 @@ export function HudOverlay(props: HudOverlayProps) {
 	const {
 		mode,
 		currentRoomLabel,
+		currentRoomId,
 		currentRoomHasAlert,
+		overviewActive,
 		focusTarget,
 		focusedAgent,
 		alertAgents,
+		voiceTargetLabel,
 		muted,
+		autoSpeakReplies,
 		listening,
 		interimTranscript,
 		speakingAgentName,
@@ -61,6 +81,7 @@ export function HudOverlay(props: HudOverlayProps) {
 		equippedWeapon,
 		weaponInventory,
 		statusToast,
+		pendingSever,
 	} = props;
 
 	const focusedAlert = focusedAgent
@@ -69,32 +90,60 @@ export function HudOverlay(props: HudOverlayProps) {
 
 	return (
 		<div className="hud-layer">
-			{/* Center reticle */}
-			<div
-				className={`hud-reticle ${focusTarget.kind !== "none" ? "is-active" : ""} ${focusedAlert ? "is-alert" : ""}`}
-			/>
+			{/* Center reticle (hidden in overview cutaway mode) */}
+			{!overviewActive && (
+				<div
+					className={`hud-reticle ${focusTarget.kind !== "none" ? "is-active" : ""} ${focusedAlert ? "is-alert" : ""}`}
+				/>
+			)}
 
-			{/* Current location badge */}
+			{/* Current location badge + quick meeting trigger when inside a project wing */}
 			<div className={`hud-top-left ${currentRoomHasAlert ? "has-alert" : ""}`}>
 				<span className={`hud-dot ${currentRoomHasAlert ? "is-alert" : ""}`} />
 				<span>{currentRoomLabel}</span>
 				{mode === "demo" && <span className="hud-mode-pill">DEMO</span>}
 				{pointerLocked && <span style={{ opacity: 0.6 }}>ESC CURSOR</span>}
-			</div>
-
-			{/* Top-right compact controls */}
-			<div className="hud-top-right">
-				{currentRoomLabel === "BOSS'S OFFICE" && (
+				{currentRoomId && (
 					<button
 						type="button"
-						className="hud-icon-btn is-active"
-						onClick={props.onOpenManagerWebUi}
-						title="Open Embedded Pulsar Web UI"
+						className="hud-mini-btn"
+						onClick={() => props.onCallRoomMeeting(currentRoomId)}
+						title="Call all agents in this wing into the Conference Room [M]"
 					>
-						<Monitor size={14} />
-						<span>WEB UI</span>
+						<Users size={11} />
+						<span>MEETING [M]</span>
 					</button>
 				)}
+			</div>
+
+			{/* Top-right compact global controls (always accessible from anywhere!) */}
+			<div className="hud-top-right">
+				<button
+					type="button"
+					className="hud-icon-btn"
+					onClick={props.onOpenQuickJump}
+					title="Command Palette [Cmd/Ctrl+K]"
+				>
+					<Search size={14} />
+					<span>⌘K</span>
+				</button>
+				<button
+					type="button"
+					className="hud-icon-btn"
+					onClick={props.onOpenManagerWebUi}
+					title="Open Embedded Pulsar Web UI"
+				>
+					<Monitor size={14} />
+					<span>WEB UI</span>
+				</button>
+				<button
+					type="button"
+					className={`hud-icon-btn ${overviewActive ? "is-active" : ""}`}
+					onClick={props.onToggleOverview}
+					title="Cutaway Floor Overview [O]"
+				>
+					<Eye size={14} />
+				</button>
 				<button
 					type="button"
 					className={`hud-icon-btn ${listening ? "is-active" : ""}`}
@@ -102,25 +151,32 @@ export function HudOverlay(props: HudOverlayProps) {
 					title="Push to talk [V]"
 				>
 					{listening ? <Mic size={14} /> : <MicOff size={14} />}
-					<span>{listening ? "LISTENING" : "VOICE"}</span>
+					<span>{listening ? "MIC ON" : "VOICE"}</span>
 				</button>
 				<button
 					type="button"
 					className="hud-icon-btn"
 					onClick={props.onOpenIntercom}
-					title="Office Intercom [C]"
+					title="Broadcast Intercom & Tube Log [C]"
 				>
 					<Radio size={14} />
-					<span>COM</span>
 				</button>
 				<button
 					type="button"
 					className={`hud-icon-btn ${alertAgents.length > 0 ? "is-alert" : ""}`}
 					onClick={props.onOpenMap}
-					title="Floorplan [Tab]"
+					title="Tactical Floorplan [Tab]"
 				>
 					<MapIcon size={14} />
-					<span>MAP</span>
+					<span>{alertAgents.length > 0 ? `${alertAgents.length}` : "MAP"}</span>
+				</button>
+				<button
+					type="button"
+					className={`hud-icon-btn ${autoSpeakReplies ? "is-active" : ""}`}
+					onClick={props.onToggleAutoSpeak}
+					title={autoSpeakReplies ? "Auto-read live agent replies ON" : "Auto-read live agent replies OFF"}
+				>
+					<span>TTS</span>
 				</button>
 				<button
 					type="button"
@@ -132,27 +188,48 @@ export function HudOverlay(props: HudOverlayProps) {
 				</button>
 			</div>
 
-			{/* Alert rail for rooms needing attention */}
+			{/* Scrollable Alert Triage Rail with inline APPROVE / DENY / JUMP */}
 			{alertAgents.length > 0 && (
 				<div className="hud-alerts-rail">
-					{alertAgents.slice(0, 4).map((a) => (
-						<button
-							type="button"
-							key={a.id}
-							className="hud-alert-toast"
-							onClick={() => props.onTeleportToAgent(a.id)}
-						>
-							<strong>! {a.project.toUpperCase()}</strong> · {a.name}
-							<div style={{ opacity: 0.82, marginTop: 2 }}>
-								{a.needsYou?.detail ?? "Needs manager attention"}
+					<div className="hud-alerts-header">
+						{alertAgents.length} ACTIVE BLOCKER{alertAgents.length === 1 ? "" : "S"} · [G] NEXT
+					</div>
+					{alertAgents.map((a) => (
+						<div key={a.id} className="hud-alert-toast">
+							<button
+								type="button"
+								className="hud-alert-main"
+								onClick={() => props.onTeleportToAgent(a.id)}
+							>
+								<strong>! {a.project.toUpperCase()}</strong> · {a.name}
+								<div style={{ opacity: 0.85, marginTop: 2 }}>
+									{a.needsYou?.detail ?? "Needs manager attention"}
+								</div>
+							</button>
+							<div className="hud-alert-actions">
+								<button
+									type="button"
+									className="hud-key-btn is-approve"
+									onClick={() => props.onApproveAgent(a.id, true)}
+								>
+									<Check size={10} style={{ verticalAlign: -1, marginRight: 2 }} />
+									APPROVE
+								</button>
+								<button
+									type="button"
+									className="hud-key-btn is-danger"
+									onClick={() => props.onApproveAgent(a.id, false)}
+								>
+									DENY
+								</button>
 							</div>
-						</button>
+						</div>
 					))}
 				</div>
 			)}
 
 			{/* Contextual interaction prompt */}
-			{focusTarget.kind === "agent" && focusedAgent && (
+			{focusTarget.kind === "agent" && focusedAgent && !overviewActive && (
 				<div className="hud-prompt">
 					<div className={`hud-prompt-card ${focusedAlert ? "is-alert" : ""}`}>
 						<div className="hud-prompt-title">
@@ -165,25 +242,18 @@ export function HudOverlay(props: HudOverlayProps) {
 								focusedAgent.status}
 						</div>
 						<div className="hud-keys">
-							<button
-								type="button"
-								className="hud-key-btn"
-								onClick={props.onToggleVoice}
-							>
+							<button type="button" className="hud-key-btn" onClick={props.onToggleVoice}>
 								[V] TALK
 							</button>
-							<button
-								type="button"
-								className="hud-key-btn"
-								onClick={() => props.onInspectAgent(focusedAgent)}
-							>
+							<button type="button" className="hud-key-btn" onClick={() => props.onInspectAgent(focusedAgent)}>
 								[F] INSPECT CRT
 							</button>
-							<button
-								type="button"
-								className="hud-key-btn is-danger"
-								onClick={() => props.onKillAgent(focusedAgent)}
-							>
+							{focusedAlert && (
+								<button type="button" className="hud-key-btn is-approve" onClick={() => props.onApproveAgent(focusedAgent.id, true)}>
+									APPROVE
+								</button>
+							)}
+							<button type="button" className="hud-key-btn is-danger" onClick={() => props.onKillAgent(focusedAgent)}>
 								<X size={11} style={{ verticalAlign: -1, marginRight: 2 }} />
 								[X] SEVER
 							</button>
@@ -192,7 +262,7 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
-			{focusTarget.kind === "folder" && focusedAgent && (
+			{focusTarget.kind === "folder" && focusedAgent && !overviewActive && (
 				<div className="hud-prompt">
 					<div className="hud-prompt-card">
 						<div className="hud-prompt-title">
@@ -202,18 +272,10 @@ export function HudOverlay(props: HudOverlayProps) {
 							{focusedAgent.workBoard?.summary ?? focusedAgent.activity ?? "Completed deliverable"}
 						</div>
 						<div className="hud-keys">
-							<button
-								type="button"
-								className="hud-key-btn"
-								onClick={() => props.onInspectAgent(focusedAgent)}
-							>
+							<button type="button" className="hud-key-btn" onClick={() => props.onInspectAgent(focusedAgent)}>
 								[F] OPEN REPORT
 							</button>
-							<button
-								type="button"
-								className="hud-key-btn"
-								onClick={props.onToggleVoice}
-							>
+							<button type="button" className="hud-key-btn" onClick={props.onToggleVoice}>
 								[V] ASSIGN NEXT TASK
 							</button>
 						</div>
@@ -221,7 +283,7 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
-			{focusTarget.kind === "weapon-pickup" && focusTarget.weaponKind && (
+			{focusTarget.kind === "weapon-pickup" && focusTarget.weaponKind && !overviewActive && (
 				<div className="hud-prompt">
 					<div className="hud-prompt-card is-armory">
 						<div className="hud-prompt-title">
@@ -231,11 +293,7 @@ export function HudOverlay(props: HudOverlayProps) {
 							Severance Armory equipment · Press [E] to pick up and equip
 						</div>
 						<div className="hud-keys">
-							<button
-								type="button"
-								className="hud-key-btn is-danger"
-								onClick={() => props.onPickupWeapon(focusTarget.weaponKind!)}
-							>
+							<button type="button" className="hud-key-btn is-danger" onClick={() => props.onPickupWeapon(focusTarget.weaponKind!)}>
 								[E] EQUIP {focusTarget.weaponKind.toUpperCase()}
 							</button>
 						</div>
@@ -243,7 +301,7 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
-			{focusTarget.kind === "manager-pc" && (
+			{focusTarget.kind === "manager-pc" && !overviewActive && (
 				<div className="hud-prompt">
 					<div className="hud-prompt-card">
 						<div className="hud-prompt-title">
@@ -253,11 +311,7 @@ export function HudOverlay(props: HudOverlayProps) {
 							Full live Pulsar dashboard embedded inside the Boss's Office
 						</div>
 						<div className="hud-keys">
-							<button
-								type="button"
-								className="hud-key-btn"
-								onClick={props.onOpenManagerWebUi}
-							>
+							<button type="button" className="hud-key-btn" onClick={props.onOpenManagerWebUi}>
 								[F] OPEN PULSAR WEB UI
 							</button>
 						</div>
@@ -265,7 +319,7 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
-			{focusTarget.kind === "empty-desk" && focusTarget.deskKey && (
+			{focusTarget.kind === "empty-desk" && focusTarget.deskKey && !overviewActive && (
 				<div className="hud-prompt">
 					<div className="hud-prompt-card">
 						<div className="hud-prompt-title">EMPTY WORKSTATION</div>
@@ -273,13 +327,7 @@ export function HudOverlay(props: HudOverlayProps) {
 							Desk {focusTarget.deskKey.toUpperCase()} ready for onboarding
 						</div>
 						<div className="hud-keys">
-							<button
-								type="button"
-								className="hud-key-btn"
-								onClick={() =>
-									props.onHireAtDesk(focusTarget.deskKey!, focusTarget.roomId ?? "")
-								}
-							>
+							<button type="button" className="hud-key-btn" onClick={() => props.onHireAtDesk(focusTarget.deskKey!, focusTarget.roomId ?? "")}>
 								[E] HIRE REFINER
 							</button>
 						</div>
@@ -287,12 +335,28 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
-			{/* Subtitles: live STT or agent TTS */}
+			{/* Undoable Sever Confirmation Toast */}
+			{pendingSever && (
+				<div className="hud-sever-toast">
+					<span>
+						SEVERING <strong>{pendingSever.agent.name.toUpperCase()}</strong> IN {pendingSever.secondsLeft}s
+					</span>
+					<button type="button" className="hud-key-btn is-approve" onClick={props.onUndoSever}>UNDO</button>
+					<button type="button" className="hud-key-btn is-danger" onClick={props.onConfirmSeverNow}>NOW</button>
+				</div>
+			)}
+
+			{/* Brief action toast */}
+			{statusToast && !pendingSever && (
+				<div className="hud-status-toast">{statusToast}</div>
+			)}
+
+			{/* Explicit Voice Target Pill + Subtitles */}
 			{(listening || interimTranscript || speakingSubtitle) && (
 				<div className="hud-subtitle">
 					{listening || interimTranscript ? (
 						<>
-							<strong>YOU</strong>
+							<strong>MIC → {voiceTargetLabel}</strong>
 							{interimTranscript || "Listening..."}
 						</>
 					) : (
@@ -308,8 +372,7 @@ export function HudOverlay(props: HudOverlayProps) {
 			{weaponInventory.length > 0 && (
 				<div className="hud-weapons-bar">
 					{(["bat", "saw", "gun"] as WeaponKind[]).map((k, idx) => {
-						const owned = weaponInventory.includes(k);
-						if (!owned) return null;
+						if (!weaponInventory.includes(k)) return null;
 						const active = equippedWeapon === k;
 						return (
 							<button
@@ -323,63 +386,26 @@ export function HudOverlay(props: HudOverlayProps) {
 						);
 					})}
 					{equippedWeapon && (
-						<button
-							type="button"
-							className="hud-weapon-slot"
-							onClick={() => props.onEquipWeapon(null)}
-						>
+						<button type="button" className="hud-weapon-slot" onClick={() => props.onEquipWeapon(null)}>
 							[Q] HOLSTER
 						</button>
 					)}
 				</div>
 			)}
 
-			{/* Brief action toast (firing/equipping/severance confirmation) */}
-			{statusToast && (
-				<div className="hud-status-toast">{statusToast}</div>
-			)}
-
 			{/* Minimal controls bar */}
 			<div className="hud-hint-bar">
-				WASD MOVE · DRAG/CLICK LOOK · [V] VOICE · [F] CRT/PC · [E] HIRE/PICKUP · [C] COM · [TAB] MAP
+				WASD MOVE · [⌘K] JUMP · [G] ALERT · [O] OVERVIEW · [M] MEETING · [V] VOICE · [F] CRT/PC · [TAB] MAP
 			</div>
 
-			{/* Touch D-pad for phones/iPhone Duo */}
+			{/* Touch D-pad */}
 			<div className="hud-touch-pad">
 				<div />
-				<button
-					type="button"
-					onPointerDown={() => props.onTouchMove(0, 1)}
-					onPointerUp={() => props.onTouchMove(0, 0)}
-					onPointerCancel={() => props.onTouchMove(0, 0)}
-				>
-					▲
-				</button>
+				<button type="button" onPointerDown={() => props.onTouchMove(0, 1)} onPointerUp={() => props.onTouchMove(0, 0)} onPointerCancel={() => props.onTouchMove(0, 0)}>▲</button>
 				<div />
-				<button
-					type="button"
-					onPointerDown={() => props.onTouchMove(-1, 0)}
-					onPointerUp={() => props.onTouchMove(0, 0)}
-					onPointerCancel={() => props.onTouchMove(0, 0)}
-				>
-					◄
-				</button>
-				<button
-					type="button"
-					onPointerDown={() => props.onTouchMove(0, -1)}
-					onPointerUp={() => props.onTouchMove(0, 0)}
-					onPointerCancel={() => props.onTouchMove(0, 0)}
-				>
-					▼
-				</button>
-				<button
-					type="button"
-					onPointerDown={() => props.onTouchMove(1, 0)}
-					onPointerUp={() => props.onTouchMove(0, 0)}
-					onPointerCancel={() => props.onTouchMove(0, 0)}
-				>
-					►
-				</button>
+				<button type="button" onPointerDown={() => props.onTouchMove(-1, 0)} onPointerUp={() => props.onTouchMove(0, 0)} onPointerCancel={() => props.onTouchMove(0, 0)}>◄</button>
+				<button type="button" onPointerDown={() => props.onTouchMove(0, -1)} onPointerUp={() => props.onTouchMove(0, 0)} onPointerCancel={() => props.onTouchMove(0, 0)}>▼</button>
+				<button type="button" onPointerDown={() => props.onTouchMove(1, 0)} onPointerUp={() => props.onTouchMove(0, 0)} onPointerCancel={() => props.onTouchMove(0, 0)}>►</button>
 			</div>
 		</div>
 	);

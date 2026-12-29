@@ -1,6 +1,9 @@
 import type { PluginAgentSummary, PluginContext } from "pulsar/plugin";
 import type {
 	BossFolderItem,
+	HandoffLink,
+	MeetingMessage,
+	MeetingState,
 	OfficeAgent,
 	OfficeAgentStatus,
 	OfficeAttention,
@@ -8,12 +11,15 @@ import type {
 	OfficeMessageEvent,
 	OfficePluginConfig,
 	OfficeStateSnapshot,
+	OfficeSubagentItem,
 } from "../shared/types.ts";
 import { inferCategory, type ArtifactStore } from "./artifacts.ts";
 import type { VoiceEngine } from "./voice.ts";
 
 const MAX_RECENT_MESSAGES = 60;
-const MAX_BOSS_FOLDERS = 6;
+const MAX_BOSS_DESK_SLOTS = 6;
+const MAX_BOSS_INBOX = 40;
+const HANDOFF_TTL_MS = 5 * 60 * 1000;
 const AVATAR_COUNT = 4;
 
 export function hashString(s: string): number {
@@ -43,12 +49,41 @@ function projectNameOf(a: PluginAgentSummary): string {
 	return "GENERAL";
 }
 
+/** Deterministically assign unique non-colliding voice IDs + subtle rate/pitch per agent. */
+export function assignAgentVoiceProfile(
+	agentId: string,
+	genderPool: Array<{ id: string }>,
+	usedVoices: Set<string>,
+): { voiceId: string; voiceRate: number; voicePitch: number; appearanceSeed: number } {
+	const h = hashString(agentId);
+	const len = Math.max(1, genderPool.length);
+	let voiceId = genderPool[h % len]?.id ?? "Daniel";
+	if (usedVoices.has(voiceId)) {
+		for (let offset = 1; offset < len; offset++) {
+			const candidate = genderPool[(h + offset) % len]?.id;
+			if (candidate && !usedVoices.has(candidate)) {
+				voiceId = candidate;
+				break;
+			}
+		}
+	}
+	usedVoices.add(voiceId);
+	// Subtle deterministic voice cadence variation (rate 0.93..1.09, pitch 0.93..1.07)
+	const voiceRate = Number((0.93 + ((h >>> 5) % 17) * 0.01).toFixed(2));
+	const voicePitch = Number((0.93 + ((h >>> 11) % 15) * 0.01).toFixed(2));
+	return { voiceId, voiceRate, voicePitch, appearanceSeed: h };
+}
+
 export class OfficeStateStore {
 	private readonly attention = new Map<string, OfficeAttention>();
+	private readonly approvalMeta = new Map<string, { approvalId: string; tool?: string }>();
 	private readonly subagents = new Map<string, number>();
+	private readonly subagentDetails = new Map<string, OfficeSubagentItem[]>();
 	private readonly messages: OfficeMessageEvent[] = [];
 	private readonly taskDoneAt = new Map<string, number>();
 	private readonly bossFolders = new Map<string, BossFolderItem>();
+	private readonly handoffs = new Map<string, HandoffLink>();
+	private meeting: MeetingState | null = null;
 	private layout: OfficeLayoutData = { desks: {} };
 	private readonly ctx: PluginContext<OfficePluginConfig>;
 	private readonly voice: VoiceEngine;
@@ -71,7 +106,33 @@ export class OfficeStateStore {
 		if (!this.layout || typeof this.layout !== "object" || !this.layout.desks) {
 			this.layout = { desks: {} };
 		}
+		// Restore persisted Boss's Office work-folder inbox across daemon restarts
+		const savedFolders = await this.ctx.storage.readJson<BossFolderItem[]>("boss-folders.json", []);
+		if (Array.isArray(savedFolders)) {
+			this.bossFolders.clear();
+			for (const f of savedFolders.slice(0, MAX_BOSS_INBOX)) {
+				if (f && typeof f.agentId === "string") {
+					this.bossFolders.set(f.agentId, f);
+				}
+			}
+		}
 		return this.layout;
+	}
+
+	private persistFolders(): void {
+		const list = [...this.bossFolders.values()]
+			.sort((a, b) => b.deliveredAt - a.deliveredAt)
+			.slice(0, MAX_BOSS_INBOX);
+		void this.ctx.storage.writeJson("boss-folders.json", list).catch(() => {});
+	}
+
+	dismissBossFolder(agentId: string): boolean {
+		const removed = this.bossFolders.delete(agentId);
+		if (removed) {
+			this.persistFolders();
+			this.ctx.http.emit("boss-folders", [...this.bossFolders.values()]);
+		}
+		return removed;
 	}
 
 	async saveLayout(next: OfficeLayoutData): Promise<OfficeLayoutData> {
@@ -95,13 +156,44 @@ export class OfficeStateStore {
 	}
 
 	setAttention(agentId: string, needsYou: OfficeAttention | null): void {
-		if (needsYou) this.attention.set(agentId, needsYou);
-		else this.attention.delete(agentId);
+		if (needsYou) {
+			const meta = this.approvalMeta.get(agentId);
+			this.attention.set(agentId, {
+				...needsYou,
+				...(meta?.approvalId ? { approvalId: meta.approvalId } : {}),
+				...(meta?.tool ? { tool: meta.tool } : {}),
+			});
+		} else {
+			this.attention.delete(agentId);
+			this.approvalMeta.delete(agentId);
+		}
 	}
 
-	setSubagentCount(agentId: string, running: number): void {
-		if (running > 0) this.subagents.set(agentId, running);
-		else this.subagents.delete(agentId);
+	setApprovalMeta(agentId: string, approvalId: string | null, tool?: string): void {
+		if (!approvalId) {
+			this.approvalMeta.delete(agentId);
+			const existing = this.attention.get(agentId);
+			if (existing?.approvalId) {
+				const { approvalId: _a, tool: _t, ...rest } = existing;
+				this.attention.set(agentId, rest);
+			}
+			return;
+		}
+		this.approvalMeta.set(agentId, { approvalId, ...(tool ? { tool } : {}) });
+		const existing = this.attention.get(agentId);
+		if (existing) {
+			this.attention.set(agentId, { ...existing, approvalId, ...(tool ? { tool } : {}) });
+		}
+	}
+
+	setSubagentCount(agentId: string, running: number, items?: OfficeSubagentItem[]): void {
+		if (running > 0) {
+			this.subagents.set(agentId, running);
+			if (items && items.length > 0) this.subagentDetails.set(agentId, items.slice(0, 6));
+		} else {
+			this.subagents.delete(agentId);
+			this.subagentDetails.delete(agentId);
+		}
 	}
 
 	pushMessage(ev: OfficeMessageEvent): void {
@@ -109,6 +201,82 @@ export class OfficeStateStore {
 		if (this.messages.length > MAX_RECENT_MESSAGES) {
 			this.messages.splice(0, this.messages.length - MAX_RECENT_MESSAGES);
 		}
+		// Track active inter-agent handoff/wait links so tubes stay lit until reply or TTL
+		if (ev.kind === "agent" && ev.fromId && ev.fromId !== "operator") {
+			for (const tid of ev.toIds) {
+				if (!tid || tid === ev.fromId) continue;
+				// Clear opposite direction (reply arrived)
+				this.handoffs.delete(`${tid}->${ev.fromId}`);
+				this.handoffs.set(`${ev.fromId}->${tid}`, {
+					fromId: ev.fromId,
+					toId: tid,
+					at: ev.at,
+					reason: ev.body.slice(0, 72),
+				});
+			}
+		}
+	}
+
+	getActiveHandoffs(now = Date.now()): HandoffLink[] {
+		for (const [k, link] of this.handoffs) {
+			if (now - link.at > HANDOFF_TTL_MS) this.handoffs.delete(k);
+		}
+		return [...this.handoffs.values()];
+	}
+
+	startMeeting(projectId: string, projectName: string, agenda: string, participantIds: string[]): MeetingState {
+		const m: MeetingState = {
+			active: true,
+			projectId,
+			projectName,
+			agenda: agenda.trim() || `Sync on ${projectName}`,
+			participantIds,
+			speakingAgentId: null,
+			interruptedByOperator: false,
+			messages: [],
+			round: 0,
+			maxAutoRounds: 6,
+		};
+		this.meeting = m;
+		this.ctx.http.emit("meeting", m);
+		return m;
+	}
+
+	appendMeetingMessage(msg: Omit<MeetingMessage, "id" | "at">, opts?: { interrupted?: boolean; speakingAgentId?: string | null }): MeetingState | null {
+		if (!this.meeting || !this.meeting.active) return null;
+		const full: MeetingMessage = {
+			...msg,
+			id: `mtg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+			at: Date.now(),
+			...(opts?.interrupted ? { interrupted: true } : {}),
+		};
+		this.meeting.messages.push(full);
+		if (this.meeting.messages.length > 40) {
+			this.meeting.messages.splice(0, this.meeting.messages.length - 40);
+		}
+		if (msg.speakerId === "operator") {
+			this.meeting.interruptedByOperator = Boolean(opts?.interrupted);
+			this.meeting.round = 0;
+			this.meeting.speakingAgentId = null;
+		} else {
+			this.meeting.interruptedByOperator = false;
+			this.meeting.round += 1;
+			this.meeting.speakingAgentId = opts?.speakingAgentId ?? msg.speakerId;
+		}
+		this.ctx.http.emit("meeting", this.meeting);
+		return this.meeting;
+	}
+
+	getMeeting(): MeetingState | null {
+		return this.meeting;
+	}
+
+	endMeeting(): MeetingState | null {
+		if (!this.meeting) return null;
+		const ended: MeetingState = { ...this.meeting, active: false, speakingAgentId: null };
+		this.meeting = null;
+		this.ctx.http.emit("meeting", ended);
+		return ended;
 	}
 
 	recordStatusTransition(agentId: string, from: string, to: string, at = Date.now()): void {
@@ -117,9 +285,11 @@ export class OfficeStateStore {
 		const agent = this.ctx.pulsar.agents.get(agentId);
 		if (normFrom === "busy" && normTo === "idle") {
 			this.taskDoneAt.set(agentId, at);
-			const used = new Set([...this.bossFolders.values()].map((f) => f.slotIndex));
+			// Assign an unused desk slot 0..5 if free; otherwise place in inbox stack without overwriting older items
+			const used = new Set([...this.bossFolders.values()].filter((f) => !f.pickedUp).map((f) => f.slotIndex));
 			let slot = 0;
-			while (used.has(slot) && slot < MAX_BOSS_FOLDERS) slot++;
+			while (used.has(slot) && slot < MAX_BOSS_DESK_SLOTS) slot++;
+			if (slot >= MAX_BOSS_DESK_SLOTS) slot = this.bossFolders.size % MAX_BOSS_DESK_SLOTS;
 			const board = this.artifacts.getPushed(agentId);
 			this.bossFolders.set(agentId, {
 				agentId,
@@ -128,15 +298,18 @@ export class OfficeStateStore {
 				summary: board?.summary ?? agent?.activity ?? "Completed assigned task",
 				category: board?.category ?? inferCategory(agent?.activity ?? ""),
 				deliveredAt: at,
-				slotIndex: slot % MAX_BOSS_FOLDERS,
+				slotIndex: slot,
 				pickedUp: false,
 			});
+			this.persistFolders();
 		} else if (normTo === "busy") {
-			this.bossFolders.delete(agentId);
+			if (this.bossFolders.delete(agentId)) {
+				this.persistFolders();
+			}
 		}
 	}
 
-	private mapAgent(a: PluginAgentSummary): OfficeAgent {
+	private mapAgent(a: PluginAgentSummary, usedVoices: Set<string>): OfficeAgent {
 		const h = hashString(a.id || a.name);
 		const voices = this.voice.capabilities().voices;
 		const avatarIndex = h % AVATAR_COUNT;
@@ -145,10 +318,11 @@ export class OfficeStateStore {
 			wantFemale ? v.gender === "female" : v.gender === "male",
 		);
 		const pool = matchingVoices.length > 0 ? matchingVoices : voices;
-		const voiceId = pool[h % Math.max(1, pool.length)]?.id ?? "Daniel";
+		const voiceProfile = assignAgentVoiceProfile(a.id || a.name, pool, usedVoices);
 		const att = this.attention.get(a.id) ?? null;
 		const status: OfficeAgentStatus = att ? "needs-you" : normalizeStatus(a.status);
 		const doneAt = this.taskDoneAt.get(a.id);
+		const subItems = this.subagentDetails.get(a.id);
 		return {
 			id: a.id,
 			name: a.name,
@@ -162,8 +336,9 @@ export class OfficeStateStore {
 			lastSeen: a.lastSeen,
 			needsYou: att,
 			subagentsRunning: this.subagents.get(a.id) ?? 0,
+			...(subItems?.length ? { subagents: subItems } : {}),
 			avatarIndex,
-			voiceId,
+			...voiceProfile,
 			...(this.layout.desks[a.id] ? { deskKey: this.layout.desks[a.id] } : {}),
 			...(doneAt ? { taskDoneAt: doneAt } : {}),
 		};
@@ -171,9 +346,10 @@ export class OfficeStateStore {
 
 	async snapshot(): Promise<OfficeStateSnapshot> {
 		const list = this.ctx.pulsar.agents.list("*", false);
+		const usedVoices = new Set<string>();
 		const agents = await Promise.all(
 			list.map(async (a) => {
-				const mapped = this.mapAgent(a);
+				const mapped = this.mapAgent(a, usedVoices);
 				const board = await this.artifacts.resolveForAgent(a.id, a.cwd, a.activity);
 				if (board) mapped.workBoard = board;
 				return mapped;
@@ -185,7 +361,9 @@ export class OfficeStateStore {
 			version: this.ctx.version,
 			agents,
 			messages: [...this.messages],
-			bossFolders: [...this.bossFolders.values()],
+			bossFolders: [...this.bossFolders.values()].sort((a, b) => b.deliveredAt - a.deliveredAt),
+			handoffs: this.getActiveHandoffs(),
+			meeting: this.meeting,
 			layout: this.layout,
 			voice: this.voice.capabilities(),
 			updatedAt: Date.now(),
