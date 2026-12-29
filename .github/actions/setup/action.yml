@@ -1,0 +1,21 @@
+name: Setup
+description: Installs bun, node, and project dependencies.
+inputs:
+  node:
+    description: Node.js version to install.
+    default: "24"
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      env:
+        MISE_NODE_VERSION: ${{ inputs.node }}
+      with:
+        install_args: bun node
+        minimum_release_age: 0s
+    - shell: bash
+      env:
+        NODE_PIN: ${{ inputs.node }}
+      run: echo "MISE_NODE_VERSION=$NODE_PIN" >> "$GITHUB_ENV"
+    - shell: bash
+      run: bun install --frozen-lockfile
