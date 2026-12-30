@@ -28,7 +28,18 @@ try {
 		await page.evaluate(() => (window as any).__H.pump(480));
 	}
 	const picked = Object.entries(await getViews(page)).filter(([n]) => !only.length || only.includes(n)).filter((_, i) => i % shards === shard - 1);
-	for (const [name, view] of picked) {
+	// Wait until the traced light is final, so that captures compare finished light only.
+	let settle = 0;
+	while (settle < 60 && (await page.evaluate(() => Boolean((window as any).__PULSAR_OFFICE_DEBUG__.giBusy?.())))) {
+		await page.evaluate(() => (window as any).__H.pump(30));
+		settle++;
+	}
+	console.log(`light settled after ${settle * 30} frames`);
+	const looksArg = process.argv.indexOf("--looks");
+	const looks = looksArg > 0 ? process.argv[looksArg + 1]!.split(",").map((l) => l.split(":").map(Number)) : [null];
+	for (const look of looks) for (const [base, view] of picked) {
+		const name = look ? `${base}@${look.join("-")}` : base;
+		if (look) await page.evaluate((l: number[]) => (window as any).__PULSAR_OFFICE_DEBUG__.setLook(l[0], l[1]), look as number[]);
 		await setView(page, view);
 		// Multiples of 3 keep the captured frame on the shadow-refresh frame.
 		await page.evaluate(() => (window as any).__H.pump(30));

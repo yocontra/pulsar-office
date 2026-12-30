@@ -14,7 +14,7 @@ const INDEX_ROW = 1024;
 
 interface Region { x0: number; x1: number; z0: number; z1: number }
 interface Epoch { rays: number; bounce: boolean }
-interface Job { region: Region; epochs: Epoch[]; epoch: number; batch: number; tile: number }
+interface Job { fine?: boolean; region: Region; epochs: Epoch[]; epoch: number; batch: number; tile: number }
 
 /** Uniforms shared by the baker and by every patched material. */
 const shared = {
@@ -74,6 +74,9 @@ export class GlobalIllumination {
 	private readonly cam = new THREE.Camera();
 	private readonly bake: THREE.RawShaderMaterial;
 	private readonly resolve: THREE.RawShaderMaterial;
+	/** Rooms in voxel units, and those that still show the coarse pass. */
+	private zones: Region[] = [];
+	private coarse = new Set<Region>();
 	private tileAttr: THREE.InstancedBufferAttribute | null = null;
 
 	static supported(renderer: THREE.WebGLRenderer): boolean {
@@ -204,7 +207,14 @@ export class GlobalIllumination {
 			this.renderer.clear(true, false, false);
 		}
 		this.renderer.setRenderTarget(prev);
-		this.jobs = [{ region: this.fullRegion(), epochs: [64, 32, 32, 64, 256].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+		this.zones = scene.zones.map((q) => ({
+			x0: Math.max(0, Math.floor((q.minX - 0.35 - bounds.minX) / vs)),
+			x1: Math.min(nx, Math.ceil((q.maxX + 0.35 - bounds.minX) / vs)),
+			z0: Math.max(0, Math.floor((q.minZ - 0.35 - bounds.minZ) / vs)),
+			z1: Math.min(nz, Math.ceil((q.maxZ + 0.35 - bounds.minZ) / vs)),
+		}));
+		this.coarse = new Set(this.zones);
+		this.jobs = [{ region: this.fullRegion(), epochs: [48, 24, 24].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
 	}
 
 	/** Scales a light's emission. 0 is off. The surroundings are re-traced over the next frames. */
@@ -258,7 +268,7 @@ export class GlobalIllumination {
 	}
 
 	get busy(): boolean {
-		return this.jobs.length > 0 || this.dirty !== null;
+		return this.jobs.length > 0 || this.dirty !== null || this.coarse.size > 0;
 	}
 
 	/** Traces up to `rayBudget` rays, then returns. Call once per frame. */
@@ -266,10 +276,13 @@ export class GlobalIllumination {
 		shared.uGiCamWorld.value.copy(camera.matrixWorld);
 		if (!this.accum || !this.display) return;
 		// A new change restarts only after the running quick pass, so a flickering light still converges.
-		if (this.dirty && (!this.jobs[0] || this.jobs[0].epoch >= 3)) {
-			this.jobs = [{ region: this.dirty, epochs: [16, 16, 16, 32, 192].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+		if (this.dirty && (!this.jobs[0] || this.jobs[0].fine)) {
+			const d = this.dirty;
+			this.jobs = [{ region: d, epochs: [16, 16, 16].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+			for (const z of this.zones) if (z.x0 < d.x1 && z.x1 > d.x0 && z.z0 < d.z1 && z.z1 > d.z0) this.coarse.add(z);
 			this.dirty = null;
 		}
+		if (!this.jobs[0]) this.refineNearest(camera);
 		if (!this.jobs[0]) return;
 		const r = this.renderer;
 		const prevTarget = r.getRenderTarget();
@@ -279,6 +292,25 @@ export class GlobalIllumination {
 		while (budget > 0 && this.jobs[0]) budget -= this.step(this.jobs[0], budget);
 		r.setRenderTarget(prevTarget);
 		r.autoClear = prevAuto;
+	}
+
+	/** The long, smooth pass goes room by room, and the room with the camera comes first. */
+	private refineNearest(camera: THREE.Camera): void {
+		const m = camera.matrixWorld.elements;
+		const x = (m[12]! - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x;
+		const z = (m[14]! - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
+		let best: Region | null = null;
+		let bestD = Infinity;
+		for (const r of this.coarse) {
+			const d = Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1));
+			if (d < bestD) {
+				bestD = d;
+				best = r;
+			}
+		}
+		if (!best) return;
+		this.coarse.delete(best);
+		this.jobs.push({ fine: true, region: best, epochs: [{ rays: 256, bounce: true }], epoch: 0, batch: 0, tile: 0 });
 	}
 
 	private step(job: Job, budget: number): number {
@@ -330,6 +362,8 @@ export class GlobalIllumination {
 		shared.uGiLightCells.value?.dispose();
 		this.lights.clear();
 		this.jobs = [];
+		this.zones = [];
+		this.coarse.clear();
 		this.dirty = null;
 	}
 

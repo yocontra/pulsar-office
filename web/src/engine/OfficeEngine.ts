@@ -98,7 +98,7 @@ const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "meta
 const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
 
 /** Exposure for the traced lighting with every panel lit. */
-const BASE_EXPOSURE = 1.35;
+const BASE_EXPOSURE = 1.1;
 
 export class OfficeEngine {
 	readonly renderer: THREE.WebGLRenderer;
@@ -119,6 +119,8 @@ export class OfficeEngine {
 	/** Path-traced lighting. Null on GPUs without float render targets, which keep the simple light rig. */
 	private gi: GlobalIllumination | null = null;
 	private giWarmup = 0;
+	private readonly look = { exposure: BASE_EXPOSURE };
+	private contrastEffect: BrightnessContrastEffect | null = null;
 	private power: PowerGrid | null = null;
 	private dressing: SetDressing | null = null;
 	private props: PropPhysics | null = null;
@@ -268,7 +270,8 @@ export class OfficeEngine {
 			mipmapBlur: true,
 		});
 		const tone = new ToneMappingEffect({ mode: this.gi ? ToneMappingMode.AGX : ToneMappingMode.ACES_FILMIC });
-		const contrast = new BrightnessContrastEffect({ brightness: 0.0, contrast: this.gi ? 0.09 : 0 });
+		const contrast = new BrightnessContrastEffect({ brightness: 0.0, contrast: this.gi ? 0.16 : 0 });
+		this.contrastEffect = contrast;
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
 		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
@@ -1445,6 +1448,17 @@ export class OfficeEngine {
 		return this.power.isPowered;
 	}
 
+	/** Test hooks for comparing looks and for waiting until the light is final. */
+	setLook(exposure: number, contrast: number): void {
+		this.look.exposure = exposure;
+		this.renderer.toneMappingExposure = exposure;
+		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
+	}
+
+	get giBusy(): boolean {
+		return this.gi?.busy ?? false;
+	}
+
 	/** Test hook: raw GPU cost of the light baker. */
 	benchmarkGi() {
 		return this.gi?.benchmark() ?? null;
@@ -1581,12 +1595,12 @@ export class OfficeEngine {
 				this.power.update(dt, this.player.pos.x, this.player.pos.z);
 				// Eyes: about four seconds to open in the dark, well under one second to close in the light.
 				const lit = this.overviewActive ? 1 : this.power.lightLevelAt(this.player.pos.x, this.player.pos.z);
-				const target = BASE_EXPOSURE / (0.13 + 0.87 * lit);
+				const target = this.look.exposure / (0.13 + 0.87 * lit);
 				const now = this.renderer.toneMappingExposure;
 				const rate = target > now ? 0.75 : 5;
 				const next = now * (target / now) ** (1 - Math.exp(-dt * rate));
 				this.renderer.toneMappingExposure = next;
-				this.gi?.setUnlitLevel((BASE_EXPOSURE / next) * (0.3 + 0.7 * lit));
+				this.gi?.setUnlitLevel((this.look.exposure / next) * (0.3 + 0.7 * lit));
 			}
 
 			// Periodically route idle agents to the Coffee Room & schedule proximity-only banter

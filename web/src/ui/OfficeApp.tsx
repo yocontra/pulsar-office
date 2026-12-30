@@ -38,6 +38,8 @@ declare global {
 		__PULSAR_OFFICE_DEBUG__?: {
 			setCamera(pos: [number, number, number], lookAt: [number, number, number]): void;
 			togglePower(): boolean | null;
+			setLook(exposure: number, contrast: number): void;
+			giBusy(): boolean;
 			benchmarkGi(): { ms: number; mrays: number; texels: number } | null;
 			teleportLobby(): void;
 			teleportBoss(): void;
@@ -791,6 +793,8 @@ export function OfficeApp() {
 			getStats: () => engine.getStats(),
 			benchmarkGi: () => engine.benchmarkGi(),
 			togglePower: () => engine.togglePower(),
+			setLook: (exposure: number, contrast: number) => engine.setLook(exposure, contrast),
+			giBusy: () => engine.giBusy,
 			getAgentPositions: () => engine.getAgentPositions(),
 			equipWeapon: (kind) => {
 				engine.equipWeapon(kind);
