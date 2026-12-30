@@ -2,6 +2,7 @@ import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { OfficeHumanPeer } from "../../../src/shared/types.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
+import { classifyMaterial, enhanceCharacterMaterial, measureFaceFrame } from "./characters/CharacterMaterials.ts";
 import type { CharacterClipName } from "./characterClips.generated.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -70,6 +71,9 @@ function drawHumanBadge(
 	ctx.fillText(label, w * 0.5, h * 0.5 + 1);
 }
 
+/** Visitors wear one plain navy suit, so they never read as a tinted agent. */
+const PEER_SUIT = new THREE.Color(0x2c3c54);
+
 export class MultiplayerPeerSystem {
 	readonly group = new THREE.Group();
 	private readonly actors = new Map<string, PeerActor>();
@@ -99,6 +103,7 @@ export class MultiplayerPeerSystem {
 
 		if (gltf) {
 			modelRoot = SkeletonUtils.clone(gltf.scene);
+			const face = measureFaceFrame(modelRoot);
 			modelRoot.traverse((obj) => {
 				if ((obj as THREE.Mesh).isMesh) {
 					const m = obj as THREE.Mesh;
@@ -123,6 +128,8 @@ export class MultiplayerPeerSystem {
 							std.transparent = true;
 							std.depthWrite = false;
 						}
+						const kind = classifyMaterial(std.name);
+						if (kind && kind !== "glasses" && kind !== "shoes") enhanceCharacterMaterial(std, kind, face, PEER_SUIT, 0.6);
 						return std;
 					});
 					m.material = isArray ? nextMats : nextMats[0]!;
