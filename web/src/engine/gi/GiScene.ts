@@ -178,6 +178,19 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 		const x = west ? r.maxX - 0.16 : r.minX + 0.16;
 		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: scale(red, 12), lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
 	}
+	// The other rooms: a door normal points out of the room, so the lamp hangs on its other side.
+	const special = [["boss", layout.bossOffice], ["weapons", layout.weaponsRoom], ["coffee", layout.coffeeRoom], ...layout.conferenceRooms.map((r, i) => [`conf-${i}`, r] as const)] as const;
+	for (const [id, r] of special) {
+		const { pos, normalX: nx, normalZ: nz } = r.door;
+		// 16 cm in from the edge of the room, so that the lamp clears the wall.
+		const x = nx > 0.5 ? r.maxX - 0.16 : nx < -0.5 ? r.minX + 0.16 : pos.x, z = nz > 0.5 ? r.maxZ - 0.16 : nz < -0.5 ? r.minZ + 0.16 : pos.z;
+		const hx = Math.abs(nz) > 0.5 ? 0.22 : 0.03, hz = Math.abs(nz) > 0.5 ? 0.03 : 0.22;
+		box(x - hx, 2.56, z - hz, x + hx, 2.64, z + hz, GI_ALBEDO.white, {
+			emit: scale(red, 8),
+			lightId: `emergency/${id}`,
+			facing: nx > 0.5 ? "-x" : nx < -0.5 ? "+x" : nz > 0.5 ? "-z" : "+z",
+		});
+	}
 	// Two stronger lamps on the end wall of the lobby wash the floor and the desk.
 	for (const s of [-1, 1]) {
 		const z = layout.lobby.minZ + 0.16;
