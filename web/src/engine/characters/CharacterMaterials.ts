@@ -18,6 +18,10 @@ export interface FaceFrame {
 	crown: THREE.Vector3;
 	/** Linear luminance that separates hair texels from skin texels in the head atlas. */
 	hairLum: number;
+	/** Linear mean colour of the hair; black for a bald head. */
+	hairColor: THREE.Color;
+	/** The atlas photos show dark hair in shadow. This brings its reflectance to about 6 %, as measured on real brown hair. */
+	hairGain: number;
 }
 
 const DETAIL_SIZE = 256;
@@ -151,6 +155,7 @@ float chBlob( vec3 p, vec3 c, vec3 r ) { vec3 d = ( p - c ) / r; return exp( - d
 const RE_ARGS = "const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight";
 
 const HAIR_PARS = /* glsl */ `
+uniform float uHairGain;
 vec3 chStrand = vec3( 0.0, 1.0, 0.0 );
 vec3 chHairColor = vec3( 0.1 );
 float chShift = 0.0;
@@ -159,11 +164,20 @@ float chStrandLobe( vec3 n, vec3 v, vec3 l, float shift, float power ) {
 	float s = sqrt( max( 0.0, 1.0 - th * th ) );
 	return smoothstep( - 1.0, 0.0, th ) * pow( s, power );
 }
+// Strands run away from the crown, so noise over the angle around it draws them. The level is explicit: the angle jumps at the back of the head.
+vec3 chStreaks( vec3 c ) {
+	vec3 d = vFace - vec3( 0.0, 1.75, - 1.35 );
+	float a = atan( d.x, d.z );
+	float px = length( fwidth( vFace ) );
+	float lod = log2( max( 1.0, px * 256.0 * 1.6 ) );
+	float fine = textureLod( uDetail, vec2( a * 2.8648, length( d ) * 0.10 ), lod ).b + textureLod( uDetail, vec2( a * 1.2732 + 0.37, length( d ) * 0.06 ), lod * 0.6 ).a;
+	return c * vec3( 1.10, 1.0, 0.86 ) * uHairGain * clamp( 1.0 + ( fine - 1.2 ) * 1.1, 0.45, 1.7 );
+}
 vec3 chHairSpec( vec3 n, vec3 v, vec3 l, float broad ) {
 	// White reflection from the cuticle toward the root, tinted light that crossed the fibre toward the tip.
 	float r = chStrandLobe( n, v, l, - 0.10 + chShift, 90.0 * broad );
 	float trt = chStrandLobe( n, v, l, 0.16 + chShift, 26.0 * broad );
-	return vec3( 0.030 ) * r + ( chHairColor * 0.45 + 0.002 ) * trt;
+	return vec3( 0.036 ) * r + ( chHairColor * 0.55 + 0.002 ) * trt;
 }
 `;
 
@@ -194,6 +208,7 @@ const SOURCES: Record<CharacterMaterialKind, KindSource> = {
 uniform float uHairLum;
 float chSkin = 1.0;
 float chLips = 0.0;
+float chLid = 0.0;
 ${HAIR_PARS}
 void RE_Direct_Skin( ${RE_ARGS} ) {
 	float nl = dot( geometryNormal, directLight.direction );
@@ -213,9 +228,24 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 		albedo: /* glsl */ `
 	vec3 fp = vec3( abs( vFace.x ), vFace.yz );
 	// The head atlas also paints brows and the hair cap: those texels shade as hair, not as wet skin.
+	{
+		vec4 under = texture2D( map, vec2( vMapUv.x, 0.325 ) );
+		// The atlas paints an open eye socket where a lowered lid lies. The lid gets the skin from below the eye.
+		float lid = uAmount * ( 1.0 - smoothstep( 0.13, 0.20, length( ( fp.xy - vec2( 0.5, 0.0 ) ) * vec2( 0.46, 1.0 ) ) ) );
+		float dark = 1.0 - smoothstep( 0.5, 0.92, chLum( diffuseColor.rgb ) / max( chLum( under.rgb ), 0.01 ) );
+		diffuseColor.rgb = mix( diffuseColor.rgb, under.rgb * vec3( 0.92, 0.80, 0.76 ), lid * dark );
+		chLid = lid;
+	}
 	chHairColor = diffuseColor.rgb;
 	chShift = ( chLum( sqrt( max( diffuseColor.rgb, vec3( 0.0 ) ) ) ) - 0.22 ) * 0.55;
 	chSkin = mix( 1.0, smoothstep( uHairLum * 0.65, uHairLum * 1.45, chLum( diffuseColor.rgb ) ), uAmount );
+	chSkin = max( chSkin, chLid );
+	if ( uTint.r + uTint.g > 0.0 ) {
+		// Empty atlas texels beside the hair islands are black: they drew the dark seams.
+		vec3 base = max( diffuseColor.rgb, uTint * 0.55 );
+		diffuseColor.rgb = mix( diffuseColor.rgb, chStreaks( mix( base, uTint, 0.25 ) ), 1.0 - chSkin );
+		chHairColor = diffuseColor.rgb;
+	}
 	chLips = uAmount * smoothstep( 0.10, 0.24, ( diffuseColor.r - diffuseColor.g ) / max( diffuseColor.r, 0.02 ) - 0.30 ) * chBlob( fp, vec3( 0.0, - 1.02, 0.35 ), vec3( 0.42, 0.16, 0.6 ) );
 	// Blood sits close to the surface in the cheeks, nose, ears and around the eyes.
 	float blood = chBlob( fp, vec3( 0.52, - 0.55, 0.1 ), vec3( 0.30, 0.26, 0.6 ) ) * 0.75
@@ -225,17 +255,18 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 	vec4 chDet = texture2D( uDetail, vMapUv * uDetailScale * 0.17 );
 	float mottle = ( chDet.a - 0.5 ) * 0.55;
 	blood = ( blood * uAmount + mottle * 0.35 + ( 1.0 - uAmount ) * 0.15 ) * chSkin;
-	diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.02, 0.90, 0.885 ), clamp( blood, - 0.4, 1.0 ) );
+	diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.04, 0.875, 0.855 ), clamp( blood, - 0.4, 1.0 ) );
 	diffuseColor.rgb *= 1.0 + mottle * 0.10 * chSkin;
 `,
 		surface: /* glsl */ `
 	{
-		normal = normalize( mix( normal, normalize( vShell ), 0.65 * uAmount * ( 1.0 - chSkin ) ) );
+		normal = normalize( mix( normal, normalize( vShell ), uAmount * ( 1.0 - chSkin ) ) );
 		${STRAND}
 		vec2 poreUv = vNormalMapUv * uDetailScale;
 		float zone = uAmount * ( chBlob( fp, vec3( 0.0, 0.75, 0.1 ), vec3( 0.55, 0.42, 0.7 ) ) + chBlob( fp, vec3( 0.0, - 0.45, 0.5 ), vec3( 0.20, 0.45, 0.5 ) ) + 0.5 * chBlob( fp, vec3( 0.0, - 1.6, 0.2 ), vec3( 0.3, 0.2, 0.5 ) ) );
 		vec4 pore = texture2D( uDetail, poreUv );
-		normal = chDetailNormal( normal, tbn, poreUv, 0.30 * chSkin * ( 1.0 - 0.7 * chLips ) );
+		normal = chDetailNormal( normal, tbn, poreUv, 0.60 * chSkin * ( 1.0 - 0.7 * chLips ) * ( 1.0 - 0.6 * chLid ) );
+		diffuseColor.rgb *= 1.0 - 0.22 * chSkin * saturate( 0.78 - pore.b );
 		// Averaged slopes disappear with distance; the roughness keeps the lost width of the highlight.
 		roughnessFactor = mix( 0.66, 0.40, saturate( zone ) );
 		roughnessFactor = mix( roughnessFactor, 0.38, chLips );
@@ -256,13 +287,22 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 	}
 #endif
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular ) && defined( ENVMAP_TYPE_CUBE_UV )
-	radiance = mix( radiance, getIBLRadiance( geometryViewDir, geometryNormal, material.roughness * 0.58 ), 0.22 ) * mix( 0.12, 1.0, chSkin );
+	radiance = mix( radiance, getIBLRadiance( geometryViewDir, geometryNormal, material.roughness * 0.58 ), 0.22 ) * mix( 0.04, 1.0, chSkin );
 #endif
 `,
 		finish: /* glsl */ `
 #if defined( RE_IndirectDiffuse )
 	if ( chSkin < 0.99 ) {
-		${hairCeiling("( 1.0 - chSkin )")}
+		${hairCeiling("( 1.0 - chSkin ) * 0.55")}
+	}
+	{
+		// Oil on nose, forehead and lower lip mirrors the lit ceiling as a broad soft highlight; dry cheeks hardly do.
+		vec3 up = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
+		float c = saturate( dot( reflect( - geometryViewDir, geometryNormal ), up ) );
+		float oil = 1.0 - smoothstep( 0.38, 0.66, material.roughness );
+		float fr = 0.028 + 0.972 * pow( 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ), 5.0 );
+		vec3 lamp = ( irradiance + iblIrradiance * PI ) * RECIPROCAL_PI;
+		reflectedLight.indirectSpecular += lamp * fr * chSkin * mix( 0.5, 2.6, oil ) * pow( c, mix( 4.0, 14.0, oil ) );
 	}
 #endif
 `,
@@ -279,6 +319,8 @@ ${HAIR_PARS}void RE_Direct_Hair( ${RE_ARGS} ) {
 #define RE_Direct RE_Direct_Hair
 `,
 		albedo: /* glsl */ `
+	if ( diffuseColor.a < 0.06 ) discard;
+	diffuseColor.rgb = max( diffuseColor.rgb, uTint * 0.4 ) * vec3( 1.10, 1.0, 0.86 ) * uHairGain;
 	chHairColor = diffuseColor.rgb;
 	chShift = ( chLum( sqrt( max( diffuseColor.rgb, vec3( 0.0 ) ) ) ) - 0.22 ) * 0.55;
 `,
@@ -306,6 +348,7 @@ ${HAIR_PARS}void RE_Direct_Hair( ${RE_ARGS} ) {
 		pars: /* glsl */ `
 float chCornea = 0.0;
 float chLidShade = 1.0;
+uniform float uLid;
 varying vec3 vEyeWorld;
 `,
 		albedo: /* glsl */ `
@@ -313,10 +356,12 @@ varying vec3 vEyeWorld;
 	float rim = length( eye.xy );
 	chCornea = 1.0 - smoothstep( 0.44, 0.56, rim );
 	// The lids and lashes shade the ball: most from above, then toward both corners.
-	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.05, 0.55, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	// The edge moves with gaze and blink. Right below it lies the dark line of lashes and wet lid.
+	float below = uLid - 0.12 * eye.x * eye.x - eye.y;
+	chLidShade = ( 1.0 - 0.58 * exp( - max( below, 0.0 ) / 0.20 ) ) * ( 1.0 - 0.72 * exp( - pow2( max( below, 0.0 ) / 0.085 ) ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
 	// The painted ball turns brown behind the visible part; a side glance must still show white.
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
-	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
+	vec3 sclera = vec3( 0.66, 0.61, 0.575 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
 	diffuseColor.rgb *= mix( sclera, mix( vec3( 1.0, 0.94, 0.88 ), vec3( 0.35 ), 1.0 - smoothstep( 0.14, 0.22, rim ) ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 `,
@@ -329,7 +374,7 @@ varying vec3 vEyeWorld;
 	iblIrradiance *= pow( vec3( chLidShade ), vec3( 0.85, 1.0, 1.05 ) );
 #endif
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
-	radiance *= mix( chLidShade, 1.0, mix( 0.35, 0.8, chCornea ) );
+	radiance *= mix( chLidShade, 1.0, 0.25 ) * mix( 0.45, 1.0, chCornea );
 #endif
 `,
 		finish: /* glsl */ `
@@ -496,7 +541,7 @@ export function measureFaceFrame(modelRoot: THREE.Object3D): FaceFrame | null {
 	});
 	// Dark hair is far below any skin tone. Fair hair is not: its own mean brightness sets the limit.
 	const mean = hairMap ? meanLuminance(hairMap) : 0;
-	return { matrix, forward: z, crown: new THREE.Vector3(0, 1.75, -1.35).applyMatrix4(matrix.clone().invert()), hairLum: mean > 0.1 ? mean * 1.25 : 0.055 };
+	return { matrix, forward: z, crown: new THREE.Vector3(0, 1.75, -1.35).applyMatrix4(matrix.clone().invert()), hairLum: mean > 0.1 ? mean * 1.25 : 0.055, hairColor: new THREE.Color(0, 0, 0), hairGain: 1 };
 }
 
 const failed = new Set<string>();
@@ -534,13 +579,16 @@ export function enhanceCharacterMaterial(
 	const uniforms: Record<string, THREE.IUniform> = {
 		uDetail: { value: detail },
 		uDetailScale: { value: kind === "fabric" ? 95 : isHead ? 26 : 20 },
-		uTint: { value: tint.clone() },
+		uTint: { value: kind === "hair" || isHead ? face!.hairColor.clone() : kind === "skin" ? new THREE.Color(0, 0, 0) : tint.clone() },
+		uHairGain: { value: face?.hairGain ?? 1 },
+		uLid: { value: 0.45 },
 		uAmount: { value: kind === "fabric" ? tintAmount : isHead ? 1 : 0 },
 		uFace: { value: face?.matrix ?? IDENTITY },
 		uForward: { value: face?.forward ?? FORWARD },
 		uCrown: { value: face?.crown ?? FORWARD },
 		uHairLum: { value: isHead ? face!.hairLum : 0 },
 	};
+	if (kind === "eyes") mat.userData.uLid = uniforms.uLid;
 	const previous = mat.onBeforeCompile;
 	const previousKey = Object.prototype.hasOwnProperty.call(mat, "customProgramCacheKey") ? mat.customProgramCacheKey.call(mat) : previous.toString();
 	mat.onBeforeCompile = (shader, renderer) => {
@@ -558,5 +606,5 @@ export function enhanceCharacterMaterial(
 		shader.fragmentShader = fragment;
 		shader.vertexShader = vertex;
 	};
-	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-4`;
+	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-5`;
 }
