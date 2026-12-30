@@ -1,9 +1,10 @@
 import * as THREE from "three";
+import { Marks } from "./marks.ts";
 import { clamp } from "./math.ts";
 import { playerMotion } from "./motion.ts";
 import { type HitSurface, raycastLayout } from "./raycast.ts";
 
-type Kind = "shell" | "spark" | "paper" | "chip" | "hole";
+type Kind = "shell" | "spark" | "paper" | "chip";
 interface Particle {
 	alive: boolean;
 	pos: THREE.Vector3;
@@ -21,13 +22,13 @@ interface Pool { mesh: THREE.InstancedMesh; items: Particle[]; next: number; liv
 interface Puff { alive: boolean; pos: THREE.Vector3; vel: THREE.Vector3; life: number; max: number; size: number; grow: number; alpha: number; seed: number; tint: THREE.Color }
 
 const MAX_PUFFS = 40;
-const DUST: Record<HitSurface, { color: number; chips: number; dust: number }> = {
-	carpet: { color: 0x2f5a45, chips: 5, dust: 0.25 },
+const DUST: Record<HitSurface, { color: number; chips: number; dust: number; dustColor?: number }> = {
+	carpet: { color: 0x1d3a2b, dustColor: 0x6f7d74, chips: 7, dust: 0.22 },
 	stone: { color: 0xb9b7b0, chips: 9, dust: 0.6 },
 	tile: { color: 0xd8d8d2, chips: 10, dust: 0.45 },
-	plaster: { color: 0xe4e2da, chips: 10, dust: 0.9 },
+	plaster: { color: 0xc9c4b6, dustColor: 0xe4e2da, chips: 14, dust: 0.9 },
 	ceiling: { color: 0xdedcd2, chips: 12, dust: 0.8 },
-	wood: { color: 0x6b4226, chips: 9, dust: 0.3 },
+	wood: { color: 0xa87a4a, dustColor: 0x8a6a4c, chips: 12, dust: 0.3 },
 	metal: { color: 0x8c9093, chips: 0, dust: 0.08 },
 };
 
@@ -39,6 +40,7 @@ export class EffectPools {
 	readonly group = new THREE.Group();
 	private readonly pools: Record<Kind, Pool>;
 	private readonly puffs: Puff[] = [];
+	private readonly marks = new Marks();
 	private readonly puffMesh: THREE.InstancedMesh;
 	private readonly puffMat: THREE.ShaderMaterial;
 	private readonly puffData: THREE.InstancedBufferAttribute;
@@ -47,11 +49,14 @@ export class EffectPools {
 	private readonly s = new THREE.Vector3();
 	private readonly q = new THREE.Quaternion();
 	private readonly v = new THREE.Vector3();
+	private readonly q0 = new THREE.Vector3();
 	private readonly color = new THREE.Color();
 	onShellBounce?: (pos: THREE.Vector3) => void;
 
 	constructor() {
 		this.group.name = "SeveranceFX";
+		this.group.add(this.marks.group);
+		this.disposables.push(this.marks);
 		const make = (geo: THREE.BufferGeometry, mat: THREE.Material, n: number): Pool => {
 			const mesh = new THREE.InstancedMesh(geo, mat, n);
 			mesh.frustumCulled = false;
@@ -71,16 +76,11 @@ export class EffectPools {
 		const case9 = new THREE.LatheGeometry(
 			[[0, -0.0096], [0.0049, -0.0096], [0.0049, -0.0085], [0.0042, -0.008], [0.0042, -0.0071], [0.0049, -0.0064], [0.0048, 0.0096], [0.0042, 0.0096], [0.0041, 0.002]].map(([x, y]) => new THREE.Vector2(x, y)), 12,
 		);
-		const hole = new THREE.CircleGeometry(0.011, 14);
-		const holeCol = new Float32Array(hole.getAttribute("position").count * 3).fill(0.62);
-		holeCol.fill(0.015, 0, 3);
-		hole.setAttribute("color", new THREE.BufferAttribute(holeCol, 3));
 		this.pools = {
 			shell: make(case9, new THREE.MeshStandardMaterial({ color: 0xd9b063, metalness: 1, roughness: 0.28, side: THREE.DoubleSide }), 24),
 			spark: make(new THREE.BoxGeometry(0.003, 0.003, 0.018), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.9, 1.1) }), 64),
 			paper: make(new THREE.PlaneGeometry(0.148, 0.21), new THREE.MeshStandardMaterial({ color: 0xf0eadb, roughness: 0.9, side: THREE.DoubleSide }), 48),
 			chip: make(new THREE.DodecahedronGeometry(0.0032).scale(1, 0.55, 1.3), new THREE.MeshStandardMaterial({ roughness: 0.9 }), 96),
-			hole: make(hole, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), 24),
 		};
 		for (let i = 0; i < 96; i++) this.pools.chip.mesh.setColorAt(i, this.color.setHex(0xffffff));
 
@@ -175,22 +175,19 @@ export class EffectPools {
 		const d = DUST[surface];
 		const chip = this.pools.chip;
 		for (let i = 0; i < Math.round(d.chips * power); i++) {
-			const slot = chip.next, p = this.spawn("chip", pos, rand(0.5, 1.1), rand(0.35, 1.3));
+			const slot = chip.next, p = this.spawn("chip", pos, rand(3, 6), rand(0.5, 1) * (Math.random() < 0.3 ? 2.6 : 1.2));
 			chip.mesh.setColorAt(slot, this.color.setHex(d.color).multiplyScalar(rand(0.7, 1.05)));
-			p.vel.set(rand(-1, 1), rand(-0.6, 1.1), rand(-1, 1)).multiplyScalar(1.3).addScaledVector(normal, rand(0.8, 2.6));
+			p.vel.set(rand(-1, 1), rand(-0.6, 1.1), rand(-1, 1)).multiplyScalar(0.9).addScaledVector(normal, rand(0.5, 2.4));
 			p.spin.set(rand(-20, 20), rand(-20, 20), rand(-20, 20));
 		}
 		if (chip.mesh.instanceColor) chip.mesh.instanceColor.needsUpdate = true;
 		if (surface === "metal" || surface === "stone") this.sparks(pos, Math.round(7 * power), 2.4, normal);
-		for (let i = 0; i < 3; i++) {
-			this.v.copy(normal).multiplyScalar(rand(0.25, 0.7)).add(this.s.set(rand(-0.15, 0.15), rand(-0.05, 0.2), rand(-0.15, 0.15)));
-			this.puff(pos, this.v, rand(0.05, 0.08), rand(0.22, 0.36), rand(0.5, 0.9), d.dust * 0.55 * power, d.color);
+		// The dust leaves along the normal as a jet that slows down, so the hole stays in view.
+		for (let i = 0; i < 5; i++) {
+			this.v.copy(normal).multiplyScalar(0.7 + i * 0.75).add(this.s.set(rand(-0.22, 0.22), rand(-0.1, 0.22), rand(-0.22, 0.22)));
+			this.puff(this.q0.copy(pos).addScaledVector(normal, 0.02 + i * 0.03), this.v, 0.018 + i * 0.012, 0.1 + i * 0.05, rand(0.45, 0.75) + i * 0.08, d.dust * (0.5 - i * 0.05) * power, d.dustColor ?? d.color);
 		}
-		if (mark) {
-			const p = this.spawn("hole", this.v.copy(pos).addScaledVector(normal, 0.0015), 45, rand(0.8, 1.15));
-			p.vel.set(0, 0, 0); p.spin.set(0, 0, 0);
-			p.rot.setFromUnitVectors(Z, normal);
-		}
+		if (mark) this.marks.add(pos, normal, surface);
 	}
 
 	private bounceOffWalls(p: Particle, dt: number): void {
@@ -232,7 +229,7 @@ export class EffectPools {
 				p.life += dt;
 				if (p.life >= p.max) { p.alive = false; pool.live--; this.m.makeScale(0, 0, 0); pool.mesh.setMatrixAt(i, this.m); continue; }
 				n = i + 1;
-				if (kind !== "hole" && !p.resting) {
+				if (!p.resting) {
 					if (kind === "paper") {
 						// A sheet falls slowly and glides along its own plane.
 						const drag = Math.exp(-2.1 * dt);
@@ -248,6 +245,7 @@ export class EffectPools {
 						if (kind === "shell") this.land(p, floor);
 						else {
 							p.pos.y = floor; p.vel.multiplyScalar(0.3); p.vel.y = 0; p.spin.set(0, 0, 0);
+							if (kind === "chip" && p.vel.lengthSq() < 0.01) p.resting = true;
 							if (kind === "paper") { p.rot.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, i * 2.4)); p.resting = true; }
 						}
 					}
@@ -255,7 +253,7 @@ export class EffectPools {
 					if (w > 0.01) p.rot.multiply(this.q.setFromAxisAngle(this.v.copy(p.spin).divideScalar(w), w * dt));
 					if (kind === "spark" && p.vel.lengthSq() > 0.01) p.rot.setFromUnitVectors(Z, this.v.copy(p.vel).normalize());
 				}
-				const size = p.size * clamp((p.max - p.life) / (kind === "paper" ? 0.35 : kind === "hole" ? 2 : 0.12), 0, 1);
+				const size = p.size * clamp((p.max - p.life) / (kind === "paper" ? 0.35 : 0.12), 0, 1);
 				this.m.compose(p.pos, p.rot, this.s.set(size, size, size * p.stretch));
 				pool.mesh.setMatrixAt(i, this.m);
 			}
@@ -292,6 +290,7 @@ export class EffectPools {
 	setAllVisible(on: boolean): void {
 		for (const kind in this.pools) this.pools[kind as Kind].mesh.visible = on;
 		this.puffMesh.visible = on;
+		this.marks.setAllVisible(on);
 	}
 
 	dispose(): void { for (const d of this.disposables) d.dispose(); }

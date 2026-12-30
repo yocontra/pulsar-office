@@ -179,6 +179,12 @@ const SWING = { windup: 0.18, contact: 0.34, follow: 0.48, end: 0.64 };
 /** Longest wind-up that is still left after the button is released, in seconds. */
 const RELEASE_WINDUP = 0.045;
 const SAW_CONTACT = 0.42;
+/** The saw is drawn over the body until here. */
+const SAW_DRAWN = 0.72;
+/** From the handle to the part of the barrel that hits, in view metres. */
+const SWEET_SPOT = 0.47;
+/** Taking a weapon from the wall: reach, close the hand, pull. Seconds. */
+const TAKE = { reach: 0.15, grip: 0.2, end: 0.39 };
 
 const VIEW_SCALE: Record<WeaponKind, number> = { bat: 0.86, saw: 0.94, gun: 1 };
 /** Handle centre and direction in weapon space, for the hands. */
@@ -316,10 +322,24 @@ export class WeaponSystem {
 	private charging = false;
 	private chargeTime = 0;
 	private readonly swingFrom = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
+	private readonly swingEnd = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
+	private readonly basis = new THREE.Matrix4();
+	private readonly qb = new THREE.Quaternion();
 	private contactDone = true;
 	private struck = false;
 	private contactQueue: Array<() => void> = [];
 	private sinceContact = 9;
+	/** Where the stroke has to land, in the world; null when nobody is in reach. */
+	private target: THREE.Vector3 | null = null;
+	private readonly targetAt = new THREE.Vector3();
+	private lungeTo = 0;
+	private takeTime = -1;
+	private readonly rackPose = new THREE.Matrix4();
+	private readonly takePos = new THREE.Vector3();
+	private readonly takeQuat = new THREE.Quaternion();
+	private readonly ray = new THREE.Vector3();
+	private readonly ve = new THREE.Vector3();
+	private readonly shotDir = new THREE.Vector3(0, 0, -1);
 	private swingStart = 0;
 	private windupDepth = 1;
 	private weaponHold = 0;
@@ -531,7 +551,12 @@ export class WeaponSystem {
 
 	equip(kind: WeaponKind | null): void {
 		if (kind !== null) this.inventory.add(kind);
-		if (kind !== this.equipped) this.equipProgress = kind ? 0 : 1;
+		if (kind !== this.equipped) {
+			this.equipProgress = kind ? 0 : 1;
+			this.takeTime = -1;
+			if (kind) this.takeFromRack(kind);
+		}
+		this.target = null;
 		if (kind !== "gun" && this.reloading) { this.reloading = false; this.reloadTimer = 0; if (this.ammo === 0) this.ammo = this.magSize; }
 		this.equipped = kind;
 		this.aiming = false;
@@ -541,6 +566,38 @@ export class WeaponSystem {
 		this.contactDone = true;
 		this.contactQueue.length = 0;
 		for (const k of WEAPON_KINDS) this.models[k].visible = k === kind;
+	}
+
+	/** The weapon on the wall is still visible: the hand goes there and takes that one. */
+	private takeFromRack(kind: WeaponKind): void {
+		const onWall = this.scene.getObjectByName(`Weapon_${kind}`);
+		if (!onWall?.visible) return;
+		onWall.updateWorldMatrix(true, false);
+		const at = this.va.setFromMatrixPosition(onWall.matrixWorld).sub(this.camera.position), far = at.length();
+		if (far > 3.8 || at.dot(this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion)) < far * 0.6) return;
+		this.rackPose.copy(onWall.matrixWorld);
+		this.takeTime = 0;
+		this.equipProgress = 1;
+	}
+
+	/**
+	 * The engine names the point that the bat or saw stroke has to meet, before the stroke moves. The arc ends
+	 * there, the body leans in, and the weapon stops on it. Null: a free swing.
+	 */
+	aimStroke(point: { x: number; y: number; z: number } | null): void {
+		this.target = null;
+		if (!point || !this.equipped || this.equipped === "gun") return;
+		// From the middle of the limb to its near side, on the side that the weapon comes from.
+		const toEye = this.va.copy(this.camera.position).sub(this.targetAt.set(point.x, point.y, point.z)).normalize();
+		this.targetAt.addScaledVector(toEye, 0.09).addScaledVector(this.vb.set(1, 0, 0).applyQuaternion(this.camera.quaternion), this.equipped === "bat" ? 0.06 : 0.02);
+		this.target = this.targetAt;
+		const far = this.targetAt.distanceTo(this.camera.position);
+		this.lungeTo = clamp(far - (this.equipped === "bat" ? 1.05 : 0.85), 0, 0.42) * playerMotion.comfort;
+	}
+
+	/** The point on the body that the stroke meets, or null for a free swing. */
+	getContactPoint(): THREE.Vector3 | null {
+		return this.target?.clone() ?? null;
 	}
 
 	setAiming(on: boolean): void {
@@ -589,7 +646,9 @@ export class WeaponSystem {
 	spawnShotTracer(fromWorld: THREE.Vector3, toWorld: THREE.Vector3): void {
 		const end = this.va.copy(toWorld), dir = this.vb.copy(toWorld).sub(this.camera.position);
 		const len = dir.length();
-		dir.divideScalar(len || 1);
+		// A miss goes where the barrel pointed, not where the crosshair is.
+		if (len > 17) end.copy(this.camera.position).addScaledVector(dir.copy(this.shotDir), len);
+		else dir.divideScalar(len || 1);
 		const hit = playerMotion.layout ? raycastLayout(playerMotion.layout, this.camera.position.x, this.camera.position.y, this.camera.position.z, dir.x, dir.y, dir.z, 40) : null;
 		// The engine sends a point 18 m out for a miss; anything nearer is a person.
 		if (hit && (len > 17 || hit.t < len - 1.2)) {
@@ -694,9 +753,10 @@ export class WeaponSystem {
 		this.heavySwing = heavy;
 		this.comboFlip = -this.comboFlip;
 		this.contactDone = false;
+		this.target = null;
 		this.swingFrom.pos.copy(this.pos);
 		this.swingFrom.quat.copy(this.quat);
-		this.attackDuration = this.equipped === "saw" ? 0.3 : heavy ? 0.5 : 0.4;
+		this.attackDuration = this.equipped === "saw" ? 0.34 : heavy ? 0.5 : 0.4;
 		this.attackTimer = this.attackDuration;
 		this.cooldown = this.attackDuration * 0.94;
 		this.swingStart = 0;
@@ -720,7 +780,10 @@ export class WeaponSystem {
 		const muzzle = this.getMuzzleWorldPos(this.va);
 		this.onMuzzleFlash?.(muzzle);
 		const fwd = this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
-		this.onShotRay?.(this.camera.position.clone(), fwd.clone());
+		// A little spread: about 2 cm at 3 m from the hip, less when aiming, more in quick fire.
+		const cone = (0.0085 - 0.0065 * clamp(this.ads.x, 0, 1)) * (0.7 + this.spread), turn = r() * 6.283, off = Math.sqrt(r()) * cone;
+		this.shotDir.set(Math.cos(turn) * off, Math.sin(turn) * off, -1).normalize().applyQuaternion(this.camera.quaternion);
+		this.onShotRay?.(this.camera.position.clone(), this.shotDir.clone());
 		for (let i = 0; i < 3; i++) {
 			this.vc.copy(fwd).multiplyScalar(0.9 - i * 0.3).add(this.vd.set((r() - 0.5) * 0.12, 0.05, (r() - 0.5) * 0.12));
 			this.fx.puff(muzzle, this.vc, 0.03, 0.16 + i * 0.05, 0.5 + i * 0.14, 0.16, 0xd4d6d4);
@@ -756,7 +819,11 @@ export class WeaponSystem {
 		}
 		this.equipProgress = Math.min(1, this.equipProgress + dt * 3.6);
 		this.attackTimer = Math.max(0, this.attackTimer - wdt);
-		const p = this.attackTimer > 0 ? 1 - this.attackTimer / this.attackDuration : 0;
+		let p = this.attackTimer > 0 ? 1 - this.attackTimer / this.attackDuration : 0;
+		// The frame of contact shows the contact itself, not a point somewhere past it.
+		const meets = this.equipped === "bat" ? SWING.contact : SAW_CONTACT;
+		if (!this.contactDone && p >= meets) { p = meets; this.attackTimer = this.attackDuration * (1 - meets); }
+		this.leanIn(p, meets, dt);
 
 		const eq = this.equipped, busy = p > 0 || this.charging || this.reloading || this.sinceShot < 0.35;
 		const ads = this.ads.step(this.aiming && eq && !this.reloading ? 1 : 0, dt);
@@ -797,6 +864,7 @@ export class WeaponSystem {
 			const u = 1 - this.equipProgress, drop = u * u * (1 + 0.5 * u);
 			this.pos.y -= drop * 0.3;
 			this.quat.premultiply(this.qa.setFromAxisAngle(this.va.set(1, 0, 0), -drop * 0.7));
+			if (this.takeTime >= 0) this.poseTake(eq, dt);
 			const model = this.models[eq];
 			model.quaternion.copy(this.quat);
 			if (eq === "bat") model.position.copy(this.pos).sub(this.va.set(0, BAT_HANDLE_Y * VIEW_SCALE.bat, 0).applyQuaternion(this.quat));
@@ -808,7 +876,7 @@ export class WeaponSystem {
 		const landedLastFrame = this.sinceContact === 0;
 		this.sinceContact += dt;
 		if (landedLastFrame && !this.struck) this.strikeBuilding();
-		if (p > 0 && !this.contactDone && p >= (eq === "bat" ? SWING.contact : SAW_CONTACT)) {
+		if (p > 0 && !this.contactDone && p >= meets) {
 			this.contactDone = true;
 			this.struck = false;
 			this.sinceContact = 0;
@@ -819,6 +887,42 @@ export class WeaponSystem {
 		if (!this.ejected && this.sinceShot >= EJECT_AT) { this.ejected = true; this.ejectShell(); }
 		this.updateFlash(dt);
 		this.fx.update(dt);
+	}
+
+	/** The body goes with a stroke that has a target, and towards the rack. */
+	private leanIn(p: number, meets: number, dt: number): void {
+		const m = playerMotion;
+		let want = 0;
+		if (this.takeTime >= 0) want = clamp(this.takeTime / TAKE.reach, 0, 1) * (this.takeTime < TAKE.grip ? 0.5 : 0) * m.comfort;
+		else if (this.target && p > 0) want = p <= meets ? this.lungeTo * smooth01(p / meets) : p < 0.62 ? this.lungeTo : 0;
+		want = Math.min(want, Math.max(0, m.wallDistance + m.lunge - 0.3));
+		m.lunge += (want - m.lunge) * (1 - Math.exp(-(want > m.lunge ? 34 : 9) * dt));
+		if (m.lunge < 0.0005) m.lunge = 0;
+	}
+
+	/** A world point as a direction and distance in the frame of the hands. */
+	private inHands(world: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+		out.copy(world).sub(this.camera.position).applyQuaternion(this.qa.copy(this.camera.quaternion).invert());
+		return out.sub(this.viewRoot.position).applyQuaternion(this.qa.copy(this.viewRoot.quaternion).invert());
+	}
+
+	/** Reach to the peg, close the hand, pull the weapon to the body. It starts exactly where it hung. */
+	private poseTake(eq: WeaponKind, dt: number): void {
+		this.takeTime += dt;
+		const t = this.takeTime;
+		if (t >= TAKE.end) { this.takeTime = -1; return; }
+		const scale = this.vc, pos = this.takePos, q = this.takeQuat;
+		this.rackPose.decompose(pos, q, scale);
+		this.inHands(pos, pos);
+		q.premultiply(this.qb.copy(this.camera.quaternion).multiply(this.viewRoot.quaternion).invert());
+		// The rack shows the weapons larger than life. Nearer and at true size gives the same picture, within reach of an arm.
+		pos.multiplyScalar(VIEW_SCALE[eq] / scale.x);
+		if (eq === "bat") pos.add(this.va.set(0, BAT_HANDLE_Y * VIEW_SCALE.bat, 0).applyQuaternion(q));
+		// Off the peg first, then home.
+		pos.y += 0.035 * smooth01((t - TAKE.reach) / 0.07);
+		const u = smooth01((t - TAKE.grip) / (TAKE.end - TAKE.grip));
+		this.pos.lerpVectors(pos, this.va.copy(this.pos), u);
+		this.quat.copy(q.slerp(this.qb.copy(this.quat), u));
 	}
 
 	/** Hit-stop and rebound. */
@@ -908,9 +1012,11 @@ export class WeaponSystem {
 					const u = (p - SWING.windup) / (SWING.contact - SWING.windup);
 					this.batAt(BAT_CONTACT, Math.min(1, Math.pow(u, 2.2)));
 				}
-				if (p > SWING.contact) this.batAt(BAT_FOLLOW, Math.pow((p - SWING.contact) / (SWING.follow - SWING.contact), 0.85));
+				if (this.target) this.batMeets(clamp((p - SWING.windup) / (SWING.contact - SWING.windup), 0, 1), p);
+				else if (p > SWING.contact) this.batAt(BAT_FOLLOW, Math.pow((p - SWING.contact) / (SWING.follow - SWING.contact), 0.85));
 			} else {
 				// Momentum carries the bat round, then the arms bring it home.
+				if (this.target) { this.batHome(p); this.quat.premultiply(this.qa.setFromAxisAngle(this.va.set(1, 0, 0), kp)); return; }
 				const home = smooth01((p - SWING.end) / (1 - SWING.end));
 				const px = this.vb.copy(this.pos), qx = this.swingFrom.quat.copy(this.quat);
 				this.pos.set(...BAT_FOLLOW.grip);
@@ -924,6 +1030,48 @@ export class WeaponSystem {
 		this.quat.premultiply(this.qa.setFromAxisAngle(this.va.set(1, 0, 0), kp));
 	}
 
+	/** Bends the arc so that the barrel lies on the target at contact, then lets it bounce back. */
+	private batMeets(u: number, p: number): void {
+		const ray = this.inHands(this.target!, this.ray).normalize(), grip = this.takePos.set(clamp(0.13 + ray.x * 0.5, -0.05, 0.26), -0.21 + ray.y * 0.12, -0.50);
+		const along = ray.dot(grip), root = along * along - grip.lengthSq() + SWEET_SPOT * SWEET_SPOT;
+		const dir = this.ve.copy(ray).multiplyScalar(along + Math.sqrt(Math.max(0, root))).sub(grip).normalize();
+		// After contact the barrel springs back the way it came.
+		const back = p > SWING.contact ? Math.sin(clamp((p - SWING.contact) / (SWING.follow - SWING.contact), 0, 1) * Math.PI * 0.5) : 0;
+		dir.applyAxisAngle(this.va.set(0, 1, 0), -back * (this.heavySwing ? 0.38 : 0.55)).applyAxisAngle(this.va.set(1, 0, 0), back * 0.22);
+		grip.x += back * 0.05; grip.z += back * 0.05;
+		const w = Math.pow(u, 2.2);
+		// Undo the general contact pose in the last part of the arc.
+		this.pos.lerp(grip, smooth01(w));
+		this.quat.slerp(this.qb.setFromUnitVectors(UP, dir), smooth01(w));
+		if (p >= SWING.contact) { this.swingEnd.pos.copy(this.pos); this.swingEnd.quat.copy(this.quat); }
+	}
+
+	private batHome(p: number): void {
+		const u = smooth01((p - SWING.follow) / (0.92 - SWING.follow));
+		this.pos.lerpVectors(this.swingEnd.pos, this.va.copy(this.pos), u);
+		this.quat.copy(this.qb.copy(this.swingEnd.quat).slerp(this.quat, u));
+	}
+
+	/** The blade is laid across the body with its teeth on it, and pulled back over its length. */
+	private sawAcross(p: number): void {
+		const ray = this.inHands(this.target!, this.ray).normalize(), tilt = 0.22 * this.comboFlip;
+		const x = this.ve.set(-0.80, tilt, -0.52).normalize();
+		const y = this.vb.copy(ray).negate().add(this.va.set(0, 0.75, 0));
+		y.addScaledVector(x, -y.dot(x)).normalize();
+		const z = this.vc.crossVectors(x, y);
+		this.qb.setFromRotationMatrix(this.basis.makeBasis(x, y, z));
+		const drawn = smooth01((p - SAW_CONTACT) / (SAW_DRAWN - SAW_CONTACT));
+		// Part of the blade on the target, measured from the middle: heel first, tip last.
+		const part = -0.02 + 0.27 * drawn, touch = this.takePos.copy(ray).multiplyScalar(0.74);
+		touch.addScaledVector(x, -part * VIEW_SCALE.saw).addScaledVector(y, 0.045);
+		// It comes down on the body from above and from the right.
+		const near = smooth01((p - 0.16) / (SAW_CONTACT - 0.16));
+		touch.addScaledVector(this.va.set(0.10, 0.16, 0.05), 1 - near);
+		const w = near * (1 - smooth01((p - SAW_DRAWN) / (0.98 - SAW_DRAWN)));
+		this.pos.lerp(touch, w);
+		this.quat.slerp(this.qb, w);
+	}
+
 	private poseSaw(p: number, ads: number, sprint: number, wall: number, kp: number): void {
 		this.pos.set(...SAW_REST.pos);
 		this.quat.setFromEuler(this.euler.set(...SAW_REST.rot));
@@ -932,13 +1080,14 @@ export class WeaponSystem {
 		this.lerpPose(SAW_WALL, wall);
 		if (p > 0) {
 			// Draw back, slash across, return: the side changes with every stroke.
-			const f = this.comboFlip;
+			const f = this.target ? 1 : this.comboFlip;
 			const back = smooth01(p / 0.24) * (1 - smooth01((p - 0.24) / 0.2));
-			const cut = smooth01((p - 0.24) / 0.26) * (1 - smooth01((p - 0.58) / 0.42));
+			const cut = this.target ? 0 : smooth01((p - 0.24) / 0.26) * (1 - smooth01((p - 0.58) / 0.42));
 			this.pos.x += back * 0.07 * f - cut * 0.17 * f;
 			this.pos.y += back * 0.07 - cut * 0.02;
 			this.pos.z += back * 0.05 - cut * 0.13;
 			this.quat.premultiply(this.qa.setFromEuler(this.euler.set(back * 0.28 - cut * 0.22, -back * 0.3 * f + cut * 0.55 * f, -back * 0.35 * f + cut * 0.5 * f)));
+			if (this.target) this.sawAcross(p);
 		}
 		this.quat.premultiply(this.qa.setFromAxisAngle(this.va.set(1, 0, 0), kp));
 	}
@@ -955,8 +1104,9 @@ export class WeaponSystem {
 			up.copy(UP).applyQuaternion(q);
 			// Top hand right, bottom hand left, thumbs towards the barrel. Both arms come from the chest.
 			at.copy(this.pos).addScaledVector(up, 0.044);
-			R.hold("bat", at, up, fwd.copy(at).sub(ELBOW_R), ELBOW_R);
+			R.hold("bat", at, up, fwd.copy(at).sub(ELBOW_R), ELBOW_R, this.reachFor(at));
 			at.copy(this.pos).addScaledVector(up, -0.046);
+			this.joinHand(at);
 			L.hold("bat", at, up, fwd.copy(at).sub(ELBOW_L), ELBOW_L);
 			return;
 		}
@@ -965,7 +1115,9 @@ export class WeaponSystem {
 			up.copy(h.up).applyQuaternion(q);
 			fwd.copy(h.forward).applyQuaternion(q);
 			at.copy(h.at).multiplyScalar(VIEW_SCALE[eq]).applyQuaternion(q).add(this.pos);
-			R.hold(eq, at, up, fwd, ELBOW_R);
+			// On the wall the weapon lies across the view: the hand comes from the body and turns with the pull.
+			if (this.takeTime >= 0) fwd.lerp(this.vd.copy(at).sub(ELBOW_R).normalize(), 1 - smooth01((this.takeTime - TAKE.grip) / (TAKE.end - TAKE.grip)));
+			R.hold(eq, at, up, fwd, ELBOW_R, this.reachFor(at));
 			if (eq === "saw") { L.group.visible = false; return; }
 			this.poseSupportHand(L, sprint);
 			return;
@@ -1006,6 +1158,18 @@ export class WeaponSystem {
 		this.setEnvironment(target.texture);
 	}
 
+	/** While the hand is on its way to the rack: how open it is. Moves `at` along the way. */
+	private reachFor(at: THREE.Vector3): boolean {
+		if (this.takeTime < 0 || this.takeTime >= TAKE.reach) return false;
+		at.lerp(this.vd.set(0.24, -0.46, -0.36), 1 - smooth01(this.takeTime / TAKE.reach));
+		return this.takeTime < TAKE.reach * 0.8;
+	}
+
+	/** The other hand stays low until the weapon arrives. */
+	private joinHand(at: THREE.Vector3): void {
+		if (this.takeTime >= 0) at.lerp(this.vd.set(-0.24, -0.52, -0.36), 1 - smooth01((this.takeTime - TAKE.grip) / (TAKE.end - TAKE.grip)));
+	}
+
 	/** The left hand steadies the gun, changes the magazine, works the slide, and hangs back in a sprint. */
 	private poseSupportHand(L: HandRig, sprint: number): void {
 		const q = this.quat, at = this.va, up = this.vb, fwd = this.vc, h = GUN_HANDLE;
@@ -1019,6 +1183,7 @@ export class WeaponSystem {
 		mag.visible = false;
 		if (r < 0) {
 			onGrip.lerp(this.vd.set(-0.18, -0.55, -0.30), smooth01(sprint));
+			this.joinHand(onGrip);
 			L.hold("support", at, up, fwd, ELBOW_L);
 			return;
 		}
