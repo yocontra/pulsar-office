@@ -54,6 +54,7 @@ import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
+import { WeaponOverlayPass } from "./WeaponOverlayPass.ts";
 import { WeaponSystem } from "./Weapons.ts";
 import { buildWorkstations, type WorkstationSystem } from "./Workstation.ts";
 
@@ -102,6 +103,22 @@ const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
 /** Exposure for the traced lighting with every panel lit. */
 const BASE_EXPOSURE = 1.1;
 
+type DrawItem = { id: number; z: number; groupOrder: number; renderOrder: number; geometry: THREE.BufferGeometry; object: THREE.Object3D };
+
+/** Walls, floors and ceilings: their centre says little about their distance, and nearly everything stands in front of them. */
+function isShell(o: DrawItem): boolean {
+	const sphere = (o.object as THREE.InstancedMesh).boundingSphere ?? o.geometry.boundingSphere;
+	return sphere !== null && sphere !== undefined && sphere.radius > 4;
+}
+
+/**
+ * Draw order by distance. The default order groups by material first, so rooms behind a wall were shaded in full before
+ * the wall covered them. One pixel costs far more here than a change of material.
+ */
+function nearFirst(a: DrawItem, b: DrawItem): number {
+	return a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || Number(isShell(a)) - Number(isShell(b)) || a.z - b.z || a.id - b.id;
+}
+
 export class OfficeEngine {
 	readonly renderer: THREE.WebGLRenderer;
 	readonly scene: THREE.Scene;
@@ -128,6 +145,8 @@ export class OfficeEngine {
 	private dressing: SetDressing | null = null;
 	private culling: RoomCulling | null = null;
 	private cullingOff = false;
+	private weaponPass: WeaponOverlayPass | null = null;
+	private smaaPass: EffectPass | null = null;
 	private emergencyLenses: THREE.InstancedMesh | null = null;
 	private emergencyMat: THREE.MeshStandardMaterial | null = null;
 	private props: PropPhysics | null = null;
@@ -262,6 +281,7 @@ export class OfficeEngine {
 		});
 		this.composer.addPass(new RenderPass(this.scene, this.camera));
 		this.setMsaa(4);
+		this.renderer.setOpaqueSort(nearFirst);
 
 		try {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
@@ -277,6 +297,9 @@ export class OfficeEngine {
 			console.warn("[office] N8AO disabled:", err);
 		}
 
+		this.weaponPass = new WeaponOverlayPass(this.weapons);
+		this.composer.addPass(this.weaponPass);
+
 		const bloom = new BloomEffect({
 			luminanceThreshold: 1.32,
 			luminanceSmoothing: 0.24,
@@ -290,15 +313,8 @@ export class OfficeEngine {
 		// Tone-map first so edge detection operates on final display-range contrast,
 		// then SMAA smooths what multisampling cannot: the borders of lamps and patterns inside a surface.
 		this.composer.addPass(new EffectPass(this.camera, bloom, tone, contrast, vignette));
-		this.composer.addPass(
-			new EffectPass(
-				this.camera,
-				new SMAAEffect({
-					preset: SMAAPreset.HIGH,
-					edgeDetectionMode: EdgeDetectionMode.COLOR,
-				}),
-			),
-		);
+		this.smaaPass = new EffectPass(this.camera, new SMAAEffect({ preset: SMAAPreset.HIGH, edgeDetectionMode: EdgeDetectionMode.COLOR }));
+		this.composer.addPass(this.smaaPass);
 
 		if (!this.gi) this.addFallbackLights();
 
@@ -1550,11 +1566,13 @@ export class OfficeEngine {
 	setDisabled(bits: number): void {
 		this.gi?.setDisabled(bits);
 		this.cullingOff = Boolean(bits & 256);
-		this.setMsaa(bits & 512 ? 0 : 4);
+		this.renderer.setOpaqueSort(bits & 2048 ? (null as never) : nearFirst);
+		this.setMsaa(bits & 512 ? 0 : bits & 8192 ? 2 : 4);
 		for (const p of this.composer.passes) {
 			if (!(p instanceof N8AOPostPass)) continue;
 			p.enabled = !(bits & 8);
 			p.configuration.halfRes = !(bits & 1024);
+			(p.configuration as unknown as { denoiseIterations: number }).denoiseIterations = bits & 16384 ? 1 : 2;
 		}
 		if (this.dressing) this.dressing.group.visible = !(bits & 16);
 		if (this.characters) this.characters.group.visible = !(bits & 32);
@@ -1970,10 +1988,8 @@ export class OfficeEngine {
 			this.readyBy = null;
 			this.callbacks.onReady();
 		}
+		if (this.weaponPass) this.weaponPass.enabled = !this.overviewActive;
 		this.composer.render(dt);
-		if (!this.overviewActive) {
-			this.weapons.renderOverlay(this.renderer);
-		}
 		this.lastDrawCalls = this.renderer.info.render.calls;
 		this.lastTriangles = this.renderer.info.render.triangles;
 	};

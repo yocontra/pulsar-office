@@ -433,7 +433,8 @@ const LIGHT = /* glsl */ `
 		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 1.5 / giSpread ), h ) ) {
 			vec3 hp = giP + giR * h.t;
 			float giCone = h.t * giSpread;
-			vec3 giE = h.n.y < -0.5 && hp.y > 2.5 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
+			// The thin side of a lamp gets the same cone filter as its lens. Without it the reflection has a bright outline.
+			vec3 giE = ( h.n.y < -0.5 && hp.y > 2.5 ) || hp.y > 3.02 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
 			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
 			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.45, 1.5, giCone ) ) );
 		}
