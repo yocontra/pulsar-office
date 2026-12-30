@@ -7,7 +7,7 @@ export const MARK_OF: Record<HitSurface, MarkKind> = {
 	plaster: "plaster", ceiling: "plaster", wood: "wood", metal: "steel", carpet: "carpet", stone: "stone", tile: "stone",
 };
 /** Edge of the quad in metres, and how many marks stay before the oldest is used again. */
-const SIZE: Record<MarkKind, number> = { plaster: 0.105, wood: 0.1, steel: 0.062, carpet: 0.075, stone: 0.1 };
+const SIZE: Record<MarkKind, number> = { plaster: 0.13, wood: 0.125, steel: 0.075, carpet: 0.09, stone: 0.12 };
 const KEEP: Record<MarkKind, number> = { plaster: 96, wood: 48, steel: 48, carpet: 48, stone: 48 };
 const N = 256;
 

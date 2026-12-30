@@ -780,8 +780,8 @@ export class WeaponSystem {
 		const muzzle = this.getMuzzleWorldPos(this.va);
 		this.onMuzzleFlash?.(muzzle);
 		const fwd = this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
-		// A little spread: about 2 cm at 3 m from the hip, less when aiming, more in quick fire.
-		const cone = (0.0085 - 0.0065 * clamp(this.ads.x, 0, 1)) * (0.7 + this.spread), turn = r() * 6.283, off = Math.sqrt(r()) * cone;
+		// A little spread: about 5 cm at 3 m from the hip, less than 1 cm when aiming, more in quick fire.
+		const cone = (0.018 - 0.0155 * clamp(this.ads.x, 0, 1)) * (0.7 + this.spread), turn = r() * 6.283, off = Math.sqrt(r()) * cone;
 		this.shotDir.set(Math.cos(turn) * off, Math.sin(turn) * off, -1).normalize().applyQuaternion(this.camera.quaternion);
 		this.onShotRay?.(this.camera.position.clone(), this.shotDir.clone());
 		for (let i = 0; i < 3; i++) {
@@ -1063,7 +1063,7 @@ export class WeaponSystem {
 		const drawn = smooth01((p - SAW_CONTACT) / (SAW_DRAWN - SAW_CONTACT));
 		// Part of the blade on the target, measured from the middle: heel first, tip last.
 		const part = -0.02 + 0.27 * drawn, touch = this.takePos.copy(ray).multiplyScalar(0.74);
-		touch.addScaledVector(x, -part * VIEW_SCALE.saw).addScaledVector(y, 0.045);
+		touch.addScaledVector(x, -part * VIEW_SCALE.saw).addScaledVector(y, 0.02);
 		// It comes down on the body from above and from the right.
 		const near = smooth01((p - 0.16) / (SAW_CONTACT - 0.16));
 		touch.addScaledVector(this.va.set(0.10, 0.16, 0.05), 1 - near);

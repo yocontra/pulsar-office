@@ -66,7 +66,7 @@ export function applySurfaces(root: THREE.Object3D): void {
 		// The baked colour maps repeat the base colour, which darkened every metal twice.
 		mat.map = null;
 		// The baked roughness has mirror-like patches; on an even finish they read as dark smudges.
-		if (s.detail === "blued") mat.roughnessMap = mat.metalnessMap = null;
+		if (s.detail === "blued" || s.detail === "steel") mat.roughnessMap = mat.metalnessMap = null;
 		mat.roughness = s.roughness;
 		mat.metalness = s.metalness;
 		if (s.detail === "cloth" && mat.isMeshPhysicalMaterial) { mat.sheen = 0.25; mat.sheenColor.setHex(0x6a737c); }
