@@ -643,6 +643,18 @@ function applyUniqueAppearance(
 	modelRoot.scale.set(wScale, hScale, wScale);
 }
 
+/** Extra bend while a person pushes up from the floor (model space pitch, radians). */
+const GET_UP_CROUCH: ReadonlyArray<readonly [string, number]> = [
+	["Bip01 Spine1", 0.42], ["Bip01 Head", -0.25], ["Bip01 L Thigh", -0.52], ["Bip01 R Thigh", -0.42], ["Bip01 L Calf", 0.68], ["Bip01 R Calf", 0.58],
+];
+/** Bones that may touch the carpet, with the flesh and shoe below the joint in metres. */
+const FLOOR_POINTS: ReadonlyArray<readonly [string, number]> = [
+	["Bip01 L Foot", 0.095], ["Bip01 R Foot", 0.095], ["Bip01 L Toe0", 0.005], ["Bip01 R Toe0", 0.005], ["Bip01 L Calf", 0.06], ["Bip01 R Calf", 0.06],
+	["Bip01 L Hand", 0.03], ["Bip01 R Hand", 0.03], ["Bip01 Pelvis", 0.1],
+];
+/** How a push spreads up the body. */
+const HIT_CHAIN: ReadonlyArray<readonly [string, number]> = [["Bip01 Spine1", 0.6], ["Bip01 Spine2", 0.4], ["Bip01 Head", 0.8]];
+
 export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentCharacterSystem {
 	const group = new THREE.Group();
 	group.name = "LumonAgents";
@@ -1119,6 +1131,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		return m;
 	};
 
+	/** A running body keeps its speed when it falls. */
+	const bodyVelocity = (actor: AgentActor) => new THREE.Vector3(Math.sin(actor.currentYaw), 0, Math.cos(actor.currentYaw)).multiplyScalar(actor.groundSpeed);
+
 	const triggerHitReaction: AgentCharacterSystem["triggerHitReaction"] = (agentId, weapon, hitFromPos, onDeathComplete) => {
 		const actor = actors.get(agentId);
 		if (!actor || actor.locomotion === "dying") return false;
@@ -1138,7 +1153,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		setActorHitFlash(actor, 1.0);
 		stopClips(actor);
 		if (!actor.ragdoll) {
-			actor.ragdoll = createRagdollFromActor(actor.root, actor.bones);
+			actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
 		}
 		applyRagdollImpulse(actor.ragdoll, actor.dyingHitDir, weapon === "bat" ? "bat-heavy" : weapon === "saw" ? "saw" : "headshot");
 		// Immediate crimson HIT badge
@@ -1196,10 +1211,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const len = Math.max(0.01, Math.hypot(dx, dz));
 			const hitDir = new THREE.Vector3(dx / len, 0, dz / len);
 
-			if (wasSeated) {
+			if (wasSeated && (weapon !== "gun" || actor.hp <= 45)) {
 				actor.chairKickSpin = (Math.random() > 0.5 ? 1 : -1) * (weapon === "bat" ? 9.5 : 5.5);
 			}
-			stopClips(actor);
 
 			const ko = actor.hp <= 0;
 			let knockedDown = false;
@@ -1239,23 +1253,30 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			if (ko) {
 				actor.combatState = "ko";
 				actor.combatTimer = 0;
-				actor.ragdoll = createRagdollFromActor(actor.root, actor.bones);
+				stopClips(actor);
+				actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
 				const impulseDir = ejectSeatedRagdoll(actor.ragdoll);
 				applyRagdollImpulse(actor.ragdoll, impulseDir, headshot ? "headshot" : weapon === "bat" ? "bat-heavy" : weapon === "saw" ? "saw" : "gun");
 				knockedDown = true;
 			} else if (weapon === "bat" || (weapon === "saw" && actor.hp <= 60) || (headshot && actor.hp <= 45)) {
 				actor.combatState = "knocked-down";
+				stopClips(actor);
 				actor.combatTimer = heavy ? 3.0 : 2.3;
-				actor.ragdoll = createRagdollFromActor(actor.root, actor.bones);
+				actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
 				const impulseDir = ejectSeatedRagdoll(actor.ragdoll);
 				applyRagdollImpulse(actor.ragdoll, impulseDir, headshot ? "headshot" : weapon === "bat" ? (heavy ? "bat-heavy" : "bat-light") : "saw");
 				knockedDown = true;
 			} else {
 				actor.combatState = "flinch";
 				actor.combatTimer = 0.32;
-				actor.knockVel.set(hitDir.x * (weapon === "saw" ? 2.4 : 1.5), 0, hitDir.z * (weapon === "saw" ? 2.4 : 1.5));
-				actor.currentYaw = Math.atan2(hitFromPos.x - actor.root.position.x, hitFromPos.z - actor.root.position.z);
-				actor.root.rotation.y = actor.currentYaw;
+				// The body stays in its pose; the push travels through a spring in chest and head, and a standing person gives way a little.
+				const push = weapon === "saw" ? 2.4 : 1.5;
+				if (wasSeated) actor.knockVel.set(0, 0, 0);
+				else actor.knockVel.set(hitDir.x * push, 0, hitDir.z * push);
+				const front = hitDir.x * Math.sin(actor.currentYaw) + hitDir.z * Math.cos(actor.currentYaw);
+				const left = hitDir.x * Math.cos(actor.currentYaw) - hitDir.z * Math.sin(actor.currentYaw);
+				actor.hitPitchVel += front * push * 4.2;
+				actor.hitRollVel -= left * push * 3.4;
 			}
 
 			// Immediately force badge refresh with updated HP / KO state
@@ -1269,7 +1290,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			if (!actor) return;
 			actor.hp = actor.maxHp;
 			actor.getUpFromQuats = snapshotActorBones(actor);
-			actor.getUpFromPos.copy(actor.root.position);
+			actor.getUpFromPos.copy(getBone(actor.bones, "Bip01 Pelvis")?.bone.position ?? actor.root.position);
 			actor.ragdoll = null;
 			actor.combatState = "getting-up";
 			actor.combatTimer = 1.35;
@@ -1787,7 +1808,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		return true;
 	};
 
-	const bodyInput: BodyInput = { dt: 0, seated: false, moving: false, sprinting: false, carrying: false, breath: 0, holdHands: false, near: false };
+	const bodyInput: BodyInput = { dt: 0, seated: false, moving: false, sprinting: false, carrying: false, breath: 0, holdHands: false, typing: false, near: false };
 	const gazeInput = { dt: 0, headQuat: new THREE.Quaternion(), eyePos: new THREE.Vector3(), target: new THREE.Vector3(), shifted: false, talk: 0, alert: 0, reading: false };
 	const tmpScale = new THREE.Vector3();
 
@@ -1946,41 +1967,52 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 				if (actor.combatState === "knocked-down" || actor.combatState === "ko") {
 					if (!actor.ragdoll) {
-						actor.ragdoll = createRagdollFromActor(actor.root, actor.bones);
+						actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
 					}
 					stepRagdoll(actor.ragdoll, dt, liveLayoutRef, onBodyImpact);
 					applyRagdollToSkeleton(actor.ragdoll, actor.root, actor.bones);
 				} else if (actor.combatState === "getting-up") {
 					const riseFrac = Math.max(0, Math.min(1, 1 - actor.combatTimer / 1.35));
 					const smooth = riseFrac * riseFrac * (3 - 2 * riseFrac);
-					actor.root.position.y = THREE.MathUtils.lerp(actor.getUpFromPos.y, 0, smooth);
+					actor.root.position.y = 0;
 					actor.root.rotation.x = 0;
+					actor.modelRoot.position.set(0, 0, 0);
+					actor.modelRoot.rotation.set(0, 0, 0);
 					const crouch = Math.sin(riseFrac * Math.PI);
+					// Blend toward the live standing clip, so the end of the recovery already is the next pose.
+					const live = playClip(actor, "StandAtBossDesk", 0) && actor.mixer && actor.body;
+					if (live) {
+						actor.body!.restore();
+						actor.mixer!.update(dt);
+						actor.body!.save();
+					}
 					const bPelvis = getBone(actor.bones, "Bip01 Pelvis");
 					if (bPelvis) {
-						bPelvis.bone.position.lerp(bPelvis.restPos, Math.min(1, dt * 8));
+						if (!live) bPelvis.bone.position.copy(bPelvis.restPos);
+						// First gather the legs, then lift the hips.
+						bPelvis.bone.position.lerpVectors(actor.getUpFromPos, bPelvis.bone.position, smooth);
 					}
 					for (const [k, bRef] of actor.bones) {
 						const startQ = actor.getUpFromQuats?.get(k);
-						if (startQ) {
-							bRef.bone.quaternion.slerpQuaternions(startQ, bRef.restQuat, smooth);
-						} else {
-							bRef.bone.quaternion.copy(bRef.restQuat);
+						const goal = live ? bRef.bone.quaternion : bRef.restQuat;
+						if (startQ) bRef.bone.quaternion.slerpQuaternions(startQ, tmpQuat.copy(goal), smooth);
+						else bRef.bone.quaternion.copy(goal);
+					}
+					actor.root.updateMatrixWorld(true);
+					if (crouch > 0.05) {
+						actor.modelRoot.getWorldQuaternion(tmpQuat);
+						for (const [bone, angle] of GET_UP_CROUCH) {
+							const ref = getBone(actor.bones, bone);
+							if (ref) addModelSpaceOffset(ref.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler.set(angle * crouch, 0, 0, "YXZ")));
 						}
 					}
-					// Layer crouched push-up arc & natural arms-down posture (prevents T-pose from Rocketbox restQuat!)
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 L UpperArm"), actor.modelRoot, -0.08 * smooth, 0, -1.08 * smooth);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 R UpperArm"), actor.modelRoot, -0.08 * smooth, 0, 1.08 * smooth);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 L Forearm"), actor.modelRoot, -0.28 * smooth, 0, 0);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 R Forearm"), actor.modelRoot, -0.28 * smooth, 0, 0);
-					if (crouch > 0.05) {
-						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 Spine1"), actor.modelRoot, crouch * 0.42, 0, 0);
-						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 Head"), actor.modelRoot, -crouch * 0.25, 0, 0);
-						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 L Thigh"), actor.modelRoot, -crouch * 0.52, 0, 0);
-						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 R Thigh"), actor.modelRoot, -crouch * 0.42, 0, 0);
-						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 L Calf"), actor.modelRoot, crouch * 0.68, 0, 0);
-						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 R Calf"), actor.modelRoot, crouch * 0.58, 0, 0);
+					// Nothing goes through the carpet on the way up.
+					let low = 0;
+					for (const [bone, pad] of FLOOR_POINTS) {
+						const ref = getBone(actor.bones, bone);
+						if (ref) low = Math.min(low, tmpVec.setFromMatrixPosition(ref.bone.matrixWorld).y - pad);
 					}
+					if (low < 0) actor.modelRoot.position.y = -low;
 				} else if (actor.combatState === "flinch") {
 					if (actor.knockVel.lengthSq() > 0.001) {
 						const nx = actor.root.position.x + actor.knockVel.x * dt;
@@ -1995,14 +2027,21 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						}
 						actor.knockVel.multiplyScalar(Math.exp(-dt * 6.5));
 					}
-					for (const bRef of actor.bones.values()) bRef.bone.quaternion.copy(bRef.restQuat);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 L UpperArm"), actor.modelRoot, 0.22, 0, -1.10);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 R UpperArm"), actor.modelRoot, 0.22, 0, 1.10);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 L Forearm"), actor.modelRoot, -0.58, 0, 0);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 R Forearm"), actor.modelRoot, -0.58, 0, 0);
-					const flK = Math.sin(Math.max(0, Math.min(1, actor.combatTimer / 0.32)) * Math.PI);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 Spine1"), actor.modelRoot, -0.34 * flK, 0, 0);
-					applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 Head"), actor.modelRoot, -0.40 * flK, 0, 0);
+					if (actor.mixer && actor.body) {
+						const clip = actor.locomotion === "seated" ? "SeatedIdle" : "StandAtBossDesk";
+						playClip(actor, clip, 0.12);
+						actor.body.restore();
+						actor.mixer.update(dt);
+						actor.body.save();
+						actor.root.updateMatrixWorld(true);
+					}
+					const h = Math.min(dt, 0.033);
+					stepHitSpring(actor, h);
+					actor.modelRoot.getWorldQuaternion(tmpQuat);
+					for (const [bone, share] of HIT_CHAIN) {
+						const ref = getBone(actor.bones, bone);
+						if (ref) addModelSpaceOffset(ref.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler.set(actor.hitPitch * share, 0, actor.hitRoll * share, "YXZ")));
+					}
 				}
 
 				const headBoneC = getBone(actor.bones, "Bip01 Head");
@@ -2027,7 +2066,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					if (actor.combatTimer <= 0) {
 						if (actor.combatState === "knocked-down") {
 							actor.getUpFromQuats = snapshotActorBones(actor);
-							actor.getUpFromPos.copy(actor.root.position);
+							actor.getUpFromPos.copy(getBone(actor.bones, "Bip01 Pelvis")?.bone.position ?? actor.root.position);
 							actor.ragdoll = null;
 							actor.combatState = "getting-up";
 							actor.combatTimer = 1.35;
@@ -2038,8 +2077,15 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							actor.knockTilt = 0;
 							actor.root.rotation.x = 0;
 							actor.root.position.y = 0;
+							actor.modelRoot.position.y = 0;
 							for (const bRef of actor.bones.values()) {
 								bRef.bone.position.copy(bRef.restPos);
+							}
+							actor.body?.reset();
+							actor.body?.restore();
+							if (actor.locomotion === "seated" && actor.root.position.distanceTo(tmpVec.set(actor.slot.seatPos.x, 0, actor.slot.seatPos.z)) > 0.03) {
+								actor.sitFrom.copy(actor.root.position);
+								actor.sitSlide = 1;
 							}
 							if (liveLayoutRef && Math.hypot(actor.root.position.x - actor.slot.seatPos.x, actor.root.position.z - actor.slot.seatPos.z) > 0.6) {
 								startSprintBackToDesk(actor.agentId, liveLayoutRef, { carryFolder: false, force: true });
@@ -2515,6 +2561,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						bodyInput.sprinting = desired === "SprintCarryFolder";
 						bodyInput.carrying = actor.carryFolder;
 						bodyInput.holdHands = (isSeated || isInMeeting) && !actor.waving;
+						bodyInput.typing = isSeated && desired === "SeatedTyping";
 						bodyInput.near = near && actor.sitSlide <= 0;
 						if (near) actor.body?.begin(bodyInput, actor.root, actor.modelRoot);
 						const head = getBone(actor.bones, "Bip01 Head");
@@ -2722,6 +2769,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			if (sub.mixer) {
 				sub.modelRoot.position.set(0, 0, 0);
 				sub.mixer.update(dt);
+				if (sub.face) sub.root.updateMatrixWorld(true);
 			} else if (sub.bones.size > 0) {
 				const lThigh = getBone(sub.bones, "Bip01 L Thigh");
 				const rThigh = getBone(sub.bones, "Bip01 R Thigh");
@@ -2771,7 +2819,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 			// Jaw lip-sync on speaking subagent + subtle head turn toward speaker for teammates
 			if (sub.bones.size > 0) {
-				applyModelSpaceEulerOffset(getBone(sub.bones, "Bip01 MJaw"), sub.modelRoot, subTalkAmp * 0.22, 0, 0);
+				if (!sub.face) applyModelSpaceEulerOffset(getBone(sub.bones, "Bip01 MJaw"), sub.modelRoot, subTalkAmp * 0.22, 0, 0);
 				const head = getBone(sub.bones, "Bip01 Head");
 				if (head) {
 					if (huddleSpeakerId && huddleSpeakerId !== sub.id && subDist < 12) {
@@ -2787,7 +2835,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					} else if (subTalkAmp > 0.05) {
 						applyModelSpaceEulerOffset(head, sub.modelRoot, Math.sin(elapsed * 12 + sub.phase) * 0.04, 0, 0);
 					}
-					head.bone.getWorldPosition(sub.headPos);
+					sub.headPos.setFromMatrixPosition(head.bone.matrixWorld);
+					if (sub.face && subDist < 14) {
+						const yaw = sub.root.rotation.y;
+						const talker = huddleSpeakerId && huddleSpeakerId !== sub.id ? subagentActors.find((it) => it.id === huddleSpeakerId && it.roomIndex === sub.roomIndex) : undefined;
+						if (talker) tmpVec.copy(talker.headPos).setY(talker.headPos.y + 0.09);
+						else tmpVec.set(sub.root.position.x + Math.sin(yaw) * 0.6, 0.9, sub.root.position.z + Math.cos(yaw) * 0.6);
+						aimFace(sub.face, head.bone, tmpVec, dt, false, subTalkAmp, 0, !talker);
+					}
 				}
 			}
 
@@ -2910,6 +2965,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		bones: Map<string, BoneRef>;
 		phase: number;
 		mixer: THREE.AnimationMixer | null;
+		face: FaceRig | null;
 		disposables: Array<{ dispose: () => void }>;
 	}> = [];
 
@@ -3058,6 +3114,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					modelRoot = buildFallbackActor(subDisposables);
 				}
 				root.add(modelRoot);
+				root.updateMatrixWorld(true);
+				const subFace = gltf ? FaceRig.create(modelRoot, bones, seededHash(`${leadAgent.id}:face:${i}`)) : null;
 
 				const bc = document.createElement("canvas");
 				bc.width = 768;
@@ -3104,6 +3162,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					bones,
 					phase: i * 1.4,
 					mixer: subMixer,
+					face: subFace,
 					disposables: subDisposables,
 				});
 				laptopSeats.push({ seatIndex: i, label: roleLabel, colorHex: 0x5ce1e6 });

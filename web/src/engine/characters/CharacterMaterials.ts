@@ -320,8 +320,10 @@ float chPanels( vec3 p, vec3 r ) {
 	float rim = length( eye.xy );
 	chCornea = 1.0 - smoothstep( 0.44, 0.56, rim );
 	// The lids and lashes shade the ball: most from above, then toward both corners.
-	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.02, 0.62, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.45 * smoothstep( 0.35, 0.95, abs( eye.x ) ) );
-	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.80, 0.76 ), smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.02, 0.62, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	// The painted ball turns brown behind the visible part; a side glance must still show white.
+	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
+	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
 	diffuseColor.rgb *= mix( sclera, vec3( 1.15 ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 `,
@@ -565,5 +567,5 @@ export function enhanceCharacterMaterial(
 		shader.fragmentShader = fragment;
 		shader.vertexShader = vertex;
 	};
-	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-2`;
+	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-3`;
 }

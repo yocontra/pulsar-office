@@ -26,6 +26,8 @@ interface Arm {
 	clav: THREE.Bone;
 	hang: [THREE.Quaternion, THREE.Quaternion, THREE.Quaternion];
 	want: THREE.Vector3;
+	/** Last joint of the middle finger. */
+	tip: THREE.Bone;
 	fingers: Array<{ base: THREE.Bone; mid: THREE.Bone; axisA: THREE.Vector3; axisB: THREE.Vector3; press: number; hit: number }>;
 	loose: Array<{ bone: THREE.Bone; rest: THREE.Quaternion }>;
 	side: number;
@@ -51,6 +53,9 @@ const r0 = new THREE.Quaternion();
 const r1 = new THREE.Quaternion();
 const r2 = new THREE.Quaternion();
 const X = new THREE.Vector3(1, 0, 0);
+/** Fingertip joint over the home row, in the frame of a seated person (scripts/blender/lib/specs.py). */
+const KEY_TIP_Y = 0.822;
+const KEY_ROW_Z = 0.484;
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
 const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out; };
 
@@ -118,6 +123,8 @@ export interface BodyInput {
 	breath: number;
 	/** The hands keep the place that the clip gives them, whatever the spine does. */
 	holdHands: boolean;
+	/** Hands work the desk keyboard. */
+	typing: boolean;
 	/** Close enough for planted feet to matter. */
 	near: boolean;
 }
@@ -134,6 +141,7 @@ export class BodyRig {
 	private shiftTarget = 0;
 	private shiftTimer: number;
 	private free = 0;
+	private keys = 0;
 	private readonly layers: Array<{ bone: THREE.Bone; clean: THREE.Quaternion }> = [];
 	private readonly pelvis: THREE.Bone;
 	private readonly pelvisClean = new THREE.Vector3();
@@ -167,7 +175,7 @@ export class BodyRig {
 			const drop = new THREE.Quaternion().setFromUnitVectors(modelP(fore).sub(modelP(up)).normalize(), new THREE.Vector3(side * 0.13, -1, -0.02).normalize());
 			const dropF = new THREE.Quaternion().setFromUnitVectors(modelP(hand).sub(modelP(fore)).normalize(), new THREE.Vector3(side * 0.02, -1, 0.03).normalize());
 			const arm: Arm = {
-				limb: { a: up, b: fore, c: hand }, clav: g(`${s}_clavicle`), side, want: new THREE.Vector3(), fingers: [], loose: [],
+				limb: { a: up, b: fore, c: hand }, clav: g(`${s}_clavicle`), side, want: new THREE.Vector3(), tip: bones.get(`bip01_${s}_finger22`)?.bone ?? hand, fingers: [], loose: [],
 				hang: [drop.clone().multiply(modelQ(up)), dropF.clone().multiply(modelQ(fore)), dropF.clone().multiply(modelQ(hand))],
 			};
 			for (let k = 0; k <= 4; k++) {
@@ -225,11 +233,21 @@ export class BodyRig {
 		this.posture.y += (this.postureTarget.y * k - this.posture.y) * settle;
 		this.posture.z += (this.postureTarget.z * k - this.posture.z) * settle;
 
+		this.keys += ((input.typing ? 1 : 0) - this.keys) * (1 - Math.exp(-dt * 6));
 		if (input.holdHands) {
 			// The clip was made for a body of scale 1. Remove the stature scale so that every person meets the same keys.
 			for (const arm of this.arms) {
 				arm.want.setFromMatrixPosition(arm.limb.c.matrixWorld);
-				root.worldToLocal(arm.want).divide(modelRoot.scale);
+				root.worldToLocal(arm.want);
+				scratch.copy(arm.want).divide(modelRoot.scale);
+				if (this.keys > 0.001) {
+					// Put the middle fingertip on the home row: same height and depth for every body, hands together over the main block.
+					B.setFromMatrixPosition(arm.tip.matrixWorld);
+					root.worldToLocal(B);
+					C.set(arm.want.x - B.x * 0.3, arm.want.y + KEY_TIP_Y - B.y, arm.want.z + (KEY_ROW_Z - B.z) * 0.7);
+					scratch.lerp(C, this.keys);
+				}
+				arm.want.copy(scratch);
 				root.localToWorld(arm.want);
 			}
 		}
@@ -284,7 +302,7 @@ export class BodyRig {
 				f.base.updateWorldMatrix(false, true);
 			}
 		}
-		if (input.near) this.plantFeet(input, root);
+		if (input.near) this.plantFeet(input, root, modelRoot);
 		else this.reset();
 	}
 
@@ -312,8 +330,9 @@ export class BodyRig {
 		}
 	}
 
-	private plantFeet(input: BodyInput, root: THREE.Object3D): void {
+	private plantFeet(input: BodyInput, root: THREE.Object3D, modelRoot: THREE.Object3D): void {
 		const { dt } = input;
+		const tall = modelRoot.scale.y;
 		const jumped = root.position.distanceToSquared(this.lastRoot) > 0.16;
 		this.lastRoot.copy(root.position);
 		for (let i = 0; i < 2; i++) {
@@ -321,8 +340,8 @@ export class BodyRig {
 			const other = this.feet[1 - i]!;
 			A.setFromMatrixPosition(f.limb.c.matrixWorld);
 			B.setFromMatrixPosition(f.toe.matrixWorld);
-			const ankleUp = A.y - f.restAnkle;
-			const toeUp = B.y - f.restToe;
+			const ankleUp = A.y - f.restAnkle * tall;
+			const toeUp = B.y - f.restToe * tall;
 			if (jumped) {
 				f.off.set(0, 0, 0);
 				f.step = 0;

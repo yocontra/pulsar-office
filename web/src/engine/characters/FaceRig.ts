@@ -176,7 +176,7 @@ export class FaceRig {
 		q2.copy(input.headQuat).invert();
 		v.copy(input.target).sub(input.eyePos).applyQuaternion(q2).applyQuaternion(this.headToFace);
 		const flat = Math.max(0.15, Math.hypot(v.x, v.z));
-		const wantYaw = clamp(Math.atan2(v.x, Math.max(0.02, v.z)) + this.hopYaw, -0.56, 0.56);
+		const wantYaw = clamp(Math.atan2(v.x, Math.max(0.02, v.z)) + this.hopYaw, -0.46, 0.46);
 		const wantPitch = clamp(-Math.atan2(v.y, flat) + this.hopPitch, -0.36, 0.44);
 		const vergence = clamp(0.032 / flat, 0, 0.12);
 		// A saccade lasts 30 to 60 ms: fast enough to be a jump, slow enough not to flicker.
