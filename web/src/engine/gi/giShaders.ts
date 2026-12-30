@@ -46,7 +46,7 @@ bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 	return hit.box >= 0;
 }
 uniform highp sampler2D uGiLightCells; // offset, count of the panels near each column (indices live in uGiIndex)
-const float GI_NEAR = 7.5;
+const float GI_NEAR = 16.0;
 /** Cosine at an emitter for a ray that travels along l towards it. */
 float giLightCos(float facing, vec3 l) {
 	if (facing < 1.5) return l.y;
@@ -188,7 +188,6 @@ void main() {
 			vec2 lp = (texelFetch(uGiBoxes, bt, 0).xz + texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz) * 0.5;
 			// Panels within reach were already counted above. The rest (far panels, screens, signs) count here.
 			float facing = texelFetch(uGiBoxes, bt, 0).w;
-			// Small far lamps are left out: a few random hits would only draw blotches.
 			if (facing > 0.5 && facing < 1.5 && distance(lp, p.xz) > GI_NEAR && giLightCos(facing, rd) > 0.0) sum += giEmission(h.box);
 			if (uBounce) sum += giAlbedo(h.box) * giIrradiance(p + rd * h.t, h.n, h.n) * 0.31830988618;
 		}
@@ -220,7 +219,7 @@ void main() {
 `;
 
 /**
- * Soft contact shadows from people and chairs. Each body is a handful of spheres; the blocked part of
+ * Soft contact shadows from people, furniture and loose things, each a few boxes. The blocked part of
  * the ceiling light has a closed form, so there is no shadow map, no noise and no hard edge.
  */
 export const GI_OCCLUDER_GLSL = /* glsl */ `
@@ -228,6 +227,7 @@ export const GI_OCCLUDER_GLSL = /* glsl */ `
 uniform vec4 uGiOcc[GI_MAX_OCC];  // centre of a box, squared reach
 uniform vec4 uGiOccHalf[GI_MAX_OCC];  // half extents
 uniform int uGiOccCount;
+uniform int uGiOff;
 // Share of the light that near boxes take away: the size that each box shows in this direction, over the distance.
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;

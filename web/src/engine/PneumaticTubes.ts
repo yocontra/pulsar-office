@@ -15,6 +15,7 @@ interface ActiveCapsule {
 	progress: number;
 	duration: number;
 	toPos: Vec3;
+	toDesk?: DeskSlot;
 	fromName: string;
 	toLabel: string;
 	body: string;
@@ -22,19 +23,28 @@ interface ActiveCapsule {
 	color: number;
 }
 
-interface FloatingMemo {
-	sprite: THREE.Sprite;
+/** A paper slip that came out of the tube. It falls onto the desk and stays there until newer slips push it out. */
+interface PaperSlip {
+	mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
 	tex: THREE.CanvasTexture;
+	from: THREE.Vector3;
+	to: THREE.Vector3;
+	yaw: number;
 	age: number;
-	ttl: number;
-	baseY: number;
+	deskKey: string;
 }
+
+const SLIP_FALL_S = 1.15;
+const MAX_SLIPS = 24;
+const MAX_SLIPS_PER_DESK = 4;
 
 export interface PneumaticTubeSystem {
 	group: THREE.Group;
 	launchMessage(opts: {
 		fromPos: Vec3;
 		toPos: Vec3;
+		/** The slip comes to rest here. */
+		toDesk?: DeskSlot;
 		fromName: string;
 		toLabel: string;
 		body: string;
@@ -252,7 +262,21 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 	disposables.push(capsuleBodyGeo, capsuleCapGeo);
 
 	const activeCapsules: ActiveCapsule[] = [];
-	const memos: FloatingMemo[] = [];
+	const slips: PaperSlip[] = [];
+	// 24 cm teleprinter slip with a slight curl, lying in the xz plane.
+	const slipGeo = new THREE.PlaneGeometry(0.24, 0.083, 6, 1).rotateX(-Math.PI / 2);
+	for (let i = 0; i < slipGeo.attributes.position!.count; i++) {
+		const x = slipGeo.attributes.position!.getX(i) / 0.12;
+		slipGeo.attributes.position!.setY(i, 0.004 * x * x * (x > 0 ? 1.6 : 0.7));
+	}
+	slipGeo.computeVertexNormals();
+	disposables.push(slipGeo);
+	const dropSlip = (slip: PaperSlip) => {
+		group.remove(slip.mesh);
+		slip.tex.dispose();
+		slip.mesh.material.dispose();
+		slips.splice(slips.indexOf(slip), 1);
+	};
 	const handoffGroup = new THREE.Group();
 	handoffGroup.name = "HandoffBeams";
 	group.add(handoffGroup);
@@ -289,27 +313,32 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		}
 	};
 
-	const spawnMemo = (pos: Vec3, fromName: string, toLabel: string, body: string, urgent: boolean) => {
+	const spawnSlip = (desk: DeskSlot, fromName: string, toLabel: string, body: string, urgent: boolean) => {
 		const tex = makeMemoTexture(fromName, toLabel, body, urgent, maxAniso);
-		const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-		const sprite = new THREE.Sprite(mat);
-		const baseY = DESK_HEIGHT + 1.28;
-		sprite.position.set(pos.x, baseY, pos.z);
-		sprite.scale.set(0.95, 0.33, 1);
-		sprite.renderOrder = 20;
-		group.add(sprite);
-		memos.push({ sprite, tex, age: 0, ttl: 6.5, baseY });
-		if (memos.length > 10) {
-			const old = memos.shift()!;
-			group.remove(old.sprite);
-			old.tex.dispose();
-			old.sprite.material.dispose();
-		}
+		const mesh = new THREE.Mesh(slipGeo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.86, side: THREE.DoubleSide }));
+		const same = slips.filter((s) => s.deskKey === desk.key);
+		if (same.length >= MAX_SLIPS_PER_DESK) dropSlip(same[0]!);
+		else if (slips.length >= MAX_SLIPS) dropSlip(slips[0]!);
+		// Next to the terminal on the free side, a hand's width towards the seat. Each slip lies a little differently.
+		const { terminalPos: t, seatPos: s } = desk;
+		const len = Math.hypot(s.x - t.x, s.z - t.z) || 1;
+		const fx = (s.x - t.x) / len;
+		const fz = (s.z - t.z) / len;
+		const side = 0.36 + (Math.random() - 0.5) * 0.07;
+		const near = 0.14 + (Math.random() - 0.5) * 0.08;
+		const to = new THREE.Vector3(t.x + fx * near + fz * side, DESK_HEIGHT + 0.005 + same.length * 0.0012, t.z + fz * near - fx * side);
+		const from = new THREE.Vector3(desk.tubeDropTop.x, DESK_HEIGHT + 0.52, desk.tubeDropTop.z).lerp(to, 0.25);
+		from.y = DESK_HEIGHT + 0.52;
+		mesh.position.copy(from);
+		group.add(mesh);
+		// The text faces the person who sits there.
+		slips.push({ mesh, tex, from, to, yaw: Math.atan2(fx, fz) + (Math.random() - 0.5) * 0.5, age: 0, deskKey: desk.key });
 	};
 
 	const launchMessage: PneumaticTubeSystem["launchMessage"] = ({
 		fromPos,
 		toPos,
+		toDesk,
 		fromName,
 		toLabel,
 		body,
@@ -348,6 +377,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			progress: 0,
 			duration: Math.max(2.6, Math.min(5.0, len / 4.2)),
 			toPos,
+			toDesk,
 			fromName,
 			toLabel,
 			body,
@@ -371,7 +401,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			const c = activeCapsules[i]!;
 			c.progress += dt / c.duration;
 			if (c.progress >= 1) {
-				spawnMemo(c.toPos, c.fromName, c.toLabel, c.body, c.urgent);
+				if (c.toDesk) spawnSlip(c.toDesk, c.fromName, c.toLabel, c.body, c.urgent);
 				group.remove(c.mesh);
 				c.mesh.traverse((o) => {
 					if ((o as THREE.Mesh).isMesh) {
@@ -391,20 +421,18 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			c.mesh.lookAt(pt.clone().add(tan));
 		}
 
-		for (let i = memos.length - 1; i >= 0; i--) {
-			const m = memos[i]!;
-			m.age += dt;
-			if (m.age >= m.ttl) {
-				group.remove(m.sprite);
-				m.tex.dispose();
-				m.sprite.material.dispose();
-				memos.splice(i, 1);
-				continue;
-			}
-			const frac = m.age / m.ttl;
-			m.sprite.position.y = m.baseY + Math.sin(m.age * 2.2) * 0.03 + frac * 0.14;
-			const alpha = frac < 0.12 ? frac / 0.12 : frac > 0.78 ? (1 - frac) / 0.22 : 1;
-			m.sprite.material.opacity = Math.max(0, Math.min(1, alpha));
+		for (const m of slips) {
+			if (m.age >= SLIP_FALL_S) continue;
+			m.age = Math.min(SLIP_FALL_S, m.age + dt);
+			// Paper glides: it swings from side to side, tips into each swing, and settles flat.
+			const t = m.age / SLIP_FALL_S;
+			const free = 1 - t * t;
+			const swing = Math.sin(t * 9.5) * free;
+			m.mesh.position.lerpVectors(m.from, m.to, 1 - (1 - t) ** 1.7);
+			m.mesh.position.x += Math.cos(m.yaw) * swing * 0.06;
+			m.mesh.position.z -= Math.sin(m.yaw) * swing * 0.06;
+			m.mesh.position.y = m.to.y + (m.from.y - m.to.y) * (1 - t ** 1.35);
+			m.mesh.rotation.set(Math.cos(t * 7) * free * 0.35, m.yaw + free * 0.9, -Math.cos(t * 9.5) * free * 0.55, "YXZ");
 		}
 	};
 
@@ -425,11 +453,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		}
 		activeCapsules.length = 0;
 		for (const d of disposables) d.dispose();
-		for (const m of memos) {
-			m.tex.dispose();
-			m.sprite.material.dispose();
-		}
-		memos.length = 0;
+		while (slips[0]) dropSlip(slips[0]);
 	};
 
 	return { group, launchMessage, setHandoffLinks, update, dispose };

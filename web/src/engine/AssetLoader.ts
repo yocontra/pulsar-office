@@ -55,6 +55,17 @@ export function cloneTextureRepeat(
 	return t;
 }
 
+/** The desk frame, partition trim and centre column: warm grey painted aluminium in place of a noisy dark metal scan. */
+function paintDeskFrame(material: THREE.Material | THREE.Material[]) {
+	const m = material as THREE.MeshStandardMaterial;
+	if (!m.isMeshStandardMaterial || !/^(BrassTrim|BrushedSteel|DarkSteel)$/.test(m.name)) return;
+	m.map = m.normalMap = m.roughnessMap = m.metalnessMap = m.aoMap = null;
+	const dark = m.name === "DarkSteel";
+	m.color.setRGB(dark ? 0.07 : 0.36, dark ? 0.073 : 0.36, dark ? 0.07 : 0.335);
+	m.metalness = 0;
+	m.roughness = 0.46;
+}
+
 export async function loadOfficeAssets(
 	renderer: THREE.WebGLRenderer,
 	onProgress?: (pct: number, label: string) => void,
@@ -86,6 +97,7 @@ export async function loadOfficeAssets(
 					const m = obj as THREE.Mesh;
 					m.castShadow = true;
 					m.receiveShadow = true;
+					paintDeskFrame(m.material);
 				}
 			});
 			tick(rel);

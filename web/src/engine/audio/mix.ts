@@ -90,6 +90,9 @@ export class SampleLibrary {
 	}
 }
 
+/** A quiet office at night: about 20 dB below a voice at 1.5 m. */
+const BEDS_LEVEL = 0.36;
+export const VOICE_LEVEL = 0.8;
 const FADE_SEC = 0.4;
 const curve = (up: boolean) => Float32Array.from({ length: 33 }, (_, i) => (up ? Math.sin : Math.cos)((i / 32) * Math.PI * 0.5)) as Float32Array<ArrayBuffer>;
 const FADE_IN = curve(true), FADE_OUT = curve(false);
@@ -177,7 +180,7 @@ export class MixGraph {
 	constructor(private readonly ctx: BaseAudioContext, queue: IdleQueue, volume: number) {
 		const gain = (v: number) => { const g = ctx.createGain(); g.gain.value = v; return g; };
 		const mix = gain(1);
-		this.beds = gain(1); this.foley = gain(1); this.fx = gain(1); this.voice = gain(1);
+		this.beds = gain(BEDS_LEVEL); this.foley = gain(1); this.fx = gain(1); this.voice = gain(VOICE_LEVEL);
 		for (const b of [this.beds, this.foley, this.fx, this.voice]) b.connect(mix);
 		const wet = gain(1);
 		wet.connect(mix);
@@ -202,6 +205,6 @@ export class MixGraph {
 
 	/** Beds step back while somebody speaks. */
 	duckBeds(on: boolean): void {
-		this.beds.gain.setTargetAtTime(on ? 0.42 : 1, this.ctx.currentTime, on ? 0.09 : 0.45);
+		this.beds.gain.setTargetAtTime(BEDS_LEVEL * (on ? 0.42 : 1), this.ctx.currentTime, on ? 0.09 : 0.45);
 	}
 }

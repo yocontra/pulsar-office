@@ -728,16 +728,13 @@ export class OfficeEngine {
 			// The visible ceiling panels take their brightness from the traced lights.
 			this.arch.group.getObjectByName("LumonCeilings")?.traverse((o) => {
 				const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-				if (m?.isMeshStandardMaterial && m.emissiveIntensity > 1) {
-					m.userData.giEmitter = true;
-					m.emissive.setHex(0xffffff);
-					m.emissiveIntensity = 1;
-					m.color.setHex(0x222222);
-				}
+				// A dark lens body: what the eye sees is the light, which the shader adds.
+				if (m?.userData?.giEmitter) m.color.setHex(0x222222);
 			});
 			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[]);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
+			if (this.power && !this.power.isPowered) this.setSignPower(0);
 			this.giWarmup = 40;
 		}
 
@@ -859,6 +856,7 @@ export class OfficeEngine {
 			this.tubes.launchMessage({
 				fromPos,
 				toPos: toDesk.tubeDropTop,
+				toDesk,
 				fromName: msg.fromName,
 				toLabel: msg.toLabel || tid,
 				body: msg.body,
@@ -1411,11 +1409,21 @@ export class OfficeEngine {
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
 	}
 
+	private setSignPower(level: number): void {
+		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
+		// The traced light of each door sign goes out with the sign itself.
+		for (const r of this.layout?.rooms ?? []) this.gi?.setLight(`sign/${r.id}`, level);
+	}
+
 	private onPowerEvent(e: PowerEvent): void {
 		if (e.type === "tube-fail") this.audio.playLightFail(e);
 		else if (e.type === "relay") this.audio.playRelayClunk(e);
 		else if (e.type === "power-down") this.audio.playPowerDown();
 		else this.audio.playPowerUp();
+		// Signs, beacons and picture lamps hang on the same mains.
+		if (e.type === "power-down" || e.type === "power-up") {
+			this.setSignPower(e.type === "power-up" ? 1 : 0);
+		}
 		this.callbacks.onPowerEvent?.(e.type);
 	}
 
