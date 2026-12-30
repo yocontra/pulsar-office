@@ -829,7 +829,7 @@ export function buildArchitecture(
 	group.add(counterTop);
 
 	// Vintage brushed-chrome espresso machine on counter (multi-part hero silhouette)
-	const espZ = coffee.counterPos.z - 0.85;
+	const espZ = coffee.counterPos.z - 1.6;
 	const espX = coffee.counterPos.x;
 	const espTopMat = new THREE.MeshStandardMaterial({ color: 0x1c2221, roughness: 0.65, metalness: 0.35 });
 	const tapRedMat = new THREE.MeshStandardMaterial({ color: 0xc92c38, roughness: 0.35 });
@@ -839,7 +839,7 @@ export function buildArchitecture(
 	const brewer = assets.models.scanCoffee?.scene.clone(true);
 	if (brewer) {
 		// Office drip brewer with glass pots and tins; its front faces the room.
-		brewer.position.set(espX + 0.1, COUNTER_TOP_Y, coffee.counterPos.z - 1.3);
+		brewer.position.set(espX + 0.1, COUNTER_TOP_Y, espZ + 0.3);
 		brewer.rotation.y = -Math.PI / 2;
 		group.add(brewer);
 	} else {
@@ -888,8 +888,8 @@ export function buildArchitecture(
 	const steamSeed = new Float32Array(steamCount);
 	for (let i = 0; i < steamCount; i++) {
 		steamPos[i * 3] = espX - 0.14 + (Math.random() - 0.5) * 0.05;
-		steamPos[i * 3 + 1] = brewer ? 1.28 : 1.13;
-		steamPos[i * 3 + 2] = (brewer ? espZ - 0.735 : espZ) + (i % 2 === 0 ? -0.15 : 0.15) + (Math.random() - 0.5) * 0.04;
+		steamPos[i * 3 + 1] = 1.13;
+		steamPos[i * 3 + 2] = espZ + (i % 2 === 0 ? -0.14 : 0.14) + (Math.random() - 0.5) * 0.04;
 		steamSeed[i] = Math.random();
 	}
 	const steamGeo = new THREE.BufferGeometry();
