@@ -343,6 +343,35 @@ export class GlobalIllumination {
 		this.renderer.autoClear = auto;
 	}
 
+	zoneAt(x: number, z: number): string | null {
+		const cx = (x - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x, cz = (z - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
+		// The rectangles overlap inside the walls; the one whose middle is nearest by share of its size wins.
+		let best: string | null = null, bestD = 1.02;
+		for (const q of this.zones) {
+			const d = Math.max(Math.abs(cx - (q.x0 + q.x1) / 2) / ((q.x1 - q.x0) / 2), Math.abs(cz - (q.z0 + q.z1) / 2) / ((q.z1 - q.z0) / 2));
+			if (d < bestD) { best = q.id; bestD = d; }
+		}
+		return best;
+	}
+
+	/** Incident light at the centre of each zone, at eye height: the mean of the four sides, the top and the bottom. */
+	async meter(): Promise<Map<string, number>> {
+		const out = new Map<string, number>(), target = this.display;
+		if (!target) return out;
+		const { x: nx, y: ny, z: nz } = shared.uGiDim.value, iy = Math.min(ny - 1, Math.floor(1.6 / shared.uGiVoxel.value.y));
+		await Promise.all(this.zones.map(async (q) => {
+			const px = Math.floor((q.x0 + q.x1) / 2) + iy * nx, pz = Math.floor((q.z0 + q.z1) / 2);
+			const faces = await Promise.all(Array.from({ length: DIRS }, async (_, dir) => {
+				const half = new Uint16Array(4);
+				await this.renderer.readRenderTargetPixelsAsync(target, px, pz + dir * nz, 1, 1, half);
+				const [r, g, b] = [...half].map((h) => THREE.DataUtils.fromHalfFloat(h));
+				return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+			}));
+			out.set(q.id, faces.reduce((a, v) => a + v, 0) / DIRS);
+		}));
+		return out;
+	}
+
 	/** Diagnostics: switches parts of the shading off, to measure what each one costs. */
 	setDisabled(bits: number): void {
 		shared.uGiOff.value = bits;

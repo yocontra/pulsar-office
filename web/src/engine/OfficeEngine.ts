@@ -104,6 +104,8 @@ const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "meta
 };
 const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
 
+/** Incident light (see `GlobalIllumination.meter`) that needs no correction: the corridor. */
+const METER_REFERENCE = 1.8;
 /** Exposure for the traced lighting with every panel lit. */
 const BASE_EXPOSURE = 1.18;
 
@@ -163,6 +165,10 @@ export class OfficeEngine {
 	private lampsShot = 0;
 	private tripIn: number | null = null;
 	private restGlow = 0;
+	/** Light in the middle of each room; null until the traced light is ready. */
+	private metered: Map<string, number> | null = null;
+	private meterFresh = false;
+	private readonly eyeAt = new THREE.Vector2();
 	private bossLampLight: THREE.PointLight | null = null;
 	private lastPlayerYaw = 0;
 	private lastPlayerPitch = 0;
@@ -764,6 +770,7 @@ export class OfficeEngine {
 				// A dark lens body: what the eye sees is the light, which the shader adds.
 				if (m?.userData?.giEmitter) m.color.setHex(0x222222);
 			});
+			this.metered = null;
 			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[], this.arch.group.userData.pictureLamps);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
@@ -1594,6 +1601,18 @@ export class OfficeEngine {
 		return out;
 	}
 
+	/** Eyes and cameras lift a dimmer room. A quarter of the difference stays, so a dim room still looks dimmer. */
+	private roomExposure(lit: number): number {
+		if (!this.metered && this.gi && this.power?.isPowered && !this.power.switching && lit > 0.98 && !this.gi.busy) {
+			this.metered = new Map();
+			void this.gi.meter().then((m) => { if (this.metered) { this.metered = m; this.meterFresh = true; } });
+		}
+		const { x, z } = this.player.pos, layout = this.layout;
+		if (!layout || !this.metered?.size) return 1;
+		const e = this.metered.get(this.gi?.zoneAt(x, z) ?? "") ?? METER_REFERENCE;
+		return Math.max(0.85, Math.min(1.6, (METER_REFERENCE / Math.max(e, 1e-3)) ** 0.75));
+	}
+
 	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
 	togglePower(): boolean | null {
 		if (!this.power) return null;
@@ -1645,7 +1664,7 @@ export class OfficeEngine {
 	}
 
 	get giBusy(): boolean {
-		return this.gi?.busy ?? false;
+		return Boolean(this.gi && (this.gi.busy || (this.metered !== null && !this.metered.size)));
 	}
 
 	/** Test hook: raw GPU cost of the light baker. */
@@ -1802,10 +1821,14 @@ export class OfficeEngine {
 				this.breaker?.update(dt, this.power.isPowered);
 				// Eyes: about three seconds to open in the dark, well under one second to close in the light.
 				const lit = this.overviewActive ? 1 : this.power.lightLevelAt(this.player.pos.x, this.player.pos.z);
-				const target = this.look.exposure / (0.13 + 0.87 * lit);
+				const target = (this.look.exposure * (this.overviewActive ? 1 : this.roomExposure(lit))) / (0.13 + 0.87 * lit);
 				const now = this.renderer.toneMappingExposure;
 				const rate = target > now ? 1.2 : 5;
-				const next = now * (target / now) ** (1 - Math.exp(-dt * rate));
+				// After a jump to another place the eye has no time to adapt, so it starts adapted.
+				const jumped = Math.hypot(this.player.pos.x - this.eyeAt.x, this.player.pos.z - this.eyeAt.y) > 2 || this.meterFresh;
+				this.meterFresh = false;
+				this.eyeAt.set(this.player.pos.x, this.player.pos.z);
+				const next = jumped && lit > 0.5 ? target : now * (target / now) ** (1 - Math.exp(-dt * rate));
 				this.renderer.toneMappingExposure = next;
 				this.gi?.setUnlitLevel((this.look.exposure / next) * (0.3 + 0.7 * lit));
 			}
