@@ -88,6 +88,8 @@ export interface RagdollInstance {
 	lean: THREE.Vector3;
 	/** Sets the brake of all joints: strong at the hit, weak when the muscles are off. */
 	setTone: ((k: number, buckle: boolean) => void) | null;
+	/** Side to which a kneeling body rolls: 1 left, -1 right, 0 not chosen yet. */
+	rollSide: number;
 	/** The person stood inside a chair when the fall began. The chair then pushes the legs out slowly. */
 	inChair: boolean;
 	onImpact: ((pos: Vec3, impactSpeed: number) => void) | undefined;
@@ -198,6 +200,7 @@ export function createRagdollFromActor(
 		posed: false,
 		lean: new THREE.Vector3(),
 		setTone: null,
+		rollSide: 0,
 		inChair: false,
 		onImpact: undefined,
 	};
@@ -444,6 +447,7 @@ function push(rd: RagdollInstance, { dir, kind, zone }: Push): void {
 	}
 	rd.settled = false;
 	rd.still = 0;
+	rd.rollSide = 0;
 	// A leg that is swept away drops the body to the other side. A chair that leaves takes the seat away, so the body slides off the other way.
 	rd.lean.copy(dir).multiplyScalar(zone === "lLeg" || zone === "rLeg" ? -1 : 1);
 	for (const c of rd.chairs) {
@@ -496,6 +500,14 @@ export function stepRagdoll(
 /** Part, the height above which it still has to fall, and its pull to the side in m/s2. */
 const LEAN = [[INDEX.pelvis, 0.24, 2.2], [INDEX.belly, 0.28, 2.6], [INDEX.chest, 0.28, 3], [INDEX.head, 0.3, 3]] as const;
 
+/** True when a knee is bent less than 60 degrees. A knee that is already bent must stay loose, or it holds the crouch. */
+function straightLegs(d: RagdollInstance): boolean {
+	return (["l", "r"] as const).some((s) => {
+		const hip = d.pos[INDEX[`${s}Thigh`]]!, knee = d.pos[INDEX[`${s}Shin`]]!, foot = d.pos[INDEX[`${s}Foot`]]!;
+		return _v.subVectors(knee, hip).angleTo(_v2.subVectors(foot, knee)) < 60 * DEG;
+	});
+}
+
 function stepWorld(wd: World): void {
 	const live = [...wd.dolls].filter((d) => !d.settled);
 	const fade = Math.exp(-STEP * 6);
@@ -511,7 +523,7 @@ function stepWorld(wd: World): void {
 	const before = live.map((d) => {
 		// The legs give way in a quarter of a second, not at once: the body tips over them in the direction of the push.
 		// Two straight legs can carry a body that is folded over them. So the knees buckle while the hips are high.
-		if (d.elapsed < 2.4) d.setTone!(1 + 7 * Math.exp(-d.elapsed / 0.22) + 3 * THREE.MathUtils.smoothstep(d.elapsed, 1, 2.2), d.elapsed > 0.25 && d.elapsed < 2.3 && d.pos[0]!.y > 0.38);
+		if (d.elapsed < 2.4) d.setTone!(1 + 7 * Math.exp(-d.elapsed / 0.22) + 3 * THREE.MathUtils.smoothstep(d.elapsed, 1, 2.2), d.elapsed > 0.25 && d.elapsed < 2.3 && d.pos[0]!.y > 0.38 && straightLegs(d));
 		// Without balance a body does not stop on its knees or in a chair.
 		// A body that already goes that way fast enough needs no help.
 		const go = d.bodies![0]!.linvel(), drift = go.x * d.lean.x + go.z * d.lean.z;
@@ -521,8 +533,11 @@ function stepWorld(wd: World): void {
 		const hip = d.pos[0]!, over = d.pos[INDEX.chest]!.y < hip.y + 0.05;
 		if (d.elapsed > 0.45 && d.elapsed < 2.8 && over && hip.y > 0.24) {
 			_v.copy(X).applyQuaternion(trunkFrame(_q.copy(d.quat[0]!).multiply(d.parts[0]!.world)));
-			const side = _v.y > 0 ? -1 : 1;
-			_v.setY(0).normalize().multiplyScalar(side * 4 * STEP);
+			d.rollSide ||= _v.y > 0 ? -1 : 1;
+			_v.setY(0).normalize().multiplyScalar(d.rollSide);
+			// Knees apart are a wide base: the pull grows until the body tips, and ends when it moves.
+			const v = d.bodies![0]!.linvel(), pull = v.x * _v.x + v.z * _v.z > 0.7 ? 0 : Math.min(14, 4 + 12 * Math.max(0, d.elapsed - 0.8));
+			_v.multiplyScalar(pull * STEP);
 			for (const i of [INDEX.pelvis, INDEX.belly, INDEX.lThigh, INDEX.rThigh]) d.bodies![i]!.applyImpulse(_v2.copy(_v).multiplyScalar(PARTS[i]!.mass), true);
 		}
 		return [0, 2, 3].map((i) => d.bodies![i]!.linvel().y);
