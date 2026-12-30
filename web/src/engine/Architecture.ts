@@ -739,7 +739,7 @@ export function buildArchitecture(
 		for (const d of room.desks) pushContactShadow(d.seatPos.x, d.seatPos.z, 0.88, 0.88);
 	}
 	pushContactShadow(layout.bossOffice.deskPos.x, layout.bossOffice.deskPos.z, 1.75, 3.05);
-	pushContactShadow(layout.bossOffice.chairPos.x, layout.bossOffice.chairPos.z, 0.92, 0.92);
+	pushContactShadow(layout.bossOffice.chairPos.x + (assets.models.scanLoungeChair ? 0.19 : 0), layout.bossOffice.chairPos.z, 0.92, 0.92);
 	pushContactShadow(layout.lobby.receptionDeskPos.x, layout.lobby.receptionDeskPos.z, 3.45, 1.25);
 	for (const cr of layout.conferenceRooms) pushContactShadow(cr.center.x, cr.center.z, 2.85, 5.2);
 	for (const t of layout.coffeeRoom.tables) pushContactShadow(t.x, t.z, 1.25, 1.25);

@@ -86,6 +86,8 @@ export class Body {
 	impactMaterial: SurfaceMaterial = "wood";
 	impactCooldown = 0;
 	touching = false;
+	/** Scales the friction of this body now. */
+	grip = 1;
 	/** Rest offset; loose sheets get different values so stacked paper does not z-fight. */
 	skin = 0;
 	index = -1;
@@ -288,9 +290,9 @@ export class PropSolver {
 			if (!b.awake) continue;
 			b.savePrevious();
 			b.impact = 0;
-			b.touching = false;
 			b.vy -= GRAVITY * h;
-			if (b.shape === "sheet") this.flutter(b, h);
+			if (b.shape === "sheet") this.flutter(b, h); // reads `touching` of the step before
+			b.touching = false;
 			const v2 = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz;
 			if (v2 > MAX_SPEED * MAX_SPEED) { const s = MAX_SPEED / Math.sqrt(v2); b.vx *= s; b.vy *= s; b.vz *= s; }
 			const w2 = b.wx * b.wx + b.wy * b.wy + b.wz * b.wz;
@@ -370,9 +372,11 @@ export class PropSolver {
 			b.wy += (b.vz * nx - b.vx * nz) * k;
 			b.wz += (b.vx * ny - b.vy * nx) * k;
 		}
-		if (b.touching && Math.abs(ny) < 0.94) {
-			// A page is too soft to stand or lean: it folds down until it lies flat.
-			const k = (ny < 0 ? -34 : 34) * h;
+		// A page is too soft to stand or lean: a tilted one folds down, and its foot slides until it lies flat.
+		const tilted = Math.abs(ny) < 0.94;
+		b.grip = tilted ? 0.1 : 1;
+		if (tilted && b.touching && speed < 0.4) {
+			const k = (ny < 0 ? -12 : 12) * h;
 			b.wx -= nz * k; b.wz += nx * k;
 		}
 	}
@@ -558,7 +562,7 @@ export class PropSolver {
 		c.mt = 1 / a.invEffective(ax, ay, az, c.tx, c.ty, c.tz);
 		c.mu = 1 / a.invEffective(ax, ay, az, c.ux, c.uy, c.uz);
 		c.jn = c.jt = c.ju = 0;
-		c.friction = Math.sqrt(a.friction * (other ? other.friction : FLOOR_FRICTION[mat]));
+		c.friction = Math.sqrt(a.friction * (other ? other.friction : FLOOR_FRICTION[mat])) * Math.min(a.grip, other ? other.grip : 1);
 		const hitsNow = sep + vn * h <= 0;
 		if (hitsNow && vn < -0.35) c.target = -a.restitution * SOFTNESS[mat] * vn;
 		else c.target = sep > 0 ? -sep / h : Math.min(1.2, (0.22 * Math.max(0, -sep - SLOP)) / h);
