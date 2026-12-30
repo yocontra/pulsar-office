@@ -1,3 +1,4 @@
+import { breakerPosition } from "./MainBreaker.ts";
 import * as THREE from "three";
 import {
 	floorSurfaceAt,
@@ -17,7 +18,7 @@ import type { BossFolderItem } from "../../../src/shared/types.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 
 export interface FocusTarget {
-	kind: "agent" | "empty-desk" | "folder" | "weapon-pickup" | "manager-pc" | "none";
+	kind: "agent" | "empty-desk" | "folder" | "weapon-pickup" | "manager-pc" | "breaker" | "none";
 	deskKey: string | null;
 	agentId: string | null;
 	roomId: string | null;
@@ -597,6 +598,16 @@ export class PlayerController {
 					weaponKind: p.kind,
 					distance: dist,
 				};
+			}
+		}
+
+		// The lever of the main breaker
+		{
+			const b = breakerPosition(layout);
+			const to = new THREE.Vector3(b.x - 0.2 - this.pos.x, b.y - 0.1 - this.pos.y, b.z - this.pos.z), dist = to.length();
+			if (dist <= 2.2 && fwd.dot(to.divideScalar(dist)) > 0.86) {
+				bestScore = 0.1;
+				best = { kind: "breaker", deskKey: null, agentId: null, roomId: null, distance: dist };
 			}
 		}
 

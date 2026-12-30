@@ -524,6 +524,7 @@ export function OfficeApp() {
 				voiceRef.current?.warmupNeuralTts();
 			},
 			onFocusChange: (t) => setFocus(t),
+			onBreakerTrip: () => flashToast("The main breaker has tripped. Raise the lever at the far end of the corridor"),
 			onRoomChange: (label, hasAlert, rId) => {
 				setRoomLabel(label);
 				setRoomHasAlert(hasAlert);
@@ -1115,6 +1116,11 @@ export function OfficeApp() {
 				flashToast(`Picked up: ${WEAPON_NAMES[focusRef.current.weaponKind]}`);
 				return;
 			}
+			if (e.code === "KeyE" && focusRef.current.kind === "breaker") {
+				e.preventDefault();
+				togglePower();
+				return;
+			}
 			if (e.code === "KeyE" && focusRef.current.kind === "empty-desk" && focusRef.current.deskKey) {
 				e.preventDefault();
 				setHireTarget({
@@ -1288,6 +1294,7 @@ export function OfficeApp() {
 							},
 						})
 					}
+					onThrowBreaker={togglePower}
 					onPickupWeapon={(kind) => {
 						engineRef.current?.pickupWeapon(kind);
 						syncWeapons();

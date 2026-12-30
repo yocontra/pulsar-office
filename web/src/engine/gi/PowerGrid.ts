@@ -33,11 +33,14 @@ export class PowerGrid {
 	private emergency: string[] = [];
 	/** Broken tubes survive a floor rebuild when the panel still exists. */
 	private broken = new Set<string>();
+	private brokenBefore = new Set<string>();
 	private queue: Array<{ at: number; run: () => void }> = [];
 	private time = 0;
 	private nextTick = 25;
 	private rand = rng(7919);
 	private powered = true;
+	/** True from the lever until the last lamp of the sweep has settled. */
+	private sweep = false;
 	private readonly setLevel: (lightId: string, level: number) => void;
 	private readonly emit: (e: PowerEvent) => void;
 
@@ -64,8 +67,18 @@ export class PowerGrid {
 		return this.powered;
 	}
 
+	get switching(): boolean {
+		return this.sweep;
+	}
+
+	/** Live lamps for the quick light of a sweep. A lamp that broke before the sweep is not in the stored light either. */
+	get lamps(): Array<{ x: number; z: number; zoneId: string; level: number }> {
+		return [...this.tubes.values()].filter((t) => !t.broken || !this.brokenBefore.has(t.panel.lightId)).map((t) => ({ x: t.panel.x, z: t.panel.z, zoneId: t.panel.zoneId, level: t.level }));
+	}
+
 	setScene(scene: GiScene): void {
 		this.queue = [];
+		this.sweep = false;
 		this.tubes.clear();
 		this.emergency = scene.boxes.flatMap((b) => (b.lightId?.startsWith("emergency/") ? [b.lightId] : []));
 		for (const panel of scene.panels) {
@@ -117,6 +130,9 @@ export class PowerGrid {
 		if (on === this.powered) return;
 		this.powered = on;
 		this.queue = [];
+		// The full light is stored when the power goes, so only lamps that break after that are missing from it.
+		if (!on && !this.sweep) this.brokenBefore = new Set(this.broken);
+		this.sweep = true;
 		this.emit({ type: on ? "power-up" : "power-down" });
 		// Group by breaker: a room is one circuit, the corridor has one for every two rows of panels.
 		const circuits = new Map<string, Tube[]>();
@@ -150,7 +166,7 @@ export class PowerGrid {
 		});
 		const end = this.time + 0.35 + order.length * gap;
 		this.queue.push({
-			at: on ? this.time + 0.2 : end + 0.9,
+			at: on ? this.time + 0.2 : end + 0.45,
 			run: () => {
 				for (const id of this.emergency) this.setLevel(id, on ? 0 : 1);
 			},
@@ -177,7 +193,7 @@ export class PowerGrid {
 		}
 		// Old wiring: now and then one tube near the player stutters and recovers.
 		this.nextTick -= dt;
-		if (this.nextTick <= 0) {
+		if (this.nextTick <= 0 && !this.sweep) {
 			this.nextTick = 35 + this.rand() * 50;
 			const near = [...this.tubes.values()].filter((t) => t.level === 1 && !t.script.length && Math.hypot(t.panel.x - px, t.panel.z - pz) < 9);
 			const t = near[Math.floor(this.rand() * near.length)];
@@ -192,5 +208,6 @@ export class PowerGrid {
 			while (t.script[0] && t.script[0].at <= t.clock) t.level = t.script.shift()!.level;
 			this.setLevel(t.panel.lightId, t.level);
 		}
+		if (this.sweep && !this.queue.length && ![...this.tubes.values()].some((t) => t.script.length)) this.sweep = false;
 	}
 }

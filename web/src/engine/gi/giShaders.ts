@@ -198,6 +198,24 @@ void main() {
 `;
 
 /** Publishes a finished batch and fills voxels inside solids from their open neighbours. */
+/** While circuits switch: the stored full light times the live level of the lamps near each column, plus what glowed before. */
+export const SWITCH_FRAG = /* glsl */ `
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uFull;
+uniform sampler2D uRest;
+uniform sampler2D uLevel;
+uniform float uRestGain;
+uniform vec3 uGiDim;
+out vec4 outColor;
+void main() {
+	ivec2 px = ivec2(gl_FragCoord.xy);
+	vec4 full = texelFetch(uFull, px, 0);
+	float level = texelFetch(uLevel, px % ivec2(uGiDim.xz), 0).r;
+	outColor = vec4(full.rgb * level + texelFetch(uRest, px, 0).rgb * uRestGain, full.a);
+}
+`;
+
 export const RESOLVE_FRAG = /* glsl */ `
 precision highp float;
 precision highp sampler2D;

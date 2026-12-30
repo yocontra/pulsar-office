@@ -48,6 +48,7 @@ import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/Pro
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
 import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { FilmContrastEffect } from "./FilmContrastEffect.ts";
+import { TRIP_AFTER, breakerPosition, buildMainBreaker, type MainBreaker } from "./MainBreaker.ts";
 import { QualityGovernor } from "./QualityGovernor.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
@@ -77,6 +78,8 @@ export interface EngineCallbacks {
 	}) => void;
 	onTopologyChange?: (message: string) => void;
 	onPowerEvent?: (kind: PowerEvent["type"]) => void;
+	/** The old wiring gave up: too many lamps were shot out. */
+	onBreakerTrip?: () => void;
 }
 
 export interface EngineStats {
@@ -155,6 +158,11 @@ export class OfficeEngine {
 	private hemiLight: THREE.HemisphereLight | null = null;
 	private readonly tmpSkyColor = new THREE.Color();
 	private keyLight: THREE.DirectionalLight | null = null;
+	private breaker: MainBreaker | null = null;
+	/** Lamps shot out since the breaker was last closed, and the delay before it opens. */
+	private lampsShot = 0;
+	private tripIn: number | null = null;
+	private restGlow = 0;
 	private bossLampLight: THREE.PointLight | null = null;
 	private lastPlayerYaw = 0;
 	private lastPlayerPitch = 0;
@@ -676,6 +684,8 @@ export class OfficeEngine {
 		const prevSnapshots = this.hasLoadedWorld && !snapSeated ? (this.characters?.exportSnapshots() ?? []) : [];
 		if (this.arch) {
 			this.scene.remove(this.arch.group);
+			this.breaker?.dispose();
+			this.breaker = null;
 			this.arch.dispose();
 		}
 		if (this.workstations) {
@@ -798,6 +808,10 @@ export class OfficeEngine {
 		this.culling.setMovers([people, ...people.children.filter((o) => o.name === "ConferenceSubagents")]);
 
 		this.tubes = buildPneumaticTubes(layout, maxAniso);
+		if (this.gi) {
+			this.breaker = buildMainBreaker(layout, maxAniso);
+			this.arch.group.add(this.breaker.group);
+		}
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
@@ -1376,6 +1390,7 @@ export class OfficeEngine {
 		if (eq === "gun" && !bestHitPos) {
 			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
 			if (lamp) this.weapons.spawnImpactSparks(new THREE.Vector3(lamp.x, lamp.y - 0.05, lamp.z), true);
+			if (lamp && this.power?.isPowered && ++this.lampsShot >= TRIP_AFTER && this.tripIn === null) this.tripIn = 0.7;
 		}
 		if (eq === "gun") {
 			const muzzleWorld = this.weapons.getMuzzleWorldPos();
@@ -1503,6 +1518,8 @@ export class OfficeEngine {
 		else this.audio.playPowerUp();
 		// Signs, beacons and picture lamps hang on the same mains.
 		if (e.type === "power-down" || e.type === "power-up") {
+			this.gi?.beginSwitch(e.type === "power-up");
+			this.restGlow = e.type === "power-up" ? 1.6 : 0;
 			this.setSignPower(e.type === "power-up" ? 1 : 0);
 		}
 		this.callbacks.onPowerEvent?.(e.type);
@@ -1580,7 +1597,10 @@ export class OfficeEngine {
 	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
 	togglePower(): boolean | null {
 		if (!this.power) return null;
+		this.lampsShot = 0;
+		this.tripIn = null;
 		this.power.setPower(!this.power.isPowered, this.player.pos.x, this.player.pos.z);
+		if (this.layout) this.audio.playRelayClunk(breakerPosition(this.layout));
 		return this.power.isPowered;
 	}
 
@@ -1763,12 +1783,28 @@ export class OfficeEngine {
 			}
 			this.tubes?.update(dt);
 			if (this.power) {
+				const wasSwitching = this.power.switching;
 				this.power.update(dt, this.player.pos.x, this.player.pos.z);
-				// Eyes: about four seconds to open in the dark, well under one second to close in the light.
+				if (wasSwitching) {
+					// The battery lamps go out just after the mains return.
+					this.restGlow = Math.max(0, this.restGlow - dt * 4);
+					this.gi?.showSwitch(this.power.lamps, this.restGlow);
+					if (!this.power.switching) this.gi?.endSwitch();
+				}
+				if (this.tripIn !== null && (this.tripIn -= dt) <= 0) {
+					this.tripIn = null;
+					if (this.power.isPowered && this.layout) {
+						this.power.setPower(false, this.player.pos.x, this.player.pos.z);
+						this.audio.playRelayClunk(breakerPosition(this.layout));
+						this.callbacks.onBreakerTrip?.();
+					}
+				}
+				this.breaker?.update(dt, this.power.isPowered);
+				// Eyes: about three seconds to open in the dark, well under one second to close in the light.
 				const lit = this.overviewActive ? 1 : this.power.lightLevelAt(this.player.pos.x, this.player.pos.z);
 				const target = this.look.exposure / (0.13 + 0.87 * lit);
 				const now = this.renderer.toneMappingExposure;
-				const rate = target > now ? 0.75 : 5;
+				const rate = target > now ? 1.2 : 5;
 				const next = now * (target / now) ** (1 - Math.exp(-dt * rate));
 				this.renderer.toneMappingExposure = next;
 				this.gi?.setUnlitLevel((this.look.exposure / next) * (0.3 + 0.7 * lit));

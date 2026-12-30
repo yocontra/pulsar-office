@@ -38,7 +38,17 @@ try {
 		await page.mouse.up(); await pump(40);
 	}
 	await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.equipWeapon(null));
-	await pump(120); await settleLight(page);
+	await pump(120);
+	// Three lost lamps open the main breaker. Only its lever brings the light back.
+	const powered = () => page.evaluate(() => (window as any).__ENGINE.power.isPowered);
+	if (await powered()) errors.push("the breaker did not trip");
+	const far = await page.evaluate(() => { const c = (window as any).__ENGINE.layout.corridor; return [c.maxX, c.minZ + 1.8]; });
+	const face = async () => { await cam([far[0] - 1.05, 1.68, far[1] + 0.35], [far[0], 1.42, far[1]]); await pump(8); };
+	await cam([-0.4, 1.68, far[1] + 9], [0.3, 1.4, far[1]]); await pump(300); await shot("breaker-far");
+	await face(); await pump(60); await face(); await shot("breaker-off");
+	await page.keyboard.press("KeyE"); await pump(200);
+	if (!(await powered())) errors.push("the lever did not restore the power");
+	await settleLight(page); await face(); await shot("breaker-on");
 	await setView(page, views.room); await pump(90); await setView(page, views.room); await pump(3);
 	await shot("lamps-out");
 

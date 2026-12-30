@@ -1,3 +1,4 @@
+import { breakerPosition } from "../MainBreaker.ts";
 import { SURFACE_ALBEDO } from "../materials/albedo.ts";
 import { CORRIDOR_CEILING_Y, DESK_HEIGHT, ROOM_CEILING_Y, type FloorLayout } from "./../FloorLayout.ts";
 
@@ -172,6 +173,9 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 		const x = i % 2 ? c.minX + 0.03 : c.maxX - 0.03;
 		box(x - 0.03, 2.3, z - 0.2, x + 0.03, 2.38, z + 0.2, GI_ALBEDO.white, { emit: red, lightId: `emergency/c${i}`, facing: i % 2 ? "+x" : "-x" });
 	}
+	// One above the main breaker, so that the way back to the light can be found.
+	const main = breakerPosition(layout);
+	box(c.maxX - 0.06, 2.3, main.z - 0.2, c.maxX, 2.38, main.z + 0.2, GI_ALBEDO.white, { emit: scale(red, 2.2), lightId: "emergency/breaker", facing: "-x" });
 	// One lamp above the inside of each room door.
 	for (const r of layout.rooms) {
 		const west = r.side === "west";

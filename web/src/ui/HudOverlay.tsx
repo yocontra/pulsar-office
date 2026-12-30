@@ -71,6 +71,7 @@ interface HudOverlayProps {
 	humanVerified: boolean;
 	onOpenVerify: () => void;
 	onPickupWeapon: (kind: WeaponKind) => void;
+	onThrowBreaker: () => void;
 	onEquipWeapon: (kind: WeaponKind | null) => void;
 	onInspectAgent: (agent: OfficeAgent) => void;
 	onHireAtDesk: (deskKey: string, roomId: string) => void;
@@ -149,6 +150,7 @@ function promptFor(props: HudOverlayProps): PromptSpec | null {
 		const kind = f.weaponKind;
 		return { title: WEAPON_NAMES[kind], actions: [{ key: "E", label: "Take", run: () => props.onPickupWeapon(kind), short: true }] };
 	}
+	if (f.kind === "breaker") return { title: "Main breaker", actions: [{ key: "E", label: "Throw the lever", run: props.onThrowBreaker, short: true }] };
 	if (f.kind === "manager-pc") {
 		return {
 			title: "Manager's desk",

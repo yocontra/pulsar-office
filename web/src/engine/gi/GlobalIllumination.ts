@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { GiBox, GiScene, Rgb } from "./GiScene.ts";
-import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
+import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG, SWITCH_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;
 /** Facing codes read by giLightCos() in giShaders.ts. */
@@ -79,8 +79,16 @@ export class GlobalIllumination {
 	private readonly cam = new THREE.Camera();
 	private readonly bake: THREE.RawShaderMaterial;
 	private readonly resolve: THREE.RawShaderMaterial;
+	private readonly mix: THREE.RawShaderMaterial;
+	/** The light of the floor with the power on, kept during a blackout; and what glowed when the power came back. */
+	private full: THREE.WebGLRenderTarget | null = null;
+	private rest: THREE.WebGLRenderTarget | null = null;
+	private levelMap: THREE.DataTexture | null = null;
+	private switching = false;
+	/** The volume is already close to the result, so the next pass keeps its bounced light. */
+	private primed = false;
 	/** Rooms in voxel units, and those that still show the coarse pass. */
-	private zones: Region[] = [];
+	private zones: Array<Region & { id: string }> = [];
 	private coarse = new Set<Region>();
 	private tileAttr: THREE.InstancedBufferAttribute | null = null;
 
@@ -106,6 +114,12 @@ export class GlobalIllumination {
 			...common,
 			fragmentShader: RESOLVE_FRAG,
 			uniforms: { uSrc: { value: null }, uGiDim: shared.uGiDim, uRegion: this.bake.uniforms.uRegion! },
+			blending: THREE.NoBlending,
+		});
+		this.mix = new THREE.RawShaderMaterial({
+			...common,
+			fragmentShader: SWITCH_FRAG,
+			uniforms: { uFull: { value: null }, uRest: { value: null }, uLevel: { value: null }, uRestGain: { value: 0 }, uGiDim: shared.uGiDim, uRegion: { value: new THREE.Vector4() } },
 			blending: THREE.NoBlending,
 		});
 		this.mesh = new THREE.Mesh(this.quad, this.bake);
@@ -224,6 +238,7 @@ export class GlobalIllumination {
 		}
 		this.renderer.setRenderTarget(prev);
 		this.zones = scene.zones.map((q) => ({
+			id: q.id,
 			x0: Math.max(0, Math.floor((q.minX - 0.35 - bounds.minX) / vs)),
 			x1: Math.min(nx, Math.ceil((q.maxX + 0.35 - bounds.minX) / vs)),
 			z0: Math.max(0, Math.floor((q.minZ - 0.35 - bounds.minZ) / vs)),
@@ -254,6 +269,78 @@ export class GlobalIllumination {
 
 	getLightLevel(lightId: string): number {
 		return this.levels.get(lightId) ?? 1;
+	}
+
+	/**
+	 * A power cut or a power-up changes every lamp within seconds, faster than the tracer can follow.
+	 * Until `endSwitch` the volume shows the stored full light, scaled by the lamps near each point.
+	 */
+	beginSwitch(on: boolean): void {
+		if (!this.display) return;
+		const first = !this.switching;
+		if (on ? !this.full : !first && Boolean(this.full)) {
+			// Up without stored light: the tracer does it alone. Down again during a sweep: the stored light is still right.
+			this.switching = !on;
+			return;
+		}
+		if (on) this.rest = this.copyDisplay(this.rest);
+		else this.full = this.copyDisplay(this.full);
+		this.switching = true;
+	}
+
+	showSwitch(lamps: ReadonlyArray<{ x: number; z: number; zoneId: string; level: number }>, rest: number): void {
+		if (!this.switching || !this.full || !this.display) return;
+		const { x: nx, z: nz } = shared.uGiDim.value, vs = shared.uGiVoxel.value.x, o = shared.uGiOrigin.value;
+		this.levelMap ??= dataTexture(new Float32Array(nx * nz), nx, nz, THREE.RedFormat);
+		const out = this.levelMap.image.data as unknown as Float32Array;
+		// Light from other rooms comes in through the doors.
+		const spill = 0.04 * (lamps.reduce((a, l) => a + l.level, 0) / Math.max(1, lamps.length));
+		out.fill(spill);
+		for (const zone of this.zones) {
+			const own = lamps.filter((l) => l.zoneId === zone.id);
+			if (!own.length) continue;
+			for (let z = zone.z0; z < zone.z1; z++) for (let x = zone.x0; x < zone.x1; x++) {
+				let sum = 0, all = 0;
+				for (const l of own) {
+					const d2 = (l.x - o.x - (x + 0.5) * vs) ** 2 + (l.z - o.z - (z + 0.5) * vs) ** 2, w = 1 / (2 + d2) ** 2;
+					sum += w * l.level;
+					all += w;
+				}
+				out[z * nx + x] = Math.max(spill, sum / all);
+			}
+		}
+		this.levelMap.needsUpdate = true;
+		const u = this.mix.uniforms, prev = this.renderer.getRenderTarget();
+		u.uFull!.value = this.full.texture;
+		u.uRest!.value = (this.rest ?? this.full).texture;
+		u.uLevel!.value = this.levelMap;
+		u.uRestGain!.value = this.rest ? rest : 0;
+		this.drawAll(this.mix, this.display);
+		this.renderer.setRenderTarget(prev);
+	}
+
+	/** Hands the light back to the tracer, which starts from what is on the screen now. */
+	endSwitch(): void {
+		if (!this.switching) return;
+		this.switching = false;
+		this.primed = true;
+		this.jobs = [];
+	}
+
+	private copyDisplay(into: THREE.WebGLRenderTarget | null): THREE.WebGLRenderTarget {
+		const src = this.display!, out = into ?? src.clone(), prev = this.renderer.getRenderTarget();
+		this.renderer.initRenderTarget(out);
+		this.renderer.copyTextureToTexture(src.texture, out.texture);
+		this.renderer.setRenderTarget(prev);
+		return out;
+	}
+
+	private drawAll(mat: THREE.RawShaderMaterial, target: THREE.WebGLRenderTarget): void {
+		const f = this.fullRegion(), auto = this.renderer.autoClear;
+		(mat.uniforms.uRegion!.value as THREE.Vector4).set(f.x0, f.z0, f.x1, f.z1);
+		this.renderer.autoClear = false;
+		this.draw(mat, target, 0, shared.uGiDim.value.y * DIRS);
+		this.renderer.autoClear = auto;
 	}
 
 	/** Diagnostics: switches parts of the shading off, to measure what each one costs. */
@@ -305,13 +392,14 @@ export class GlobalIllumination {
 	/** Traces up to `rayBudget` rays, then returns. Call once per frame. */
 	update(camera: THREE.Camera, rayBudget: number): void {
 		shared.uGiCamWorld.value.copy(camera.matrixWorld);
-		if (!this.accum || !this.display) return;
+		if (!this.accum || !this.display || this.switching) return;
 		// A new change restarts only after the running quick pass, so a flickering light still converges.
 		if (this.dirty && (!this.jobs[0] || this.jobs[0].fine)) {
 			const d = this.dirty;
-			this.jobs = [{ region: d, epochs: [16, 16, 16].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+			this.jobs = [{ region: d, epochs: [16, 16, 16].map((rays, i) => ({ rays, bounce: i > 0 || this.primed })), epoch: 0, batch: 0, tile: 0 }];
 			for (const z of this.zones) if (z.x0 < d.x1 && z.x1 > d.x0 && z.z0 < d.z1 && z.z1 > d.z0) this.coarse.add(z);
 			this.dirty = null;
+			this.primed = false;
 		}
 		if (!this.jobs[0]) this.refineNearest(camera);
 		if (!this.jobs[0]) return;
@@ -387,6 +475,11 @@ export class GlobalIllumination {
 	private releaseScene(): void {
 		this.accum?.dispose();
 		this.display?.dispose();
+		this.full?.dispose();
+		this.rest?.dispose();
+		this.levelMap?.dispose();
+		this.full = this.rest = this.levelMap = null;
+		this.switching = this.primed = false;
 		shared.uGiBoxes.value?.dispose();
 		shared.uGiCells.value?.dispose();
 		shared.uGiIndex.value?.dispose();
@@ -403,6 +496,7 @@ export class GlobalIllumination {
 		this.quad.dispose();
 		this.bake.dispose();
 		this.resolve.dispose();
+		this.mix.dispose();
 	}
 }
 
