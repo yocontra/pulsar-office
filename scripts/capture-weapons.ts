@@ -33,7 +33,7 @@ const SHOTS: Record<string, Shot> = {
 	"saw-rest": { weapon: "saw", steps: [40, "@a"] },
 	"saw-swing": { weapon: "saw", steps: [40, "fire", 3, "@a", 3, "@b", 3, "@c", 4, "@d"] },
 	// Two shots at each kind of surface from about a metre.
-	marks: { weapon: "gun", steps: ["plaster", "steel", "wood", "carpet", "stone"].flatMap((s) => [`?${s}`, 30, "fire", 22, "fire", 60, `@${s}`]) },
+	marks: { weapon: "gun", steps: ["plaster", "steel", "wood", "glass", "carpet", "stone"].flatMap((s) => [`?${s}`, 30, "fire", 22, "fire", 60, `@${s}`]) },
 	"strip-saw": { weapon: "saw", view: "room", steps: strip("fire", 18, 1) },
 	"strip-bat": { weapon: "bat", view: "room", steps: strip("heavy", 30, 1) },
 	// Twelve shots empty the magazine; the slide stays open and the reload starts by itself.
@@ -79,11 +79,12 @@ try {
 			else if (s === "reload") await page.keyboard.press("r");
 			else if (s[0] === "?") {
 				const [p, look] = await page.evaluate((s: string) => {
-					const l = (window as any).__PULSAR_OFFICE_DEBUG__.getLayout(), r = l.weaponsRoom.pickups[1].pos, d = l.rooms.flatMap((q: any) => q.desks)[0], t = d.terminalPos, c = d.seatPos;
+					const l = (window as any).__PULSAR_OFFICE_DEBUG__.getLayout(), r = l.weaponsRoom.pickups[1].pos, d = l.rooms.flatMap((q: any) => q.desks).at(-1), t = d.terminalPos, c = d.seatPos;
 					return ({
 						plaster: [[r.x + 3.0, 1.5, r.z - 2.4], [r.x + 2.6, 1.5, r.z - 9]],
 						steel: [[r.x + 1.15, 1.62, r.z + 0.6], [r.x + 0.1, 1.0, r.z + 0.6]],
-						wood: [[c.x, 1.62, c.z], [t.x + (c.x - t.x) * 0.55, 0.76, t.z + (c.z - t.z) * 0.55]],
+						wood: [[c.x, 1.4, c.z], [t.x + (c.z - t.z) * 0.55 + (c.x - t.x) * 0.5, 0.74, t.z - (c.x - t.x) * 0.55 + (c.z - t.z) * 0.5]],
+						glass: [[c.x, 1.62, c.z], [t.x, 0.76, t.z]],
 						carpet: [[c.x + 1.2, 1.62, c.z], [c.x + 1.9, 0, c.z + 0.5]],
 						stone: [[r.x + 3, 1.62, r.z], [r.x + 3.8, 0, r.z]],
 					} as any)[s];

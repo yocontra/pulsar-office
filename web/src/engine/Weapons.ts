@@ -6,8 +6,9 @@ import type { OfficeAssets } from "./AssetLoader.ts";
 import { EffectPools } from "./player/Effects.ts";
 import { HandRig, loadHands } from "./player/Hands.ts";
 import { clamp, smooth01, Spring } from "./player/math.ts";
+import type { MarkKind } from "./player/marks.ts";
 import { playerMotion } from "./player/motion.ts";
-import { type HitSurface, raycastLayout } from "./player/raycast.ts";
+import { type HitSurface, raycastLayout, type WorldHit } from "./player/raycast.ts";
 import { applySurfaces, officeEnvironment } from "./player/surfaces.ts";
 
 const WEAPON_KINDS: WeaponKind[] = ["bat", "saw", "gun"];
@@ -652,8 +653,18 @@ export class WeaponSystem {
 		const hit = playerMotion.layout ? raycastLayout(playerMotion.layout, this.camera.position.x, this.camera.position.y, this.camera.position.z, dir.x, dir.y, dir.z, 40) : null;
 		// The engine sends a point 18 m out for a miss; anything nearer is a person.
 		if (hit && (len > 17 || hit.t < len - 1.2)) {
-			end.set(hit.x, hit.y, hit.z);
-			this.hitSurface(end, this.vc.set(hit.nx, hit.ny, hit.nz), hit.surface, 1, true);
+			const solid = this.furnitureHit(dir, hit);
+			if (solid) {
+				end.copy(solid.at);
+				this.hitSurface(end, solid.normal, solid.surface, 1, true, solid.mark);
+			} else {
+				// The box was hit but not the furniture in it: the bullet goes on to the building.
+				const o = this.camera.position, wall = hit.furniture ? raycastLayout(playerMotion.layout!, o.x, o.y, o.z, dir.x, dir.y, dir.z, 40, false) : hit;
+				if (wall) {
+					end.set(wall.x, wall.y, wall.z);
+					this.hitSurface(end, this.vc.set(wall.nx, wall.ny, wall.nz), wall.surface, 1, true);
+				}
+			}
 		}
 		const d = this.vd.copy(end).sub(fromWorld), dist = d.length();
 		const show = Math.min(dist * 0.5, 4);
@@ -664,8 +675,29 @@ export class WeaponSystem {
 		this.tracer.visible = this.tracerFrames > 0;
 	}
 
-	private hitSurface(p: THREE.Vector3, n: THREE.Vector3, s: HitSurface, power: number, mark: boolean): void {
-		this.fx.surface(p, n, s, power, mark);
+	/** One ray per shot against the meshes in front of the building: the true surface, its direction and its material. */
+	private furnitureHit(dir: THREE.Vector3, box: WorldHit): { at: THREE.Vector3; normal: THREE.Vector3; surface: HitSurface; mark?: MarkKind } | null {
+		const ray = new THREE.Raycaster(this.camera.position, dir, 0.3, box.furniture ? box.t + 2.2 : box.t - 0.06), hits: THREE.Intersection[] = [];
+		const visit = (o: THREE.Object3D) => {
+			// People, loose things and effects move away from under a mark.
+			if (!o.visible || o === this.fx.group || o === this.tracer || /PropPhysics|Character|Actor|Casing|Shadow|Decal|Steam|Lenses/i.test(o.name)) return;
+			const m = o as THREE.Mesh, mat = m.material as THREE.MeshStandardMaterial | undefined;
+			if (m.isMesh && !(m as unknown as THREE.SkinnedMesh).isSkinnedMesh && mat && !Array.isArray(mat) && (mat.isMeshStandardMaterial || (mat.type === "MeshBasicMaterial" && !mat.transparent))) m.raycast(ray, hits);
+			for (const c of o.children) visit(c);
+		};
+		visit(this.scene);
+		const h = hits.sort((a, b) => a.distance - b.distance).find((x) => x.face);
+		if (!h?.face) return null;
+		const mesh = h.object as THREE.InstancedMesh, mat = mesh.material as THREE.MeshStandardMaterial, m = mesh.matrixWorld.clone();
+		if (mesh.isInstancedMesh && h.instanceId !== undefined) { const i = new THREE.Matrix4(); mesh.getMatrixAt(h.instanceId, i); m.multiply(i); }
+		const normal = h.face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(m)).normalize();
+		if (normal.dot(dir) > 0) normal.negate();
+		const glass = /glass|screen|crt|display/i.test(`${mat.name} ${mesh.name}`) || mat.type === "MeshBasicMaterial";
+		return { at: h.point.clone(), normal, surface: glass ? "tile" : (mat.metalness ?? 0) > 0.5 ? "metal" : /wood|walnut|oak|veneer/i.test(mat.name) ? "wood" : box.furniture && h.distance > box.t - 0.08 ? box.surface : "metal", mark: glass ? "glass" : undefined };
+	}
+
+	private hitSurface(p: THREE.Vector3, n: THREE.Vector3, s: HitSurface, power: number, mark: boolean, as?: MarkKind): void {
+		this.fx.surface(p, n, s, power, mark, as);
 		this.onSurfaceHit?.(p, n, s);
 	}
 

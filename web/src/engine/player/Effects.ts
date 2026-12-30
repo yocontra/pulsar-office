@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { Marks } from "./marks.ts";
+import { type MarkKind, Marks } from "./marks.ts";
 import { clamp } from "./math.ts";
 import { playerMotion } from "./motion.ts";
 import { type HitSurface, raycastLayout } from "./raycast.ts";
@@ -171,7 +171,7 @@ export class EffectPools {
 	}
 
 	/** Debris, dust and a mark where a bullet or a bat meets the building. */
-	surface(pos: THREE.Vector3, normal: THREE.Vector3, surface: HitSurface, power: number, mark: boolean): void {
+	surface(pos: THREE.Vector3, normal: THREE.Vector3, surface: HitSurface, power: number, mark: boolean, as?: MarkKind): void {
 		const d = DUST[surface];
 		const chip = this.pools.chip;
 		for (let i = 0; i < Math.round(d.chips * power); i++) {
@@ -187,7 +187,7 @@ export class EffectPools {
 			this.v.copy(normal).multiplyScalar(0.7 + i * 0.75).add(this.s.set(rand(-0.22, 0.22), rand(-0.1, 0.22), rand(-0.22, 0.22)));
 			this.puff(this.q0.copy(pos).addScaledVector(normal, 0.02 + i * 0.03), this.v, 0.018 + i * 0.012, 0.1 + i * 0.05, rand(0.45, 0.75) + i * 0.08, d.dust * (0.5 - i * 0.05) * power, d.dustColor ?? d.color);
 		}
-		if (mark) this.marks.add(pos, normal, surface);
+		if (mark) this.marks.add(pos, normal, surface, as);
 	}
 
 	private bounceOffWalls(p: Particle, dt: number): void {

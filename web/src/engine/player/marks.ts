@@ -2,13 +2,13 @@ import * as THREE from "three";
 import type { HitSurface } from "./raycast.ts";
 
 /** What a bullet leaves behind. Each kind is one instanced quad with its own picture, so marks can stay for good. */
-export type MarkKind = "plaster" | "wood" | "steel" | "carpet" | "stone";
+export type MarkKind = "plaster" | "wood" | "steel" | "carpet" | "stone" | "glass";
 export const MARK_OF: Record<HitSurface, MarkKind> = {
 	plaster: "plaster", ceiling: "plaster", wood: "wood", metal: "steel", carpet: "carpet", stone: "stone", tile: "stone",
 };
 /** Edge of the quad in metres, and how many marks stay before the oldest is used again. */
-const SIZE: Record<MarkKind, number> = { plaster: 0.13, wood: 0.125, steel: 0.075, carpet: 0.09, stone: 0.12 };
-const KEEP: Record<MarkKind, number> = { plaster: 96, wood: 48, steel: 48, carpet: 48, stone: 48 };
+const SIZE: Record<MarkKind, number> = { plaster: 0.13, wood: 0.125, steel: 0.075, carpet: 0.09, stone: 0.12, glass: 0.15 };
+const KEEP: Record<MarkKind, number> = { plaster: 96, wood: 48, steel: 48, carpet: 48, stone: 48, glass: 24 };
 const N = 256;
 
 type Ctx = CanvasRenderingContext2D;
@@ -69,6 +69,26 @@ const PAINT: Record<MarkKind, (c: Ctx, h: Ctx) => void> = {
 			c.lineWidth = 5; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(b) * l, y + Math.sin(b) * l); c.stroke();
 		}
 	},
+	// A small black hole, long cracks from it, and short ones that join them.
+	glass: (c) => {
+		const spokes = Array.from({ length: 13 }, (_, i) => ((i + Math.random() * 0.7) / 13) * 6.283);
+		c.strokeStyle = "#dfe8ea";
+		for (const a of spokes) {
+			let b = a, x = N / 2, y = N / 2;
+			const n = 3 + Math.floor(Math.random() * 5);
+			c.lineWidth = 3.4; c.beginPath(); c.moveTo(x, y);
+			for (let k = 0; k < n; k++) { b += (Math.random() - 0.5) * 0.25; x += Math.cos(b) * 15; y += Math.sin(b) * 15; c.lineTo(x, y); }
+			c.stroke();
+		}
+		c.lineWidth = 2.4;
+		for (const r of [27, 46, 66]) spokes.forEach((a, i) => {
+			if (Math.random() < r / 95) return;
+			const b = spokes[(i + 1) % 13]!;
+			c.beginPath(); c.moveTo(N / 2 + Math.cos(a) * r, N / 2 + Math.sin(a) * r); c.lineTo(N / 2 + Math.cos(b) * r, N / 2 + Math.sin(b) * r); c.stroke();
+		});
+		c.fillStyle = "#eef3f4"; shard(c, 21, 0.4, 13);
+		c.fillStyle = "#040505"; shard(c, 12, 0.3, 9);
+	},
 	stone: (c, h) => {
 		c.fillStyle = "#77756f"; shard(c, 76, 0.5, 15);
 		c.fillStyle = "#c4c1b8"; shard(c, 62, 0.45, 13);
@@ -104,7 +124,7 @@ export class Marks {
 			map.anisotropy = 8;
 			// Cut out, not blended: the marks stay correct in the ambient occlusion and reflection passes.
 			const mat = new THREE.MeshStandardMaterial({
-				map, bumpMap: bump, bumpScale: 2.2, alphaTest: 0.35, roughness: kind === "steel" ? 0.38 : 0.95, metalness: kind === "steel" ? 0.7 : 0,
+				map, bumpMap: bump, bumpScale: 2.2, alphaTest: 0.35, roughness: kind === "steel" || kind === "glass" ? 0.38 : 0.95, metalness: kind === "steel" ? 0.7 : 0,
 				polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 			});
 			const mesh = new THREE.InstancedMesh(quad, mat, KEEP[kind]);
@@ -117,8 +137,8 @@ export class Marks {
 		}
 	}
 
-	add(pos: THREE.Vector3, normal: THREE.Vector3, surface: HitSurface): void {
-		const kind = MARK_OF[surface], k = this.kinds.get(kind);
+	add(pos: THREE.Vector3, normal: THREE.Vector3, surface: HitSurface, as?: MarkKind): void {
+		const kind = as ?? MARK_OF[surface], k = this.kinds.get(kind);
 		if (!k) return;
 		// Wood keeps its grain direction; everything else can turn freely.
 		this.roll.setFromAxisAngle(Marks.Z, kind === "wood" ? (Math.random() - 0.5) * 0.12 : Math.random() * 6.28);
