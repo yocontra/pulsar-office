@@ -105,21 +105,21 @@ const sofa: Build = (b, p, at) => {
 /** Coat on one peg: it has no body in it, so the shoulders fall, the cloth folds deeply and one front hangs lower. */
 const COAT: Array<[y: number, w: number, d: number]> = [[1.652, 0.052, 0.05], [1.628, 0.076, 0.056], [1.592, 0.118, 0.064], [1.545, 0.155, 0.072], [1.485, 0.18, 0.08], [1.4, 0.186, 0.088], [1.27, 0.178, 0.092], [1.08, 0.172, 0.1], [0.86, 0.186, 0.114], [0.66, 0.204, 0.13], [0.53, 0.214, 0.14]];
 const coatCurve = new THREE.CatmullRomCurve3(COAT.map(([y, w, d]) => new THREE.Vector3(w, y, d)));
-const coatFold = (a: number, v: number) => 0.62 * fold(a * 5 + 0.9 + 0.5 * Math.sin(v * 4)) + 0.38 * fold(a * 9 - 1.2 + v * 1.4);
+const coatFold = (a: number, v: number) => 0.66 * fold(a * 7 + 0.4 + 0.6 * Math.sin(v * 4)) + 0.34 * fold(a * 13 - 1.2 + v * 1.4);
 const coatPoint = (u: number, v: number, out: THREE.Vector3) => {
 	coatCurve.getPoint(v, out);
 	const w = out.x, d = out.z, gap = 0.5 * (1 - smooth(0, 0.34, v)) - 0.1 * smooth(0.25, 0.4, v) + 0.32 * smooth(0.55, 1, v) ** 2;
-	const a = Math.PI / 2 + gap + u * (Math.PI * 2 - 2 * gap), c = Math.cos(a), s = Math.sin(a), m = smooth(0.16, 0.95, v);
+	const a = Math.PI / 2 + gap + u * (Math.PI * 2 - 2 * gap), c = Math.cos(a), s = Math.sin(a), m = smooth(0.3, 1, v);
 	const f = coatFold(a, v), k = 1 + m * 0.2 * f + (1 - m) * 0.03 * Math.sin(a * 9 + v * 40);
 	const over = 0.014 * smooth(0.95, 0.985, u) * smooth(0.25, 0.4, v);
 	out.x = Math.sign(c) * Math.abs(c) ** 0.84 * w * k + 0.014 * Math.sin(v * 5) * v;
-	out.z = (Math.sign(s) * Math.abs(s) ** 0.9 * d + 0.024 * f * m * Math.sign(s)) * k + over;
+	out.z = (Math.sign(s) * Math.abs(s) ** 0.9 * d + 0.034 * f * m * Math.sign(s)) * k + over;
 	// The loop holds the back of the neck; the front and the lower corner drop away from it.
 	out.y += -0.03 * smooth(-0.2, 1, s) * (1 - v) - 0.022 * v * smooth(0.5, 1, u) + 0.008 * v * Math.sin(a * 3);
 	return out;
 };
 const coatShade = (u: number, v: number) => {
-	const a = Math.PI / 2 + u * Math.PI * 2, m = smooth(0.1, 0.8, v);
+	const a = Math.PI / 2 + u * Math.PI * 2, m = smooth(0.25, 0.85, v);
 	return 1 - m * 0.8 * (1 - smooth(-1, 0.3, coatFold(a, v))) - 0.35 * bell(Math.abs(Math.cos(a)) - 1, 0.25) * bell(v - 0.42, 0.25);
 };
 
@@ -146,20 +146,20 @@ const coatStand: Build = (b, _p, at) => {
 			onCoat(U(x * wide + 0.002), 0.075 + y * 0.36, 0.006 + 0.012 * Math.sin(x * Math.PI * 0.8) * (1 - y * 0.6), o);
 		}, 10, 28, 0.004, out, (x) => 1 - 0.25 * x), coat(0, 0, 0), DARK, DARK);
 		// Pocket flap
-		put(sheet((x, y, o) => onCoat(U(0.1 + x * 0.115), 0.585 + y * 0.052 + x * 0.004, 0.012 + 0.006 * y, o), 24, 5, 0.0035, out, (_x, y) => 0.7 + 0.3 * y), coat(0, 0, 0), DARK, DARK);
+		put(sheet((x, y, o) => onCoat(U(0.1 + x * 0.115), 0.585 + y * 0.052 + x * 0.004, 0.013 + 0.007 * y, o), 24, 5, 0.0035, out, (_x, y) => 0.7 + 0.3 * y), coat(0, 0, 0), DARK, DARK);
 		for (let i = 0; i < 3; i++) {
 			onCoat(U(s ? 0.022 : 0.05), 0.46 + i * 0.115, 0.007, q2);
 			const o = q2.clone();
 			b.add(new THREE.CylinderGeometry(0.0125, 0.0115, 0.005, 20).rotateX(Math.PI / 2), coat(o.x, o.y, o.z + 0.002), 0x2a1d13, [0.3, 0, Kind.Plain, 0]);
 		}
 		// Sleeve: empty, so it is flat, and it breaks at the elbow
-		const sg = s ? 1 : -1, len = 0.62, path = new THREE.CatmullRomCurve3(([[0.105, 1.53, -0.004], [0.152, 1.49, 0], [0.18, 1.4, 0.004], [0.192, 1.25, 0.012], [0.2, 1.1, 0.028], [0.206, 0.97, 0.046], [0.206, 1.5 - len, 0.062]] as const).map(([x, y, z]) => new THREE.Vector3(sg * x, y + (s ? -0.012 : 0), z)));
+		const sg = s ? 1 : -1, len = 0.62, path = new THREE.CatmullRomCurve3(([[0.075, 1.5, -0.012], [0.135, 1.485, -0.004], [0.18, 1.4, 0.004], [0.192, 1.25, 0.012], [0.2, 1.1, 0.028], [0.206, 0.97, 0.046], [0.206, 1.5 - len, 0.062]] as const).map(([x, y, z]) => new THREE.Vector3(sg * x, y + (s ? -0.012 : 0), z)));
 		const c = new THREE.Vector3(), sleeve = (u: number, v: number, o: THREE.Vector3) => {
 			path.getPoint(v, c);
 			const t = u * Math.PI * 2, el = bell(v - 0.52, 0.13), low = bell(v - 0.9, 0.12);
 			const f = 1 + 0.2 * smooth(0.1, 0.5, v) * fold(t * 4 + 1 + s + v * 2.5) + (0.15 * el + 0.05 * low) * fold(v * 58 + Math.sin(t + s) * 3.6);
 			const g = smooth(0, 0.16, v);
-			o.set(c.x + Math.cos(t) * (0.022 + 0.018 * g) * f, c.y + 0.012 * Math.sin(t) * (1 - g), c.z + Math.sin(t) * (0.03 + 0.033 * g - 0.008 * v) * f);
+			o.set(c.x + Math.cos(t) * (0.022 + 0.018 * g) * f, c.y + 0.012 * Math.sin(t) * (1 - g), c.z + Math.sin(t) * (0.02 + 0.043 * g - 0.008 * v) * f);
 			if (v > 0.88) { o.x += (o.x - c.x) * 0.09; o.z += (o.z - c.z) * 0.09; }
 		};
 		const sOut = (p: THREE.Vector3) => { let near = 0, best = 9; for (let i = 0; i <= 12; i++) { path.getPoint(i / 12, c); const l = c.distanceToSquared(p); if (l < best) { best = l; near = i / 12; } } path.getPoint(near, c); return p.clone().sub(c); };
@@ -238,7 +238,7 @@ const vending: Build = (b, p, at) => {
 	b.add(cube, at(0, 0.055, -0.01, 0, 0, 0, [w - 0.07, 0.05, d - 0.09]), 0x131414, RUBBER);
 	// Door: a deep frame round the window, hung 8 mm in front of the cabinet
 	const left = wx - ww / 2, right = wx + ww / 2, zc = F - DEEP / 2;
-	([[-w / 2, left, 0.075, top], [right, w / 2, 0.075, top], [left - 0.01, right + 0.01, 0.075, y0], [left - 0.01, right + 0.01, y1, top]] as const).forEach(([x0, x1, a, c], i) => b.add(softBox(x1 - x0, c - a, DEEP, 0.012, { n: [i > 1 ? 14 : 3, i > 1 ? 6 : 24, 2], k: 3, deform: pressed(i * 2 + 1, (x1 - x0) / 2, (c - a) / 2, DEEP / 2, 0.0007), ao: (q) => (0.5 + 0.5 * smooth(-DEEP / 2, -DEEP / 2 + 0.025, q.z)), wear: (q) => 0 }), at((x0 + x1) / 2, (a + c) / 2, zc - (i > 1 ? 0.003 : 0)), 0xb0aea6, [0.25, 1, Kind.Brushed]));
+	([[-w / 2, left, 0.075, top], [right, w / 2, 0.075, top], [left - 0.01, right + 0.01, 0.075, y0], [left - 0.01, right + 0.01, y1, top]] as const).forEach(([x0, x1, a, c], i) => b.add(softBox(x1 - x0, c - a, DEEP, 0.012, { n: [i > 1 ? 14 : 3, i > 1 ? 6 : 24, 2], k: 3, deform: pressed(i * 2 + 1, (x1 - x0) / 2, (c - a) / 2, DEEP / 2, 0.0007), ao: (q) => (0.5 + 0.5 * smooth(-DEEP / 2, -DEEP / 2 + 0.025, q.z)), wear: (q) => 0 }), at((x0 + x1) / 2, (a + c) / 2, zc - (i > 1 ? 0.003 : 0)), 0xb0aea6, [0.31, 1, Kind.Brushed]));
 	b.add(softBox(ww + 0.03, 92 * s + 0.024, 0.034, 0.008, { k: 3 }), at(wx, y1 + 46 * s + 0.008, F + 0.004), 0x4b2d1b, ENAMEL);
 	// Tubular lock
 	b.add(new THREE.CylinderGeometry(0.013, 0.014, 0.012, 24).rotateX(Math.PI / 2), at(w / 2 - 0.045, p.h * 0.4, F + 0.005), 0xc4c6c4, CHROME).add(new THREE.CylinderGeometry(0.006, 0.006, 0.0008, 16).rotateX(Math.PI / 2), at(w / 2 - 0.045, p.h * 0.4, F + 0.0112), 0x111111, RUBBER);
@@ -394,7 +394,7 @@ const armoury = (b: CraftBatch, layout: FloorLayout) => {
 	for (let i = 0; i < 2; i++) for (let k = 0; k < 2; k++) {
 		const x = -0.21 + i * 0.42, y = 0.673 - k * 0.176, out = i === 1 && k === 0 ? 0.05 : [0.0, 0.002, 0, 0.004][i * 2 + k]!, dw = 0.4, dh = 0.156, roll = [0, 0.004, -0.006, 0.002][i * 2 + k]!;
 		const m = placerFrom(unit(x, y, -0.006 + out, 0, 0, roll));
-		b.add(softBox(dw, dh, 0.02, 0.0055, { n: [24, 12, 1], k: 4, deform: (q) => { pressed(i * 3 + k, dw / 2, dh / 2, 0.01, 0.0012)(q); if (q.z > 0) q.z -= 0.0012 * bell(Math.hypot(q.x - 0.12 + i * 0.2, q.y + 0.045), 0.016); }, ao: (q) => 0.5 + 0.5 * smooth(-0.01, 0.004, q.z), wear: (q) => (1.2 + 0.25 * ((i + k) % 2)) * bell(q.x / 0.085, 0.9) * bell(q.y + 0.046, 0.022) + 0.2 * bell(q.y - dh / 2, 0.012) }), m(0, 0, 0), D, ENAMEL);
+		b.add(softBox(dw, dh, 0.02, 0.0055, { n: [24, 12, 1], k: 4, deform: (q) => { pressed(i * 3 + k, dw / 2, dh / 2, 0.01, 0.0012)(q); if (q.z > 0) q.z -= 0.0012 * bell(Math.hypot(q.x - 0.12 + i * 0.2, q.y + 0.045), 0.016); }, ao: (q) => 0.5 + 0.5 * smooth(-0.01, 0.004, q.z), wear: (q) => (1.2 + 0.25 * ((i + k) % 2)) * bell(q.x / 0.085, 1.1) * bell(q.y + 0.05, 0.05) + 0.2 * bell(q.y - dh / 2, 0.012) }), m(0, 0, 0), D, ENAMEL);
 		if (out > 0.02) { for (const s of [-1, 1]) b.add(cube, m(s * (dw / 2 - 0.014), -0.006, -0.05, 0, 0, 0, [0.0016, 0.12, 0.09]), 0x7b807e, STEEL); b.add(cube, m(0, 0.03, -0.05, 0, 0, 0, [dw - 0.03, 0.002, 0.09]), 0x15110d, RUBBER); }
 		// Cup pull, pressed from sheet, on two rivets
 		const pull = sheet((u, v, o) => { const a = v * 1.75, e = 1 - Math.abs(u * 2 - 1) ** 6 * 0.55; o.set((u - 0.5) * 0.11, 0.014 - (1 - Math.cos(a)) * 0.019, Math.sin(a) * 0.024 * e + 0.001); }, 22, 12, 0.0014, () => new THREE.Vector3(0, 0.6, 1), (_u, v) => 1 - 0.35 * v);

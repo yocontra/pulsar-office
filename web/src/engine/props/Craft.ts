@@ -150,7 +150,7 @@ const FRAG = /* glsl */ `
 	float k = floor(vCf.z + 0.5), wear = vCf.w;
 	bool steel = k == 4.0;
 	vec3 mac = texture2D(uCfMacro, p * 0.9 + 0.13).rgb;
-	vec3 fine = texture2D(uCfMacro, steel ? p * vec2(0.8, 34.0) : p * 6.3).rgb;
+	vec3 fine = texture2D(uCfMacro, steel ? p * vec2(1.3, 120.0) : p * 6.3).rgb;
 	vec3 t = texture2D(uCfPaint, p * (k == 1.0 ? 5.0 : k == 0.0 ? 9.0 : 1.4)).rgb;
 	vec3 lint = texture2D(uCfMacro, p * 31.0).rgb;
 	vec2 tn = t.xy * 2.0 - 1.0, bump = vec2(0.0);
@@ -159,7 +159,7 @@ const FRAG = /* glsl */ `
 	if (k == 0.0) {
 		// Wool: twill lines while they are wider than a pixel, a mottled nap, and fibre ends that catch light at the rim.
 		float twill = sin((p.x + p.y) * 1570.0) * (1.0 - smoothstep(0.0006, 0.0018, px));
-		diffuseColor.rgb *= (0.94 + 0.12 * fine.r) * (0.82 + 0.36 * lint.r) * (1.0 + 0.12 * twill) * (1.0 + 0.55 * pow(1.0 - nv, 3.0));
+		diffuseColor.rgb *= (0.94 + 0.12 * fine.r) * (0.88 + 0.24 * lint.r) * (1.0 + 0.12 * twill) * (1.0 + 0.55 * pow(1.0 - nv, 3.0));
 		bump = tn * 0.8; cfR += (fine.r - 0.5) * 0.06;
 	} else if (k == 1.0) {
 		// Hide: grain, a dry polish where people sit, and dye that has gone from the edges.
@@ -173,9 +173,9 @@ const FRAG = /* glsl */ `
 		float film = smoothstep(0.2, 0.85, mac.r + (fine.r - 0.5) * 0.12);
 		cfR += film * 0.1 + fine.g * 0.04 + min(wear, 1.0) * 0.05;
 		bump = tn * 0.035 + (texture2D(uCfMacro, p * 0.37).rb - 0.5) * 0.045;
-		float chip = smoothstep(1.02, 1.10, wear * (0.52 + 0.75 * fine.r) + (mac.b - 0.4) * 0.25);
+		float chip = smoothstep(0.78, 0.86, wear * (0.52 + 0.75 * fine.r) + (mac.b - 0.4) * 0.25);
 		diffuseColor.rgb *= 0.97 + 0.06 * mac.r;
-		diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.085, 0.078, 0.07), chip);
+		diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.19, 0.17), chip);
 		cfR = mix(cfR, 0.55, chip); cfM = mix(cfM, 0.7, chip);
 	} else if (k == 3.0) {
 		// Kraft liner: faint print-through of the flutes, fibres, and a pale fuzz on every handled edge.
@@ -184,9 +184,9 @@ const FRAG = /* glsl */ `
 		diffuseColor.rgb *= 1.0 + 0.3 * smoothstep(0.4, 1.0, wear * (0.5 + fine.r));
 		bump = tn * 0.25 + vec2(0.03 * flute, 0.0);
 	} else if (steel) {
-		diffuseColor.rgb *= 0.88 + 0.24 * fine.r;
-		cfR += (fine.r - 0.5) * 0.16 + (mac.r - 0.5) * 0.12;
-		bump = vec2(0.004, (fine.r - 0.5) * 0.05) + (mac.rb - 0.5) * 0.02;
+		diffuseColor.rgb *= 0.93 + 0.14 * fine.r;
+		cfR += (fine.r - 0.5) * 0.05 + (mac.r - 0.5) * 0.06;
+		bump = vec2(0.0, (fine.r - 0.5) * 0.016) + (mac.rb - 0.5) * 0.008;
 	} else if (k == 6.0) {
 		// Cut edge of the board: flutes in shadow between two liners.
 		float s = sin((vCfP.x + vCfP.z) * 780.0);
