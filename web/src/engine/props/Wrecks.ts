@@ -140,6 +140,11 @@ export class Wrecks {
 		const seats = arch.userData.brokenLaptops as Set<string>;
 		for (const k of smashed) if (k.startsWith("laptop:")) seats.add(k);
 		for (const f of fixtures) if (smashed.has(f.key)) this.wreck(f, null, true);
+		for (const { mesh } of this.targets) {
+			if (mesh.userData.fixture?.kind !== "bits") continue;
+			const inst = mesh as THREE.InstancedMesh;
+			for (let i = 0; i < inst.count; i++) if (smashed.has(bitKey(this.instanceBox(inst, i)))) hideInstance(inst, i);
+		}
 		for (const o of breakables.objects) if (o.broken && falls(o)) this.dropUnit(o, true);
 	}
 
@@ -282,7 +287,7 @@ export class Wrecks {
 		for (const { mesh: m } of this.targets) {
 			if (m.userData.fixture?.kind !== "bits") continue;
 			const inst = m as THREE.InstancedMesh;
-			for (let i = 0; i < inst.count; i++) { const b = this.instanceBox(inst, i); if (b.isEmpty() || !box.intersectsBox(b)) continue; hideInstance(inst, i); colors.push((inst.material as THREE.MeshStandardMaterial).color.getHex()); }
+			for (let i = 0; i < inst.count; i++) { const b = this.instanceBox(inst, i); if (b.isEmpty() || !box.intersectsBox(b)) continue; this.smashed.add(bitKey(b)); hideInstance(inst, i); colors.push((inst.material as THREE.MeshStandardMaterial).color.getHex()); }
 		}
 		this.props.burst(box, colors, { x: h.normal.x + dir.x * 0.2, y: 0, z: h.normal.z + dir.z * 0.2 }, h.mesh.userData.fixture.material);
 		this.fx.sparks(h.pos, 10, 2);
@@ -467,6 +472,8 @@ export function tubeFrame(s: THREE.Vector3, c: THREE.Vector3): THREE.Matrix4 {
 	return new THREE.Matrix4().makeBasis(new THREE.Vector3(s.x * 0.99, 0, 0), new THREE.Vector3(0, 0, s.z * 0.99), new THREE.Vector3(0, -depth, 0)).setPosition(c.x, c.y, c.z);
 }
 
+/** Small wall hardware has no name of its own: its place and size are its name. */
+const bitKey = (b: THREE.Box3) => `bit:${[b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].map((v) => Math.round(v * 500)).join(",")}`;
 const shade = (hex: number, k: number) => new THREE.Color(hex).multiplyScalar(k).getHex();
 function shown(o: THREE.Object3D): boolean { for (let q: THREE.Object3D | null = o; q; q = q.parent) if (!q.visible) return false; return true; }
 function hideInstance(mesh: THREE.InstancedMesh, i: number): void { mesh.setMatrixAt(i, new THREE.Matrix4().makeScale(0, 0, 0)); mesh.instanceMatrix.needsUpdate = true; }

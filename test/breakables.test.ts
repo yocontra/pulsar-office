@@ -66,7 +66,10 @@ describe("wrecks and marks", () => {
 		};
 		const arch = new THREE.Group(), dressing = new THREE.Group(), work = { group: new THREE.Group(), desks: new Map() };
 		const wall = mesh("Wall", 8, 3, 0, 1.5, -0.02, "plaster"), board = mesh("Board", 1, 0.6, -2, 1.5, 0.02), clock = mesh("Clock", 0.3, 0.3, 2, 2, 0.02);
-		arch.add(wall, board, clock);
+		const bits = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.1, 0.02), new THREE.MeshStandardMaterial(), 2);
+		bits.name = "Switches"; bits.userData.fixture = { kind: "bits", material: "plastic" };
+		bits.setMatrixAt(0, at(1, 1.2, 0.01)); bits.setMatrixAt(1, at(-0.8, 1.2, 0.01));
+		arch.add(wall, board, clock, bits);
 		Object.assign(arch.userData, { brokenLaptops: new Set(), liveFixtures: () => [], fixtures: [
 			{ kind: "board", key: "board", material: "plastic", colors: [1], objects: [board] },
 			{ kind: "fall", key: "clock", material: "plastic", colors: [2], objects: [clock], facing: 0 },
@@ -119,6 +122,14 @@ describe("wrecks and marks", () => {
 		r.g.computeBoundingBox();
 		expect(r.g.boundingBox!.min.y).toBeCloseTo(0.002, 3);
 		expect(r.g.boundingBox!.max.y).toBeLessThan(0.5);
+	});
+	it("a switch goes by itself, and stays gone when the floor is built again", () => {
+		const a = room();
+		expect(a.shoot(1, 1.2).mesh.name).toBe("Switches");
+		expect(a.shoot(1, 1.2).mesh.name).toBe("Wall");
+		const b = room(a.smashed);
+		expect(b.shoot(1, 1.2).mesh.name).toBe("Wall");
+		expect(b.shoot(-0.8, 1.2).mesh.name).toBe("Switches");
 	});
 	it("a floor that is built again has its wrecks where they were", () => {
 		const a = room();
