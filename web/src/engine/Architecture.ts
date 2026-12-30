@@ -24,7 +24,7 @@ import {
 	type SurfaceAlbedoKind,
 	wallGeometry,
 } from "./materials/index.ts";
-import { cabinet, doorFrame, leafTexture, mug, pedestal, pictureFrame, roundTop, rubberPlant } from "./materials/props.ts";
+import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, roundTop, rubberPlant } from "./materials/props.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -884,11 +884,6 @@ export function buildArchitecture(
 		roughness: 0.14,
 		metalness: 0.92,
 	});
-	const coffeeMugMat = new THREE.MeshStandardMaterial({
-		color: 0x264c42,
-		roughness: 0.34,
-		metalness: 0.06,
-	});
 	const melonMat = new THREE.MeshStandardMaterial({
 		color: 0xc98a47,
 		roughness: 0.56,
@@ -909,7 +904,7 @@ export function buildArchitecture(
 		side: THREE.FrontSide,
 		envMapIntensity: 2.2,
 	});
-	disposables.push(coffeeCreamMat, coffeeWalnutMat, coffeeChromeMat, coffeeMugMat, melonMat, coffeeLedMat, jugMat);
+	disposables.push(coffeeCreamMat, coffeeWalnutMat, coffeeChromeMat, melonMat, coffeeLedMat, jugMat);
 
 	addFloor(coffee.maxX - coffee.minX, coffee.maxZ - coffee.minZ, coffee.center.x, coffee.center.z, terrazzoMat);
 
@@ -1062,20 +1057,6 @@ export function buildArchitecture(
 	shelf.position.set(coffee.maxX - 0.13, 1.72, coffee.counterPos.z);
 	group.add(shelf);
 
-	const mugGeo = mug();
-	disposables.push(mugGeo);
-	const mugMatrices: THREE.Matrix4[] = [];
-	const pushMug = (mx: number, my: number, mz: number, yaw = 0) => {
-		mDummy.position.set(mx, my, mz);
-		mDummy.rotation.set(0, yaw, 0);
-		mDummy.scale.setScalar(1);
-		mDummy.updateMatrix();
-		mugMatrices.push(mDummy.matrix.clone());
-	};
-	for (let i = 0; i < 6; i++) {
-		pushMug(coffee.maxX - 0.15, 1.786, coffee.counterPos.z - 1.3 + i * 0.52, -Math.PI * 0.35 + i * 0.25);
-	}
-
 	// Framed wall sign above Coffee Room counter (2× HiDPI supersampled)
 	const { canvas: crCanvas, ctx: crCtx } = createHiDpiCanvas(768, 192);
 	crCtx.fillStyle = "#0a221d";
@@ -1108,9 +1089,7 @@ export function buildArchitecture(
 	// Two mid-century round walnut bistro tables with chrome pedestals, handled mugs, and 4 stools
 	const bTopGeo = roundTop(0.52, 0.042);
 	const bLegGeo = pedestal(0.31, 0.034, 0.74);
-	const sSeatGeo = roundTop(0.2, 0.045);
-	const sLegGeo = pedestal(0.18, 0.016, 0.44);
-	disposables.push(bTopGeo, bLegGeo, sSeatGeo, sLegGeo);
+	disposables.push(bTopGeo, bLegGeo);
 	for (const tbl of coffee.tables) {
 		const top = new THREE.Mesh(bTopGeo, coffeeWalnutMat);
 		top.position.set(tbl.x, 0.76, tbl.z);
@@ -1121,22 +1100,8 @@ export function buildArchitecture(
 		leg.position.set(tbl.x, 0, tbl.z);
 		leg.castShadow = true;
 		group.add(leg);
-		// Two sleek cafe stools per table
-		for (const sideSign of [-1, 1]) {
-			const sx = tbl.x + sideSign * 0.74;
-			const seat = new THREE.Mesh(sSeatGeo, coffeeWalnutMat);
-			seat.position.set(sx, 0.46, tbl.z);
-			seat.castShadow = true;
-			group.add(seat);
-			const leg = new THREE.Mesh(sLegGeo, coffeeChromeMat);
-			leg.position.set(sx, 0, tbl.z);
-			group.add(leg);
-		}
-		pushMug(tbl.x + 0.16, 0.828, tbl.z - 0.12, 0.4);
-		pushMug(tbl.x - 0.18, 0.828, tbl.z + 0.14, 2.2);
+		// Stools and mugs are physics props (props/PropPhysics.ts).
 	}
-	const mugs = addInstances(mugGeo, coffeeMugMat, mugMatrices);
-	if (mugs) mugs.castShadow = true;
 
 	// Corner water cooler (sculpted cabinet + recess + twin spigots + drip tray + domed azure jug)
 	const coolerBody = new THREE.Mesh(boxGeo, coffeeCreamMat);

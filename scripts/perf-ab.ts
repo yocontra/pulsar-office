@@ -3,7 +3,7 @@
  *   bun scripts/perf-ab.ts --a <web> --b <web> [--views lobby,face] [--size 3440x1440] [--frames 40] [--rounds 3]
  */
 import { resolve } from "node:path";
-import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView } from "./lib-harness.ts";
+import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, settleLight, setView } from "./lib-harness.ts";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const [w, h] = arg("size", "3440x1440").split("x").map(Number) as [number, number];
@@ -18,6 +18,7 @@ const q = (d: number[], p: number) => +[...d].sort((x, y) => x - y)[Math.floor(d
 try {
 	const pages = await Promise.all(sides.map((s) => openOffice(browser, `http://127.0.0.1:${s.port}`, w, h, 1, errors)));
 	const views = await Promise.all(pages.map((p) => getViews(p)));
+	for (const p of pages) await settleLight(p);
 	const rows: any[] = [];
 	for (const name of only) {
 		const got: number[][] = pages.map(() => []);

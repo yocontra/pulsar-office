@@ -14,7 +14,7 @@ const INDEX_ROW = 1024;
 
 interface Region { x0: number; x1: number; z0: number; z1: number }
 interface Epoch { rays: number; bounce: boolean }
-interface Job { region: Region; epochs: Epoch[]; epoch: number; batch: number; tile: number }
+interface Job { fine?: boolean; region: Region; epochs: Epoch[]; epoch: number; batch: number; tile: number }
 
 /** Uniforms shared by the baker and by every patched material. */
 const shared = {
@@ -31,6 +31,7 @@ const shared = {
 	uGiOccCount: { value: 0 },
 	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
 	uGiUnlit: { value: 1 },
+	uGiOff: { value: 0 },
 	/** Camera-to-world of the main camera, so the first-person overlay scene samples the right spot too. */
 	uGiCamWorld: { value: new THREE.Matrix4() },
 };
@@ -74,6 +75,9 @@ export class GlobalIllumination {
 	private readonly cam = new THREE.Camera();
 	private readonly bake: THREE.RawShaderMaterial;
 	private readonly resolve: THREE.RawShaderMaterial;
+	/** Rooms in voxel units, and those that still show the coarse pass. */
+	private zones: Region[] = [];
+	private coarse = new Set<Region>();
 	private tileAttr: THREE.InstancedBufferAttribute | null = null;
 
 	static supported(renderer: THREE.WebGLRenderer): boolean {
@@ -121,12 +125,17 @@ export class GlobalIllumination {
 			const z1 = Math.min(cd - 1, Math.floor(b.max[2] - oz));
 			for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cols[z * cw + x]!.push(i);
 		});
-		const cellData = new Float32Array(cw * cd * 2);
+		// Floors, ceilings and lamps come last in each list: a ray only meets them where it leaves the height of the room.
+		const isCeiling = (b: GiBox) => b.facing === "-y" || (b.min[1] > 2.3 && b.max[0] - b.min[0] > 1 && b.max[2] - b.min[2] > 1);
+		const isFlat = (b: GiBox) => b.max[1] <= 0.001 || isCeiling(b);
+		const cellData = new Float32Array(cw * cd * 4);
 		const flat: number[] = [];
 		cols.forEach((c, i) => {
-			cellData[i * 2] = flat.length;
-			cellData[i * 2 + 1] = c.length;
-			flat.push(...c);
+			const solid = c.filter((k) => !isFlat(boxes[k]!));
+			const planes = c.filter((k) => isFlat(boxes[k]!));
+			const top = Math.min(100, ...planes.filter((k) => isCeiling(boxes[k]!)).map((k) => boxes[k]!.min[1]));
+			cellData.set([flat.length, c.length, solid.length, top], i * 4);
+			flat.push(...solid, ...planes);
 		});
 		// Panels that can light each column, sorted by nothing: the shader applies the exact radius.
 		const lightCells = new Float32Array(cw * cd * 2);
@@ -164,7 +173,7 @@ export class GlobalIllumination {
 		this.boxData = data;
 		this.boxTex = dataTexture(data, BOX_ROW * 4, rows, THREE.RGBAFormat);
 		shared.uGiBoxes.value = this.boxTex;
-		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGFormat);
+		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGBAFormat);
 		shared.uGiLightCells.value = dataTexture(lightCells, cw, cd, THREE.RGFormat);
 		shared.uGiIndex.value = dataTexture(idx, INDEX_ROW, idx.length / INDEX_ROW, THREE.RedFormat);
 		shared.uGiCellInfo.value.set(ox, oz, cw, cd);
@@ -204,7 +213,14 @@ export class GlobalIllumination {
 			this.renderer.clear(true, false, false);
 		}
 		this.renderer.setRenderTarget(prev);
-		this.jobs = [{ region: this.fullRegion(), epochs: [64, 32, 32, 64, 256].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+		this.zones = scene.zones.map((q) => ({
+			x0: Math.max(0, Math.floor((q.minX - 0.35 - bounds.minX) / vs)),
+			x1: Math.min(nx, Math.ceil((q.maxX + 0.35 - bounds.minX) / vs)),
+			z0: Math.max(0, Math.floor((q.minZ - 0.35 - bounds.minZ) / vs)),
+			z1: Math.min(nz, Math.ceil((q.maxZ + 0.35 - bounds.minZ) / vs)),
+		}));
+		this.coarse = new Set(this.zones);
+		this.jobs = [{ region: this.fullRegion(), epochs: [48, 24, 24].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
 	}
 
 	/** Scales a light's emission. 0 is off. The surroundings are re-traced over the next frames. */
@@ -228,6 +244,11 @@ export class GlobalIllumination {
 
 	getLightLevel(lightId: string): number {
 		return this.levels.get(lightId) ?? 1;
+	}
+
+	/** Diagnostics: switches parts of the shading off, to measure what each one costs. */
+	setDisabled(bits: number): void {
+		shared.uGiOff.value = bits;
 	}
 
 	setUnlitLevel(level: number): void {
@@ -258,7 +279,7 @@ export class GlobalIllumination {
 	}
 
 	get busy(): boolean {
-		return this.jobs.length > 0 || this.dirty !== null;
+		return this.jobs.length > 0 || this.dirty !== null || this.coarse.size > 0;
 	}
 
 	/** Traces up to `rayBudget` rays, then returns. Call once per frame. */
@@ -266,10 +287,13 @@ export class GlobalIllumination {
 		shared.uGiCamWorld.value.copy(camera.matrixWorld);
 		if (!this.accum || !this.display) return;
 		// A new change restarts only after the running quick pass, so a flickering light still converges.
-		if (this.dirty && (!this.jobs[0] || this.jobs[0].epoch >= 3)) {
-			this.jobs = [{ region: this.dirty, epochs: [16, 16, 16, 32, 192].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+		if (this.dirty && (!this.jobs[0] || this.jobs[0].fine)) {
+			const d = this.dirty;
+			this.jobs = [{ region: d, epochs: [16, 16, 16].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+			for (const z of this.zones) if (z.x0 < d.x1 && z.x1 > d.x0 && z.z0 < d.z1 && z.z1 > d.z0) this.coarse.add(z);
 			this.dirty = null;
 		}
+		if (!this.jobs[0]) this.refineNearest(camera);
 		if (!this.jobs[0]) return;
 		const r = this.renderer;
 		const prevTarget = r.getRenderTarget();
@@ -279,6 +303,25 @@ export class GlobalIllumination {
 		while (budget > 0 && this.jobs[0]) budget -= this.step(this.jobs[0], budget);
 		r.setRenderTarget(prevTarget);
 		r.autoClear = prevAuto;
+	}
+
+	/** The long, smooth pass goes room by room, and the room with the camera comes first. */
+	private refineNearest(camera: THREE.Camera): void {
+		const m = camera.matrixWorld.elements;
+		const x = (m[12]! - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x;
+		const z = (m[14]! - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
+		let best: Region | null = null;
+		let bestD = Infinity;
+		for (const r of this.coarse) {
+			const d = Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1));
+			if (d < bestD) {
+				bestD = d;
+				best = r;
+			}
+		}
+		if (!best) return;
+		this.coarse.delete(best);
+		this.jobs.push({ fine: true, region: best, epochs: [{ rays: 256, bounce: true }], epoch: 0, batch: 0, tile: 0 });
 	}
 
 	private step(job: Job, budget: number): number {
@@ -330,6 +373,8 @@ export class GlobalIllumination {
 		shared.uGiLightCells.value?.dispose();
 		this.lights.clear();
 		this.jobs = [];
+		this.zones = [];
+		this.coarse.clear();
 		this.dirty = null;
 	}
 
@@ -360,15 +405,17 @@ const LIGHT = /* glsl */ `
 	float giOcc = giOcclusion( giP, giG );
 	iblIrradiance += giIrradiance( giP, giN, giG ) * giOcc;
 	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI * giOcc;
-	float giSharp = 1.0 - smoothstep( 0.14, 0.46, material.roughness );
-	if ( giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
+	float giSharp = 1.0 - smoothstep( 0.14, 0.42, material.roughness );
+		// Blur grows with distance. Where it is wider than the scene detail, the volume light takes over and the ray stops.
+		float giSpread = 0.003 + material.roughness * material.roughness * 1.4;
+	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
 		GiHit h;
-		if ( giTrace( giP + giG * 0.012, giR, 45.0, h ) ) {
+		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 0.7 / giSpread ), h ) ) {
 			vec3 hp = giP + giR * h.t;
-			float giCone = h.t * ( 0.003 + material.roughness * material.roughness * 1.4 );
+			float giCone = h.t * giSpread;
 			vec3 giE = h.n.y < -0.5 && hp.y > 2.5 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
 			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
-			giSpec = mix( giSpec, L, giSharp );
+			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.2, 0.7, giCone ) ) );
 		}
 	}
 	radiance += giSpec;

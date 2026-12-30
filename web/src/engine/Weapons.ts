@@ -317,6 +317,7 @@ export class WeaponSystem {
 	private readonly swingFrom = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
 	private contactDone = true;
 	private struck = false;
+	private contactQueue: Array<() => void> = [];
 	private sinceContact = 9;
 	private swingStart = 0;
 	private windupDepth = 1;
@@ -552,6 +553,23 @@ export class WeaponSystem {
 		return Math.max(0, this.attackTimer - this.attackDuration * (1 - at));
 	}
 
+	private shellSpawner: ((pos: THREE.Vector3, vel: THREE.Vector3) => boolean) | null = null;
+
+	/** Hands casings to the prop physics. Return false to keep the short-lived particle. */
+	setShellSpawner(fn: (pos: THREE.Vector3, vel: THREE.Vector3) => boolean): void {
+		this.shellSpawner = fn;
+	}
+
+	/**
+	 * Run fn when the current bat or saw stroke lands. Returns false when there is no stroke to wait for,
+	 * and then fn is not used.
+	 */
+	whenContact(fn: () => void): boolean {
+		if (!this.equipped || this.equipped === "gun" || this.attackTimer <= 0 || this.contactDone) return false;
+		this.contactQueue.push(fn);
+		return true;
+	}
+
 	getMuzzleWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
 		return this.viewToWorld(out.copy(MUZZLE));
 	}
@@ -612,6 +630,8 @@ export class WeaponSystem {
 		// The case keeps the speed of the person who fired.
 		const m = playerMotion, sideways = this.va.set(1, 0, 0).applyQuaternion(this.camera.quaternion).setY(0);
 		vel.addScaledVector(sideways, m.velRight).addScaledVector(back.setY(0).normalize(), -m.velForward);
+		// Casings stay on the floor when the prop physics takes them.
+		if (this.shellSpawner?.(start, vel)) return;
 		this.fx.shell(start, vel, this.qa.setFromAxisAngle(this.vc.set(1, 0, 0), Math.PI / 2).premultiply(this.camera.quaternion));
 	}
 
@@ -781,6 +801,8 @@ export class WeaponSystem {
 			this.contactDone = true;
 			this.struck = false;
 			this.sinceContact = 0;
+			// A hit on someone calls spawnImpactSparks from here, and that stops the weapon.
+			for (const fn of this.contactQueue.splice(0)) fn();
 		}
 
 		if (!this.ejected && this.sinceShot >= EJECT_AT) { this.ejected = true; this.ejectShell(); }

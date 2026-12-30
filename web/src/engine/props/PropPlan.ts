@@ -15,7 +15,7 @@ export const PROP_BODY: Record<PropKind, Omit<BodyDef, "x" | "y" | "z" | "type">
 	ball: { shape: "box", hx: 0.024, hy: 0.02, hz: 0.023, mass: 0.006, friction: 0.7, restitution: 0.2 },
 	stapler: { shape: "box", hx: 0.019, hy: 0.028, hz: 0.072, mass: 0.32, friction: 0.5, restitution: 0.12 },
 	casing: { shape: "cylinder", hx: 0.0055, hy: 0.0105, hz: 0.0055, mass: 0.008, friction: 0.35, restitution: 0.42 },
-	shard: { shape: "box", hx: 0.02, hy: 0.0035, hz: 0.017, mass: 0.03, friction: 0.45, restitution: 0.22 },
+	shard: { shape: "box", hx: 0.021, hy: 0.0035, hz: 0.018, mass: 0.03, friction: 0.45, restitution: 0.22 },
 };
 
 export interface PlannedProp {
@@ -66,7 +66,7 @@ export function seeded(text: string): Rng {
 export const pick = <T>(r: Rng, list: readonly T[]): T => list[Math.floor(r() * list.length)]!;
 export const span = (r: Rng, a: number, b: number): number => a + (b - a) * r();
 
-const MUGS = [0x2c5a4c, 0xe3dcc8, 0x486c80, 0x9a4f3c, 0xc2a050, 0x35393c, 0xd9d4c4, 0x7c3a34];
+const MUGS = [0x2c5a4c, 0xe3dcc8, 0x486c80, 0x9a4f3c, 0xb3a27c, 0x35393c, 0xd9d4c4, 0x7c3a34];
 const BINDERS = [0x1f4738, 0x23303c, 0x5e3a24, 0x7a2f2a, 0x8a7a50, 0x2b2d2f, 0xb8b09a];
 const PAPERS = [0xffffff, 0xffffff, 0xf6f1df, 0xf3e6a2, 0xe9c9c4];
 const PENS = [0x1c2224, 0x1f3f7a, 0x8a1f22, 0x1c2224];
@@ -99,12 +99,14 @@ export function planProps(layout: FloorLayout): PropPlan {
 	};
 	const mug = (r: Rng, zone: string, x: number, y: number, z: number) => put(zone, "mug", x, y + 0.047, z, r() * 6.28, pick(r, MUGS));
 	const pen = (r: Rng, zone: string, x: number, y: number, z: number, yaw = r() * 6.28) => put(zone, "pen", x, y + 0.0045, z, yaw, pick(r, PENS), "lying");
-	const paper = (r: Rng, zone: string, x: number, y: number, z: number, yaw: number) => put(zone, "paper", x, y + 0.001, z, yaw, pick(r, PAPERS));
+	const paper = (r: Rng, zone: string, x: number, y: number, z: number, yaw: number) => put(zone, "paper", x, y, z, yaw, pick(r, PAPERS));
 	const bin = (r: Rng, zone: string, x: number, z: number) => {
 		put(zone, "bin", x, 0.15, z, r() * 6.28);
 		for (let i = Math.floor(r() * 3); i > 0; i--) {
 			const a = r() * 6.28, d = span(r, 0.24, 0.5);
-			put(zone, "ball", x + Math.cos(a) * d, 0.02, z + Math.sin(a) * d, r() * 6.28);
+			const bx = x + Math.cos(a) * d, bz = z + Math.sin(a) * d;
+			if (statics.some((s) => s.minY < 0.06 && bx > s.minX - 0.05 && bx < s.maxX + 0.05 && bz > s.minZ - 0.05 && bz < s.maxZ + 0.05)) continue;
+			put(zone, "ball", bx, 0.02, bz, r() * 6.28);
 		}
 	};
 	/** A run of binders along Z on a credenza, some leaning gaps, facing +/-X. */
@@ -184,9 +186,9 @@ export function planProps(layout: FloorLayout): PropPlan {
 		for (const z of [room.minZ + 0.65, room.maxZ - 0.65]) box(west ? room.minX + 0.65 : room.maxX - 0.65, z, 0.22, 0.22, 0, 0.44, "stone", true);
 		const n = 5 + Math.floor(r() * 5);
 		binderRow(r, zone, cx, CREDENZA_TOP_Y, cz - 1.0, n, west ? 1 : -1);
-		stack(cx + span(r, -0.05, 0.05), CREDENZA_TOP_Y, cz + 0.42, span(r, 0.05, 0.12), span(r, -0.2, 0.2), r());
-		stack(cx, CREDENZA_TOP_Y, cz + 0.72, span(r, 0.02, 0.06), span(r, -0.3, 0.3), r());
-		paper(r, zone, cx + 0.02, CREDENZA_TOP_Y, cz + 0.98, span(r, -0.4, 0.4));
+		stack(cx + span(r, -0.05, 0.05), CREDENZA_TOP_Y, cz + 0.46, span(r, 0.05, 0.12), Math.PI / 2 + span(r, -0.14, 0.14), r());
+		stack(cx, CREDENZA_TOP_Y, cz + 0.71, span(r, 0.02, 0.06), Math.PI / 2 + span(r, -0.08, 0.08), r());
+		paper(r, zone, cx + 0.02, CREDENZA_TOP_Y, cz + 0.95, Math.PI / 2 + span(r, -0.12, 0.12));
 		if (r() > 0.3) mug(r, zone, cx + (west ? 0.1 : -0.1), CREDENZA_TOP_Y, cz + 0.2);
 	}
 
@@ -242,6 +244,7 @@ export function planProps(layout: FloorLayout): PropPlan {
 			for (const s of [-1, 1]) put("coffee", "stool", t.x + s * span(r, 0.72, 0.82), 0.241, t.z + span(r, -0.16, 0.16), r() * 6.28);
 		});
 		for (let i = 0; i < 4; i++) mug(r, "coffee", c.counterPos.x - span(r, 0.05, 0.3), COUNTER_TOP_Y, c.counterPos.z - 0.42 + i * 0.13);
+		for (let i = 0, z = c.counterPos.z - 1.5; i < 9; i++, z += r() < 0.3 ? span(r, 0.4, 0.55) : span(r, 0.11, 0.2)) mug(r, "coffee", c.maxX - span(r, 0.11, 0.16), 1.738, z);
 		bin(r, "coffee", c.counterPos.x - 0.62, c.counterPos.z + 1.9);
 	}
 

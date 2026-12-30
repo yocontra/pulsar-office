@@ -379,7 +379,6 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 			const east = r() < 0.5;
 			const x = east ? c.maxX : c.minX, yaw = east ? -Math.PI / 2 : Math.PI / 2;
 			if (clear(z, east)) wallDecal(pick(r, grime.scuffs), x, r() < 0.6 ? span(r, 0.16, 0.4) : span(r, 0.75, 0.95), z, span(r, 0.4, 0.9), span(r, 0.12, 0.24), yaw, span(r, -0.06, 0.06));
-			floorDecal(grime.wear, span(r, -0.35, 0.35), 0, z, 0.9, 1.8, span(r, -0.2, 0.2));
 			if (r() < 0.3 && clear(z - 0.8, !east)) outlet(-x, z - 0.8, -yaw);
 		}
 		floorDecal(grime.spills[1]!, 0.62, 0, layout.coffeeRoom.center.z + 0.9, 0.34, 0.34, 1.1, 0xbbbbbb);
@@ -391,7 +390,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		const x = c.counterPos.x, z = c.counterPos.z, Y = COUNTER_TOP_Y;
 		// Cork board on the north wall
 		const bx = c.center.x + 0.3, by = 1.58, bz = c.minZ;
-		matte.add(cube, mat(bx, by, bz + 0.012, 0, 0, 0, [1.5, 0.94, 0.02]), 0x9a7147);
+		matte.add(cube, mat(bx, by, bz + 0.012, 0, 0, 0, [1.5, 0.94, 0.02]), 0x7f6348);
 		for (const s of [-1, 1]) { walnut.add(cube, mat(bx, by + s * 0.485, bz + 0.016, 0, 0, 0, [1.57, 0.035, 0.032]), 0xffffff); walnut.add(cube, mat(bx + s * 0.767, by, bz + 0.016, 0, 0, 0, [0.035, 0.94, 0.032]), 0xffffff); }
 		const pin = (rect: Rect, dx: number, dy: number, w: number, h: number, roll: number, tint?: number) => pinned(rect, bx + dx, by + dy, bz + 0.023, 0, w, h, roll, tint);
 		pin(atlas.notices[1]!, -0.5, 0.2, 0.36, 0.252, 0.03); pin(atlas.notices[2]!, -0.1, 0.17, 0.32, 0.224, -0.04); pin(atlas.pages[1]!, 0.3, 0.12, 0.21, 0.297, 0.02); pin(atlas.pages[0]!, 0.55, 0.16, 0.21, 0.297, -0.03, 0xf3e6a2);

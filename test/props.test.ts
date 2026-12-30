@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import type { OfficeAgent } from "../src/shared/types.ts";
+import { buildFloorLayout } from "../web/src/engine/FloorLayout.ts";
+import { planProps, PROP_BODY } from "../web/src/engine/props/PropPlan.ts";
 import { type BodyDef, PropSolver, type StaticShape } from "../web/src/engine/props/PropSolver.ts";
 
 const DESK: StaticShape = { minX: -1.366, maxX: 1.366, minY: 0.698, maxY: 0.74, minZ: -1.366, maxZ: 1.366, material: "wood" };
@@ -126,5 +129,32 @@ describe("PropSolver", () => {
 		expect(busy).toBeLessThan(0.4);
 		expect(s.awakeCount).toBe(0);
 		expect(idle).toBeLessThan(0.01);
+	});
+});
+
+describe("planProps", () => {
+	const agents = Array.from({ length: 14 }, (_, i) => ({ id: `a${i}`, name: `A${i}`, project: `p${i % 3}`, cwd: null, status: "idle", needsYou: null, subagentsRunning: i === 2 ? 2 : 0 }) as unknown as OfficeAgent);
+	const layout = buildFloorLayout(agents);
+
+	test("is deterministic and has unique keys", () => {
+		const a = planProps(layout), b = planProps(layout);
+		expect(a.props).toEqual(b.props);
+		expect(new Set(a.props.map((p) => p.key)).size).toBe(a.props.length);
+	});
+
+	test("every prop is placed at rest: awake, it stays where it is", () => {
+		const plan = planProps(layout);
+		const s = new PropSolver(plan.statics, plan.floorAt);
+		const R = Math.SQRT1_2;
+		const bodies = plan.props.map((p) => {
+			const [c, n] = [Math.cos(p.yaw / 2), Math.sin(p.yaw / 2)];
+			// yaw * pitch(+/-90 degrees), as PropPhysics poses pens and shelved binders
+			const e = p.pose === "lying" ? R : p.pose === "upright" ? -R : 0, w = p.pose ? R : 1;
+			return s.add({ type: p.kind, ...PROP_BODY[p.kind], breakSpeed: undefined, x: p.x, y: p.y, z: p.z, quat: [c * e, n * w, -n * e, c * w] });
+		});
+		run(s, 1.5);
+		const strays = bodies.map((b, i) => ({ key: plan.props[i]!.key, d: Math.hypot(b.x - plan.props[i]!.x, b.y - plan.props[i]!.y, b.z - plan.props[i]!.z), y: b.y - plan.props[i]!.y })).filter((o) => o.d > 0.012);
+		if (strays.length) console.log(strays);
+		expect(strays).toEqual([]);
 	});
 });

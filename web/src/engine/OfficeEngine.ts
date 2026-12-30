@@ -47,6 +47,7 @@ import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
+import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
@@ -98,7 +99,7 @@ const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "meta
 const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
 
 /** Exposure for the traced lighting with every panel lit. */
-const BASE_EXPOSURE = 1.35;
+const BASE_EXPOSURE = 1.1;
 
 export class OfficeEngine {
 	readonly renderer: THREE.WebGLRenderer;
@@ -119,11 +120,13 @@ export class OfficeEngine {
 	/** Path-traced lighting. Null on GPUs without float render targets, which keep the simple light rig. */
 	private gi: GlobalIllumination | null = null;
 	private giWarmup = 0;
+	private readonly look = { exposure: BASE_EXPOSURE };
+	private contrastEffect: BrightnessContrastEffect | null = null;
 	private power: PowerGrid | null = null;
 	private dressing: SetDressing | null = null;
+	private culling: RoomCulling | null = null;
+	private cullingOff = false;
 	private props: PropPhysics | null = null;
-	/** Melee strokes on their way: the hit is resolved when the bat arrives, not at the click. */
-	private strokes: Array<{ left: number; land: () => void }> = [];
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
 	private readonly tmpSkyColor = new THREE.Color();
@@ -230,6 +233,10 @@ export class OfficeEngine {
 
 		this.audio = new SpatialAudio();
 		this.weapons = new WeaponSystem(this.scene, this.camera);
+		this.weapons.setShellSpawner((pos, vel) => {
+			this.props?.spawnCasing(pos, vel);
+			return this.props !== null;
+		});
 		this.weapons.setShellBounceHandler((pos) => {
 			this.audio.playShellCasing({ x: pos.x, y: pos.y, z: pos.z });
 		});
@@ -268,7 +275,8 @@ export class OfficeEngine {
 			mipmapBlur: true,
 		});
 		const tone = new ToneMappingEffect({ mode: this.gi ? ToneMappingMode.AGX : ToneMappingMode.ACES_FILMIC });
-		const contrast = new BrightnessContrastEffect({ brightness: 0.0, contrast: this.gi ? 0.09 : 0 });
+		const contrast = new BrightnessContrastEffect({ brightness: 0.0, contrast: this.gi ? 0.16 : 0 });
+		this.contrastEffect = contrast;
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
 		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
@@ -753,6 +761,9 @@ export class OfficeEngine {
 			this.weapons.prewarm(this.renderer, this.scene, this.camera);
 		}
 		this.hasLoadedWorld = true;
+		this.culling = new RoomCulling(layout);
+		for (const part of [this.arch, this.dressing, this.workstations]) if (part) this.culling.addStatic(part.group);
+		this.culling.setMovers(this.characters.group.children);
 
 		this.tubes = buildPneumaticTubes(layout, maxAniso);
 		this.scene.add(this.tubes.group);
@@ -1246,9 +1257,9 @@ export class OfficeEngine {
 		else if (eq === "bat") this.player.addCameraKick(heavy ? 0.048 : 0.028, heavy ? -0.088 : -0.055);
 		else this.player.addCameraKick(0.022, (Math.random() - 0.5) * 0.026);
 
-		const wait = this.weapons.timeToContact();
-		if (wait > 0) this.strokes.push({ left: wait, land: () => this.landHit(eq, heavy, onCombatHit) });
-		else this.landHit(eq, heavy, onCombatHit);
+		// A bat or saw hits when it gets there, not on the click.
+		const land = () => this.landHit(eq, heavy, onCombatHit);
+		if (!this.weapons.whenContact(land)) land();
 		return true;
 	}
 
@@ -1331,6 +1342,8 @@ export class OfficeEngine {
 		if (bestId && bestHitPos) {
 			this.weapons.spawnImpactSparks(bestHitPos, heavy || bestHeadshot);
 			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z }, heavy, bestHeadshot);
+			// A struck person shakes what stands near them.
+			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 1.6 : 1) : 0.4, 1);
 			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy);
 			if (res) {
 				if (heavy || bestHeadshot || res.ko) {
@@ -1445,6 +1458,28 @@ export class OfficeEngine {
 		return this.power.isPowered;
 	}
 
+	/** Test hooks for comparing looks and for waiting until the light is final. */
+	setLook(exposure: number, contrast: number): void {
+		this.look.exposure = exposure;
+		this.renderer.toneMappingExposure = exposure;
+		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
+	}
+
+	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
+	setDisabled(bits: number): void {
+		this.gi?.setDisabled(bits);
+		this.cullingOff = Boolean(bits & 256);
+		for (const p of this.composer.passes) if (p instanceof N8AOPostPass) p.enabled = !(bits & 8);
+		if (this.dressing) this.dressing.group.visible = !(bits & 16);
+		if (this.characters) this.characters.group.visible = !(bits & 32);
+		if (this.arch) this.arch.group.visible = !(bits & 64);
+		if (this.workstations) this.workstations.group.visible = !(bits & 128);
+	}
+
+	get giBusy(): boolean {
+		return this.gi?.busy ?? false;
+	}
+
 	/** Test hook: raw GPU cost of the light baker. */
 	benchmarkGi() {
 		return this.gi?.benchmark() ?? null;
@@ -1492,11 +1527,12 @@ export class OfficeEngine {
 
 		if (this.layout) {
 			if (!this.overviewActive) {
-				this.player.update(dt, this.layout);
+				// Hit-stop belongs to the weapon and the target. Look and movement never freeze.
+				this.player.update(fullDt, this.layout);
 				const isAimingGun = this.weapons.isAiming() && this.weapons.getEquipped() === "gun";
 				const targetFov = isAimingGun ? 50 : this.player.isSprinting ? 66 : 62;
 				if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-					this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
+					this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-fullDt * 10));
 					this.camera.updateProjectionMatrix();
 				}
 			}
@@ -1504,17 +1540,13 @@ export class OfficeEngine {
 			const pitchDelta = this.overviewActive ? 0 : this.player.pitch - this.lastPlayerPitch;
 			this.lastPlayerYaw = this.player.yaw;
 			this.lastPlayerPitch = this.player.pitch;
-			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed(), this.player.bobPhase, {
+			this.weapons.update(fullDt, elapsed, this.overviewActive ? 0 : this.player.getSpeed(), this.player.bobPhase, {
 				yawDelta,
 				pitchDelta,
 				strafeInput: this.overviewActive ? 0 : this.player.getStrafeInput(),
 				verticalVel: this.overviewActive ? 0 : this.player.getVerticalVel(),
 				isSprinting: !this.overviewActive && this.player.isSprinting,
 			});
-			for (const s of this.strokes) s.left -= dt;
-			const landed = this.strokes.filter((s) => s.left <= 0);
-			this.strokes = this.strokes.filter((s) => s.left > 0);
-			for (const s of landed) s.land();
 			this.dressing?.update(dt);
 			if (this.props && dt > 0) {
 				const p = this.player.pos;
@@ -1581,12 +1613,12 @@ export class OfficeEngine {
 				this.power.update(dt, this.player.pos.x, this.player.pos.z);
 				// Eyes: about four seconds to open in the dark, well under one second to close in the light.
 				const lit = this.overviewActive ? 1 : this.power.lightLevelAt(this.player.pos.x, this.player.pos.z);
-				const target = BASE_EXPOSURE / (0.13 + 0.87 * lit);
+				const target = this.look.exposure / (0.13 + 0.87 * lit);
 				const now = this.renderer.toneMappingExposure;
 				const rate = target > now ? 0.75 : 5;
 				const next = now * (target / now) ** (1 - Math.exp(-dt * rate));
 				this.renderer.toneMappingExposure = next;
-				this.gi?.setUnlitLevel((BASE_EXPOSURE / next) * (0.3 + 0.7 * lit));
+				this.gi?.setUnlitLevel((this.look.exposure / next) * (0.3 + 0.7 * lit));
 			}
 
 			// Periodically route idle agents to the Coffee Room & schedule proximity-only banter
@@ -1840,6 +1872,8 @@ export class OfficeEngine {
 			this.renderer.shadowMap.needsUpdate = true;
 		}
 		this.renderer.info.reset();
+		this.camera.updateMatrixWorld();
+		this.culling?.update(this.camera, this.overviewActive || this.cullingOff);
 		if (this.gi) {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
 			this.gi.setOccluders(this.collectOccluders());

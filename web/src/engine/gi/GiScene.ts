@@ -1,3 +1,4 @@
+import { SURFACE_ALBEDO } from "../materials/albedo.ts";
 import { CORRIDOR_CEILING_Y, DESK_HEIGHT, ROOM_CEILING_Y, type FloorLayout } from "./../FloorLayout.ts";
 
 export type Rgb = readonly [number, number, number];
@@ -45,12 +46,12 @@ export interface GiScene {
 }
 
 export const GI_ALBEDO = {
-	wall: [0.74, 0.75, 0.73],
+	wall: SURFACE_ALBEDO.wall,
 	ceiling: [0.78, 0.78, 0.75],
-	carpetGreen: [0.03, 0.13, 0.06],
-	carpetCorridor: [0.4, 0.46, 0.42],
-	stone: [0.56, 0.58, 0.55],
-	slate: [0.04, 0.05, 0.05],
+	carpetGreen: SURFACE_ALBEDO.roomCarpet,
+	carpetCorridor: SURFACE_ALBEDO.corridorCarpet,
+	stone: SURFACE_ALBEDO.terrazzo,
+	slate: SURFACE_ALBEDO.darkTerrazzo,
 	walnut: [0.22, 0.11, 0.055],
 	laminate: [0.5, 0.47, 0.38],
 	partition: [0.17, 0.2, 0.18],
@@ -97,7 +98,7 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 
 	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, scale(COOL, 3.6));
 	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 1.5));
-	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, scale(COOL, 4.2));
+	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, scale(COOL, 3.5));
 	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, scale(WARM, 3.4));
 	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, scale(WARM, 3.6));
 	layout.conferenceRooms.forEach((c, i) => zone(`conf-${i}`, c, c.ceilingY, GI_ALBEDO.carpetGreen, scale(COOL, 3.8)));

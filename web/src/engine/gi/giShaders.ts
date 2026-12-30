@@ -1,13 +1,25 @@
 /** Box scene ray tracer shared by the baker and by glossy materials. World units are metres. */
 export const GI_TRACE_GLSL = /* glsl */ `
 uniform highp sampler2D uGiBoxes; // 4 texels per box: min, max, albedo, emission
-uniform highp sampler2D uGiCells; // offset, count per 1 m column
+uniform highp sampler2D uGiCells; // per 1 m column: offset, count, solid boxes (listed first), ceiling height
 uniform highp sampler2D uGiIndex;
 uniform vec4 uGiCellInfo; // originX, originZ, cellsX, cellsZ
 
 struct GiHit { float t; int box; vec3 n; };
 
 int giIndexAt(int i) { return int(texelFetch(uGiIndex, ivec2(i & 1023, i >> 10), 0).r); }
+
+void giBoxHit(int b, vec3 ro, vec3 rd, vec3 inv, inout GiHit hit) {
+	ivec2 bt = ivec2((b & 255) * 4, b >> 8);
+	vec3 t0 = (texelFetch(uGiBoxes, bt, 0).xyz - ro) * inv;
+	vec3 t1 = (texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xyz - ro) * inv;
+	vec3 a = min(t0, t1), z = max(t0, t1);
+	float tn = max(a.x, max(a.y, a.z)), tf = min(z.x, min(z.y, z.z));
+	if (tn > 1e-4 && tn < tf && tn < hit.t) {
+		hit.t = tn; hit.box = b;
+		hit.n = -sign(rd) * vec3(equal(a, vec3(tn)));
+	}
+}
 
 bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 	hit.t = tMax; hit.box = -1; hit.n = vec3(0.0);
@@ -21,21 +33,13 @@ bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 	ivec2 dim = ivec2(uGiCellInfo.zw);
 	for (int s = 0; s < 96; s++) {
 		if (cell.x < 0 || cell.y < 0 || cell.x >= dim.x || cell.y >= dim.y) break;
-		vec2 c = texelFetch(uGiCells, cell, 0).rg;
-		int off = int(c.x), n = int(c.y);
-		for (int i = 0; i < n; i++) {
-			int b = giIndexAt(off + i);
-			ivec2 bt = ivec2((b & 255) * 4, b >> 8);
-			vec3 t0 = (texelFetch(uGiBoxes, bt, 0).xyz - ro) * inv;
-			vec3 t1 = (texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xyz - ro) * inv;
-			vec3 a = min(t0, t1), z = max(t0, t1);
-			float tn = max(a.x, max(a.y, a.z)), tf = min(z.x, min(z.y, z.z));
-			if (tn > 1e-4 && tn < tf && tn < hit.t) {
-				hit.t = tn; hit.box = b;
-				hit.n = -sign(rd) * vec3(equal(a, vec3(tn)));
-			}
-		}
+		vec4 c = texelFetch(uGiCells, cell, 0);
+		int off = int(c.x), solid = int(c.z), n = int(c.y);
+		for (int i = 0; i < solid; i++) giBoxHit(giIndexAt(off + i), ro, rd, inv, hit);
 		float tCell = min(next.x, next.y);
+		// Floor, ceiling and lamps: only in the column where the ray leaves the room height
+		if (((rd.y > 0.0 ? c.w : 0.0) - ro.y) * inv.y <= tCell + 1e-3)
+			for (int i = solid; i < n; i++) giBoxHit(giIndexAt(off + i), ro, rd, inv, hit);
 		if (hit.t <= tCell || tCell > tMax) break;
 		if (next.x < next.y) { next.x += dt.x; cell.x += stp.x; } else { next.y += dt.y; cell.y += stp.y; }
 	}
@@ -223,8 +227,10 @@ export const GI_OCCLUDER_GLSL = /* glsl */ `
 #define GI_MAX_OCC 48
 uniform vec4 uGiOcc[GI_MAX_OCC];
 uniform int uGiOccCount;
+uniform int uGiOff; // diagnostics: 1 contact occlusion, 2 traced reflections, 4 volume light
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;
+	if ((uGiOff & 1) != 0) return v;
 	for (int i = 0; i < uGiOccCount; i++) {
 		vec4 s = uGiOcc[i];
 		vec3 d = s.xyz - p;
