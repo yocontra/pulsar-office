@@ -55,6 +55,8 @@ export class FaceRig {
 	/** Elevation of the upper lid edge in the bind pose. Some heads were scanned with sleepy lids; `raise` opens them. */
 	private lidRest = 0.6;
 	private raise = 0;
+	/** Ball radius in the unit of the eye shader (0.19 eye distances). It differs by a third between heads. */
+	private ball = 1;
 
 	private readonly axisX = new THREE.Vector3();
 	private readonly axisY = new THREE.Vector3();
@@ -106,6 +108,7 @@ export class FaceRig {
 		if (top) {
 			const o = v.copy(top.restPos).sub(l.restPos);
 			this.lidRest = Math.atan2(o.dot(this.axisY), o.dot(this.axisZ));
+			this.ball = Math.hypot(o.dot(this.axisY), o.dot(this.axisZ)) / this.unit / 0.19;
 			this.raise = clamp((0.6 - this.lidRest) * 0.6, 0, 0.17);
 		}
 		for (const n of ["linnereyebrow", "rinnereyebrow", "mmiddleeyebrow", "loutereyebrow", "routereyebrow"]) {
@@ -205,7 +208,7 @@ export class FaceRig {
 			const open = this.pitch * (this.pitch > 0 ? 0.6 : 0.5) + 0.045 - wide - this.raise;
 			const shut = open + (LID_TOP_CLOSE - open) * this.blink;
 			if (top) this.swing(top, eye.restPos, shut);
-			if (this.lid) this.lid.value = Math.sin(Math.max(-1, Math.min(1.4, this.lidRest - 0.27 - shut + this.pitch)));
+			if (this.lid) this.lid.value = this.ball * Math.sin(Math.max(-1, Math.min(1.4, this.lidRest - shut + this.pitch))) - 0.2; // the lid is about 2 mm thick
 			if (bottom) this.swing(bottom, eye.restPos, this.pitch * 0.22 + LID_BOTTOM_CLOSE * this.blink);
 		}
 

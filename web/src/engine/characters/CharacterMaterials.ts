@@ -366,6 +366,8 @@ varying vec3 vEyeWorld;
 	vec3 sclera = vec3( 0.52, 0.475, 0.445 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
 	diffuseColor.rgb *= mix( sclera, mix( vec3( 1.0, 0.94, 0.88 ), vec3( 0.35 ), 1.0 - smoothstep( 0.14, 0.22, rim ) ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
+	// The wet lid margin and the lashes in front of the ball: dark whatever the light does.
+	diffuseColor.rgb *= 1.0 - 0.8 * exp( - pow2( max( below, 0.0 ) / 0.10 ) );
 `,
 		surface: /* glsl */ `
 	roughnessFactor = mix( 0.24, 0.06, chCornea );
