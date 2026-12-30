@@ -423,6 +423,9 @@ const LIGHT = /* glsl */ `
 	vec3 giG = normalize( giRot * nonPerturbedNormal );
 	vec3 giR = normalize( giRot * reflect( - geometryViewDir, geometryNormal ) );
 	float giOcc = giOcclusion( giP, giG );
+	#ifdef GI_BODY_SHADE
+		giOcc *= vGiShade;
+	#endif
 	iblIrradiance += giIrradiance( giP, giN, giG ) * giOcc;
 	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI * giOcc;
 	float giSharp = 1.0 - smoothstep( 0.14, 0.42, material.roughness ); // below 6 % it is not worth a ray
@@ -485,6 +488,11 @@ export function installGiMaterials(): void {
 				shader.fragmentShader = shader.fragmentShader
 					.replace("#include <common>", `#include <common>\n${PARS}`)
 					.replace("#include <lights_fragment_maps>", `#include <lights_fragment_maps>\n${LIGHT}`);
+				if (this.userData?.giShade) {
+					const own = "#define GI_BODY_SHADE\nvarying float vGiShade;\n";
+					shader.fragmentShader = own + shader.fragmentShader;
+					shader.vertexShader = `attribute float aGiShade;\nvarying float vGiShade;\n${shader.vertexShader.replace(/void main\(\)\s*\{/, (m) => `${m}\n\tvGiShade = aGiShade > 0.0 ? aGiShade : 1.0; // a mesh without the attribute reads 0`)}`;
+				}
 				if (this.userData?.giEmitter) shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${EMITTER}`);
 			};
 		},
@@ -502,6 +510,6 @@ export function installGiMaterials(): void {
 		};
 	}
 	proto.customProgramCacheKey = function (this: THREE.Material) {
-		return `gi${this.userData?.giEmitter ? "E" : ""}|${own.get(this)?.toString() ?? ""}`;
+		return `gi${this.userData?.giEmitter ? "E" : ""}${this.userData?.giShade ? "S" : ""}|${own.get(this)?.toString() ?? ""}`;
 	};
 }
