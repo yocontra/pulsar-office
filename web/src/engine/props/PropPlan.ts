@@ -2,11 +2,13 @@
 import { BOSS_DESK_TOP_Y, DESK_HEIGHT, type AABB, type DeskSlot, type FloorLayout } from "../FloorLayout.ts";
 import type { BodyDef, StaticShape, SurfaceMaterial } from "./PropSolver.ts";
 
-export type PropKind = "mug" | "paper" | "pen" | "binder" | "bin" | "phone" | "stool" | "ball" | "stapler" | "casing" | "shard" | "terminal";
+export type PropKind = "mug" | "paper" | "pen" | "binder" | "bin" | "phone" | "stool" | "ball" | "stapler" | "casing" | "shard" | "leaf" | "terminal";
 
 export const PROP_BODY: Record<PropKind, Omit<BodyDef, "x" | "y" | "z" | "type">> = {
 	mug: { shape: "cylinder", hx: 0.041, hy: 0.047, hz: 0.041, mass: 0.36, friction: 0.45, restitution: 0.18, breakSpeed: 2.9 },
 	paper: { shape: "sheet", hx: 0.105, hy: 0.0004, hz: 0.1485, mass: 0.005, friction: 0.55, restitution: 0 },
+	/** A page that a hit throws from a stack. */
+	leaf: { shape: "sheet", hx: 0.105, hy: 0.0004, hz: 0.1485, mass: 0.005, friction: 0.55, restitution: 0 },
 	pen: { shape: "cylinder", hx: 0.0045, hy: 0.069, hz: 0.0045, mass: 0.011, friction: 0.35, restitution: 0.3 },
 	binder: { shape: "box", hx: 0.13, hy: 0.029, hz: 0.158, mass: 1.1, friction: 0.55, restitution: 0.05 },
 	bin: { shape: "cylinder", hx: 0.135, hy: 0.15, hz: 0.135, mass: 0.9, friction: 0.4, restitution: 0.25 },

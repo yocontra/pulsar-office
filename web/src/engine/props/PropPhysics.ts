@@ -19,14 +19,18 @@ export interface PropState {
 	zones: string[];
 	bodies: Map<string, { home: [number, number]; t: number[] | null; spilled: boolean }>;
 	decals: Array<{ kind: DecalKind; m: number[]; tint: number }>;
-	loose: Array<{ kind: "casing" | "shard"; t: number[]; tint: number }>;
+	loose: Array<{ kind: LooseKind; t: number[]; tint: number }>;
 }
 
 /** Draws the terminals; the matrix is the pose of the model origin in the world. */
 export interface TerminalRig { setTerminalPose(deskKey: string, pose: THREE.Matrix4): void }
 
 const DECAL_CAP = 128;
-const LOOSE_CAP = { casing: 96, shard: 112 } as const;
+const LOOSE_CAP = { casing: 96, shard: 112, leaf: 48 } as const;
+type LooseKind = keyof typeof LOOSE_CAP;
+const isLoose = (k: PropKind): k is LooseKind => k in LOOSE_CAP;
+/** Stacks farther than this (m) from a hit keep their pages. */
+const STACK_REACH = 1.7;
 /** No single hit moves a prop faster than this (m/s); a sheet of paper would leave the building. */
 const MAX_KICK = 8.5;
 const PLAYER_R = 0.3;
@@ -37,7 +41,7 @@ const CABLE = 0.11;
 /** Somebody straightens a terminal this long (s) after it stopped, when the player is not near. */
 const TIDY_AFTER = 20;
 const TIDY_DISTANCE = 6;
-const FLAT = new Set<PropKind>(["paper", "pen", "casing", "shard"]);
+const FLAT = new Set<PropKind>(["paper", "pen", "casing", "shard", "leaf"]);
 
 export class PropPhysics {
 	readonly group = new THREE.Group();
@@ -55,7 +59,10 @@ export class PropPhysics {
 	private readonly planned = new Map<string, PlannedProp>();
 	private readonly spilled = new Set<Body>();
 	private readonly decals = new Map<DecalKind, { mesh: THREE.InstancedMesh; next: number; tints: number[] }>();
-	private readonly cursor = { casing: 0, shard: 0 };
+	private readonly cursor = { casing: 0, shard: 0, leaf: 0 };
+	private readonly stacks: PropPlan["stacks"];
+	/** How much each sheet is bent now: 1 in the air, almost 0 at rest. */
+	private readonly bend = new Map<Body, number>();
 	private readonly looseTint = new Map<Body, number>();
 	private readonly disposables: Array<{ dispose: () => void }> = [];
 	private readonly moved: Body[] = [];
@@ -76,6 +83,7 @@ export class PropPhysics {
 		this.group.name = "PropPhysics";
 		this.solver = new PropSolver(plan.statics, plan.floorAt);
 		this.zones = zoneKeys(layout);
+		this.stacks = plan.stacks;
 		for (const p of plan.props) {
 			const b = this.solver.add({ type: p.kind, ...PROP_BODY[p.kind], x: p.x, y: p.y, z: p.z, quat: poseQuat(p), asleep: true });
 			b.key = p.key;
@@ -207,6 +215,30 @@ export class PropPhysics {
 		b.wx = 14; b.wy = 9; b.wz = 17;
 	}
 
+	/** Throw pages from the paper stack nearest to a hit, away from it. No stack near: no paper. */
+	scatterPages(hit: XYZ, count: number): void {
+		let from: PropPlan["stacks"][number] | null = null, near = STACK_REACH;
+		for (const s of this.stacks) {
+			const d = Math.hypot(s.x - hit.x, s.z - hit.z);
+			if (d < near && this.clear(hit, s.x, s.y + s.h + 0.06, s.z)) { near = d; from = s; }
+		}
+		if (!from) return;
+		const l = 1 / Math.max(near, 0.05), ax = (from.x - hit.x) * l, az = (from.z - hit.z) * l;
+		for (let i = 0; i < count; i++) {
+			const b = this.loose("leaf", { x: from.x, y: from.y + from.h + 0.012 + i * 0.006, z: from.z }, i % 4 === 3 ? 0xf6f1df : 0xffffff);
+			const out = span(this.rng, 0.7, 2.1), turn = span(this.rng, -0.95, 0.95), c = Math.cos(turn), s = Math.sin(turn);
+			b.vx = (ax * c - az * s) * out; b.vz = (az * c + ax * s) * out; b.vy = span(this.rng, 0.9, 2.3);
+			b.wx = span(this.rng, -9, 9); b.wy = span(this.rng, -5, 5); b.wz = span(this.rng, -9, 9);
+		}
+	}
+
+	private clear(o: XYZ, x: number, y: number, z: number): boolean {
+		const dx = x - o.x, dy = y - o.y, dz = z - o.z, d = Math.hypot(dx, dy, dz);
+		if (d < 0.05) return true;
+		const h = this.solver.raycast(o.x, o.y, o.z, dx / d, dy / d, dz / d, d, 0, true);
+		return !h || h.dist > d - 0.12;
+	}
+
 	addDecal(pos: XYZ, normal: XYZ, kind: DecalKind, size?: number, tint = 0xffffff): void {
 		const s = size ?? (kind === "bullet" ? 0.075 : kind === "dent" ? 0.15 : 0.3) * span(this.rng, 0.85, 1.15);
 		this.q.setFromUnitVectors(this.p.set(0, 0, 1), new THREE.Vector3(normal.x, normal.y, normal.z).normalize());
@@ -222,7 +254,7 @@ export class PropPhysics {
 			const t = b.alive ? [b.x, b.y, b.z, b.qx, b.qy, b.qz, b.qw] : null;
 			const home = this.planned.get(b.key);
 			if (home) bodies.set(b.key, { home: [home.x, home.z], t, spilled: this.spilled.has(b) });
-			else if (t) loose.push({ kind: b.type as "casing" | "shard", t, tint: this.looseTint.get(b) ?? 0xffffff });
+			else if (t) loose.push({ kind: b.type as LooseKind, t, tint: this.looseTint.get(b) ?? 0xffffff });
 		}
 		const decals: PropState["decals"] = [];
 		for (const [kind, d] of this.decals) for (let i = 0; i < d.mesh.count; i++) { d.mesh.getMatrixAt(i, this.m); decals.push({ kind, m: this.m.toArray(), tint: d.tints[i]! }); }
@@ -350,7 +382,7 @@ export class PropPhysics {
 		this.onImpact?.({ pos: { x: b.x, y: b.y, z: b.z }, speed: Math.max(3, b.impact), material: "stone", kind: "mug", broke: true });
 	}
 
-	private loose(kind: "casing" | "shard", at: XYZ, tint: number): Body {
+	private loose(kind: LooseKind, at: XYZ, tint: number): Body {
 		const list = this.byKind.get(kind) ?? [];
 		const cap = LOOSE_CAP[kind];
 		let b: Body;
@@ -372,7 +404,7 @@ export class PropPhysics {
 		if (!list) { list = []; this.byKind.set(kind, list); }
 		b.slot = list.length;
 		list.push(b);
-		if (kind === "paper") {
+		if (kind === "paper" || kind === "leaf") {
 			// Neighbouring sheets rest at different heights, so overlapping paper never z-fights.
 			b.skin = 0.0005 + (b.slot % 7) * 0.0013;
 			b.y += b.skin; b.py = b.y;
@@ -392,7 +424,7 @@ export class PropPhysics {
 		const s = b.pqx * b.qx + b.pqy * b.qy + b.pqz * b.qz + b.pqw * b.qw < 0 ? -k : k;
 		this.q.set(b.pqx * i + b.qx * s, b.pqy * i + b.qy * s, b.pqz * i + b.qz * s, b.pqw * i + b.qw * s).normalize();
 		// Shards differ in size; the solver keeps one shape for all of them.
-		this.m.compose(this.p, this.q, b.type === "shard" ? this.size.setScalar(0.65 + (b.slot % 5) * 0.24) : this.one);
+		this.m.compose(this.p, this.q, b.type === "shard" ? this.size.setScalar(0.65 + (b.slot % 5) * 0.24) : b.shape === "sheet" ? this.size.set(1, this.curl(b), 1) : this.one);
 		this.writeContact(b);
 		if (b.type === "terminal") {
 			const desk = this.planned.get(b.key)!.desk!;
@@ -403,6 +435,15 @@ export class PropPhysics {
 		const list = this.meshes.get(b.type as PropKind)!;
 		for (const mesh of list) { mesh.setMatrixAt(b.slot, this.m); mesh.instanceMatrix.needsUpdate = true; }
 		if (b.type === "mug" && !this.spilled.has(b)) { this.coffee.setMatrixAt(b.slot, this.m); this.coffee.instanceMatrix.needsUpdate = true; }
+	}
+
+	/** Paper bends in the air and lies almost flat when it rests. */
+	private curl(b: Body): number {
+		const k = this.bend.get(b) ?? 0;
+		const target = b.awake && !b.touching ? 1 : 0;
+		const next = b.awake ? k + (target - k) * (target ? 0.3 : 0.12) : 0;
+		this.bend.set(b, next);
+		return 0.07 + 0.93 * next;
 	}
 
 	/** A soft dark patch where the prop stands. The lightmaps and the wide occlusion pass are too coarse for a mug. */
@@ -506,15 +547,16 @@ export class PropPhysics {
 	private buildMeshes(assets: OfficeAssets, atlas: PrintAtlas): void {
 		const paint = (roughness: number, metalness = 0, extra: THREE.MeshStandardMaterialParameters = {}) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness, ...extra });
 		const make = (kind: PropKind, parts: Array<[THREE.BufferGeometry, THREE.Material, boolean?]>) => {
-			const n = kind === "casing" || kind === "shard" ? LOOSE_CAP[kind] : (this.byKind.get(kind)?.length ?? 0);
+			const n = isLoose(kind) ? LOOSE_CAP[kind] : (this.byKind.get(kind)?.length ?? 0);
 			const list = parts.map(([g, m, shadow], i) => this.instanced(g, m, n, `Prop_${kind}${i || ""}`, shadow ?? true));
 			// White fallback, so the colour buffer exists before the first shader compile.
 			for (let i = 0; i < n; i++) list[0]!.setColorAt(i, this.tint.setHex(0xffffff));
-			if (kind === "casing" || kind === "shard") for (const m of list) { m.count = 0; m.visible = false; }
+			if (isLoose(kind)) for (const m of list) { m.count = 0; m.visible = false; }
 			this.meshes.set(kind, list);
 		};
 		make("mug", [[mugGeometry(), paint(0.24)], [mugInside(), paint(0.2), false]]);
-		make("paper", [[paperGeometry(atlas), new THREE.MeshStandardMaterial({ map: atlas.texture, roughness: 0.92, side: THREE.DoubleSide }), false]]);
+		make("paper", [[paperGeometry(atlas, 0), paperMaterial(atlas), false]]);
+		make("leaf", [[paperGeometry(atlas, 1), paperMaterial(atlas), false]]);
 		make("pen", [[penGeometry(), paint(0.3), false]]);
 		const [binder, label] = binderGeometry(atlas);
 		make("binder", [[binder, paint(0.62)], [label, new THREE.MeshStandardMaterial({ map: atlas.texture, roughness: 0.75 }), false]]);
@@ -588,15 +630,33 @@ function contactTexture(shape: "round" | "box"): THREE.DataTexture {
 	return tex;
 }
 
-function paperGeometry(atlas: PrintAtlas): THREE.BufferGeometry {
-	const g = new THREE.PlaneGeometry(0.21, 0.297, 4, 5).rotateX(-Math.PI / 2);
-	const p = g.attributes.position!;
-	for (let i = 0; i < p.count; i++) {
-		const x = p.getX(i) / 0.105, z = p.getZ(i) / 0.1485;
-		p.setY(i, 0.0004 + 0.0009 * Math.max(0, x * z) ** 2 + 0.0003 * z * z);
+/** A4 page: printed face up, plain face down, bent along a slanted line. The bend is drawn at full size and scaled per page. */
+function paperGeometry(atlas: PrintAtlas, page: number): THREE.BufferGeometry {
+	const b = new Batch();
+	for (const back of [false, true]) {
+		const g = new THREE.PlaneGeometry(0.21, 0.297, 6, 8).rotateX(-Math.PI / 2);
+		const p = g.attributes.position!, index = g.index!;
+		for (let i = 0; i < p.count; i++) {
+			const x = p.getX(i) / 0.105, z = p.getZ(i) / 0.1485, u = z * 0.85 + x * 0.4;
+			p.setY(i, 0.024 * u * u + 0.007 * Math.sin(x * 2.2 + z) + 0.007);
+		}
+		if (back) for (let i = 0; i < index.count; i += 3) { const t = index.getX(i); index.setX(i, index.getX(i + 1)); index.setX(i + 1, t); }
+		g.computeVertexNormals();
+		b.add(g, null, 0xffffff, back ? atlas.white : atlas.pages[page % atlas.pages.length]!);
 	}
-	g.computeVertexNormals();
-	return new Batch().add(g, null, 0xffffff, atlas.pages[0]!).geometry();
+	return b.geometry();
+}
+
+/** Paper passes about a third of the light that falls on its other side, so the face away from the lamps is not grey. */
+function paperMaterial(atlas: PrintAtlas): THREE.MeshStandardMaterial {
+	const m = new THREE.MeshStandardMaterial({ map: atlas.texture, roughness: 0.92 });
+	m.onBeforeCompile = (s) => {
+		s.fragmentShader = s.fragmentShader.replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+			vec3 paperUp = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+			normal = normalize(normal + paperUp * 1.35 * max(0.0, -dot(normal, paperUp)) + paperUp * 0.25);`);
+	};
+	m.customProgramCacheKey = () => "paper-both-sides";
+	return m;
 }
 
 function penGeometry(): THREE.BufferGeometry {

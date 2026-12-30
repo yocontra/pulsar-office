@@ -359,7 +359,7 @@ export class PropSolver {
 		const speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy + b.vz * b.vz);
 		const dvn = vn * (1 - Math.exp(-7.5 * speed * h));
 		b.vx -= nx * dvn; b.vy -= ny * dvn; b.vz -= nz * dvn;
-		const along = Math.exp(-0.35 * speed * h);
+		const along = Math.exp(-2.4 * speed * h);
 		b.vx *= along; b.vy *= along; b.vz *= along;
 		const w = Math.exp(-3.2 * h);
 		b.wx *= w; b.wy *= w; b.wz *= w;
@@ -369,6 +369,11 @@ export class PropSolver {
 			b.wx += (b.vy * nz - b.vz * ny) * k;
 			b.wy += (b.vz * nx - b.vx * nz) * k;
 			b.wz += (b.vx * ny - b.vy * nx) * k;
+		}
+		if (b.touching && Math.abs(ny) < 0.94) {
+			// A page is too soft to stand or lean: it folds down until it lies flat.
+			const k = (ny < 0 ? -34 : 34) * h;
+			b.wx -= nz * k; b.wz += nx * k;
 		}
 	}
 
