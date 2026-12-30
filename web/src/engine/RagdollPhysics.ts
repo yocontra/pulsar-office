@@ -154,7 +154,9 @@ export function stepShared(clock: number): void {
 	while (wd.time + STEP <= clock + 1e-6) { wd.advances++; stepWorld(wd); }
 }
 /** Debris meets the floor, furniture, people and other debris. */
-export const DEBRIS = 0x0003_0007;
+export const DEBRIS = 0x0003_000f;
+/** Walls and furniture around moving debris. A door frame stands around the end of a wall, so its parts do not feel them. */
+export const DEBRIS_WALLS = 0x0008_0003, DEBRIS_FREE = 0x0003_0007;
 /** What is left of a piece of furniture from the plan. The plan itself never learns that something broke. */
 let standing: (b: AABB) => readonly AABB[] = (b) => [b];
 export function setStanding(f: ((b: AABB) => readonly AABB[]) | null): void { standing = f ?? ((b) => [b]); }

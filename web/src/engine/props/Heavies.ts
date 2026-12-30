@@ -352,6 +352,7 @@ export class Heavies {
 		group.updateMatrixWorld(true);
 		for (const m of meshes) this.w.wrecks.addTarget(m);
 		const p: Part = { chunk, body, group, meshes, loose, solid: null };
+		body.ghost = c.kind === "frame";
 		body.onMove = () => { for (const m of meshes) this.w.wrecks.hideTarget(m); if (p.solid) { this.unblock(p.solid); p.solid = null; } };
 		return p;
 	}

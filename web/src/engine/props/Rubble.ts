@@ -7,7 +7,7 @@ import type * as Rapier from "@dimforge/rapier3d-compat";
 import * as THREE from "three";
 import type { PropMaterial } from "../audio/synth.ts";
 import type { AABB } from "../FloorLayout.ts";
-import { DEBRIS, loadRagdollPhysics, sharedWorld } from "../RagdollPhysics.ts";
+import { DEBRIS, DEBRIS_FREE, DEBRIS_WALLS, loadRagdollPhysics, sharedWorld } from "../RagdollPhysics.ts";
 
 export interface Piece {
 	/** Moves the drawable: from the place where it stood to where it is now. */
@@ -29,6 +29,8 @@ export interface Piece {
 	lying: boolean;
 	/** Fast enough to be heard since the last sound. */
 	quietFor: number;
+	/** It stands around a wall and falls past it. */
+	ghost?: boolean;
 	/** It lay still and starts to move again. */
 	onMove?: () => void;
 	onRest?: () => void;
@@ -79,7 +81,7 @@ export class Rubble {
 		// A little smaller than the piece, so that pieces that stood side by side do not push each other apart.
 		p.hull.forEach((q, i) => { flat[i * 3] = shrink(q.x); flat[i * 3 + 1] = shrink(q.y); flat[i * 3 + 2] = shrink(q.z); });
 		const shape = R.ColliderDesc.convexHull(flat) ?? R.ColliderDesc.ball(0.05);
-		w.createCollider(shape.setMass(p.mass).setFriction(0.75).setRestitution(0.05).setCollisionGroups(DEBRIS), p.body);
+		w.createCollider(shape.setMass(p.mass).setFriction(0.75).setRestitution(0.05).setCollisionGroups(p.ghost ? DEBRIS_FREE : DEBRIS), p.body);
 		this.enclose(p);
 	}
 
@@ -92,7 +94,7 @@ export class Rubble {
 			if (y1 - y0 < 0.02) continue;
 			// A thing that stands inside the box of a neighbour must not be thrown out of it.
 			if (p.pos.x > b.minX && p.pos.x < b.maxX && p.pos.z > b.minZ && p.pos.z < b.maxZ && p.pos.y < y1) continue;
-			this.walls.set(b, wd.w.createCollider(wd.R.ColliderDesc.cuboid(Math.max(0.01, (b.maxX - b.minX) / 2), (y1 - y0) / 2, Math.max(0.01, (b.maxZ - b.minZ) / 2)).setTranslation((b.minX + b.maxX) / 2, (y0 + y1) / 2, (b.minZ + b.maxZ) / 2).setFriction(0.6).setCollisionGroups(DEBRIS)));
+			this.walls.set(b, wd.w.createCollider(wd.R.ColliderDesc.cuboid(Math.max(0.01, (b.maxX - b.minX) / 2), (y1 - y0) / 2, Math.max(0.01, (b.maxZ - b.minZ) / 2)).setTranslation((b.minX + b.maxX) / 2, (y0 + y1) / 2, (b.minZ + b.maxZ) / 2).setFriction(0.6).setCollisionGroups(DEBRIS_WALLS)));
 		}
 	}
 
