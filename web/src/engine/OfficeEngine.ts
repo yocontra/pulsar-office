@@ -789,7 +789,8 @@ export class OfficeEngine {
 		this.hasLoadedWorld = true;
 		this.culling = new RoomCulling(layout);
 		for (const part of [this.arch, this.dressing, this.workstations]) if (part) this.culling.addStatic(part.group);
-		this.culling.setMovers(this.characters.group.children);
+		const people = this.characters.group;
+		this.culling.setMovers([people, ...people.children.filter((o) => o.name === "ConferenceSubagents")]);
 
 		this.tubes = buildPneumaticTubes(layout, maxAniso);
 		this.scene.add(this.tubes.group);
