@@ -237,9 +237,9 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 		vec4 pore = texture2D( uDetail, poreUv );
 		normal = chDetailNormal( normal, tbn, poreUv, 0.30 * chSkin * ( 1.0 - 0.7 * chLips ) );
 		// Averaged slopes disappear with distance; the roughness keeps the lost width of the highlight.
-		roughnessFactor = mix( 0.60, 0.45, saturate( zone ) );
+		roughnessFactor = mix( 0.66, 0.40, saturate( zone ) );
 		roughnessFactor = mix( roughnessFactor, 0.38, chLips );
-		roughnessFactor += ( 0.72 - pore.b ) * 0.22 + ( chDet.a - 0.5 ) * 0.14;
+		roughnessFactor += ( 0.72 - pore.b ) * 0.32 + ( chDet.a - 0.5 ) * 0.24;
 		roughnessFactor = mix( 0.82, clamp( roughnessFactor, 0.3, 0.8 ), chSkin );
 	}
 `,
@@ -313,11 +313,11 @@ varying vec3 vEyeWorld;
 	float rim = length( eye.xy );
 	chCornea = 1.0 - smoothstep( 0.44, 0.56, rim );
 	// The lids and lashes shade the ball: most from above, then toward both corners.
-	chLidShade = ( 1.0 - 0.78 * smoothstep( - 0.08, 0.50, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.05, 0.55, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
 	// The painted ball turns brown behind the visible part; a side glance must still show white.
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
 	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
-	diffuseColor.rgb *= mix( sclera, vec3( 0.58, 0.55, 0.52 ), chCornea );
+	diffuseColor.rgb *= mix( sclera, mix( vec3( 1.0, 0.94, 0.88 ), vec3( 0.35 ), 1.0 - smoothstep( 0.14, 0.22, rim ) ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 `,
 		surface: /* glsl */ `
@@ -329,7 +329,7 @@ varying vec3 vEyeWorld;
 	iblIrradiance *= pow( vec3( chLidShade ), vec3( 0.85, 1.0, 1.05 ) );
 #endif
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
-	radiance *= mix( chLidShade, 1.0, 0.35 );
+	radiance *= mix( chLidShade, 1.0, mix( 0.35, 0.8, chCornea ) );
 #endif
 `,
 		finish: /* glsl */ `

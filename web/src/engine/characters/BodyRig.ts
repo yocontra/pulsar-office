@@ -33,6 +33,12 @@ interface Arm {
 	fingers: Array<{ base: THREE.Bone; mid: THREE.Bone; axisA: THREE.Vector3; axisB: THREE.Vector3; press: number; hit: number }>;
 	loose: Array<{ bone: THREE.Bone; rest: THREE.Quaternion }>;
 	side: number;
+	/** Place for the hand in the frame of the person, and how much it counts. */
+	hold: THREE.Vector3;
+	holdTurn: THREE.Quaternion;
+	turned: boolean;
+	holding: boolean;
+	holdK: number;
 }
 
 const A = new THREE.Vector3();
@@ -63,13 +69,20 @@ const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi 
 const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out.normalize(); };
 
 /** Two bone IK that keeps the current bend plane and the world rotation of the end bone. */
-function reach(limb: Limb, target: THREE.Vector3): void {
+function reach(limb: Limb, target: THREE.Vector3, soft = false): void {
 	A.setFromMatrixPosition(limb.a.matrixWorld);
 	B.setFromMatrixPosition(limb.b.matrixWorld);
 	C.setFromMatrixPosition(limb.c.matrixWorld);
 	const lab = A.distanceTo(B);
 	const lcb = B.distanceTo(C);
-	const lat = clamp(A.distanceTo(target), Math.abs(lab - lcb) + 0.01, (lab + lcb) * 0.9985);
+	let want = A.distanceTo(target);
+	if (soft) {
+		// A nearly straight knee turns very fast for a small change in length: ease into the last 1.5 %.
+		const from = (lab + lcb) * 0.985;
+		const room = (lab + lcb) * 0.0135;
+		if (want > from) want = from + room * (1 - Math.exp((from - want) / room));
+	}
+	const lat = clamp(want, Math.abs(lab - lcb) + 0.01, (lab + lcb) * 0.9985);
 	ab.subVectors(B, A).normalize();
 	ac.subVectors(C, A).normalize();
 	at.subVectors(target, A).normalize();
@@ -128,6 +141,8 @@ export interface BodyInput {
 	holdHands: boolean;
 	/** Hands work the desk keyboard. */
 	typing: boolean;
+	/** Fingertip height on the keys, when it is not the desk keyboard. */
+	keyTop?: number;
 	/** Close enough for planted feet to matter. */
 	near: boolean;
 	/** The clip has no free arm motion: swing the arms here. */
@@ -156,6 +171,9 @@ export class BodyRig {
 	private readonly head: THREE.Bone | null;
 	private readonly pelvisClean = new THREE.Vector3();
 	private cupHeld = 0;
+	private readonly cupMean = new THREE.Vector3();
+	private readonly cupSway = new THREE.Vector3();
+	private readonly cupVel = new THREE.Vector3();
 	/** Cup in the frame of the right hand: centre in metres, and the turn from the hand frame to the cup frame (Y = up, Z = fingers). */
 	private readonly cupAt = new THREE.Vector3();
 	private readonly cupTurn = new THREE.Quaternion();
@@ -190,7 +208,7 @@ export class BodyRig {
 			const drop = new THREE.Quaternion().setFromUnitVectors(modelP(fore).sub(modelP(up)).normalize(), new THREE.Vector3(side * 0.13, -1, -0.02).normalize());
 			const dropF = new THREE.Quaternion().setFromUnitVectors(modelP(hand).sub(modelP(fore)).normalize(), new THREE.Vector3(side * 0.02, -1, 0.03).normalize());
 			const arm: Arm = {
-				limb: { a: up, b: fore, c: hand }, clav: g(`${s}_clavicle`), side, want: new THREE.Vector3(), tip: bones.get(`bip01_${s}_finger22`)?.bone ?? hand, fingers: [], loose: [],
+				limb: { a: up, b: fore, c: hand }, clav: g(`${s}_clavicle`), side, want: new THREE.Vector3(), hold: new THREE.Vector3(), holdTurn: new THREE.Quaternion(), turned: false, holding: false, holdK: 0, tip: bones.get(`bip01_${s}_finger22`)?.bone ?? hand, fingers: [], loose: [],
 				hang: [drop.clone().multiply(modelQ(up)), dropF.clone().multiply(modelQ(fore)), dropF.clone().multiply(modelQ(hand))],
 			};
 			for (let k = 0; k <= 4; k++) {
@@ -244,6 +262,76 @@ export class BodyRig {
 		return true;
 	}
 
+	/** Send a hand to a place (0 = left, 1 = right), or let it go with null. `now` skips the travel: the hand already is there. */
+	hold(side: 0 | 1, at: THREE.Vector3 | null, turn?: THREE.Quaternion, now = false): void {
+		const arm = this.arms[side]!;
+		arm.holding = Boolean(at);
+		if (!at) return;
+		arm.hold.copy(at);
+		arm.turned = Boolean(turn);
+		if (turn) arm.holdTurn.copy(turn);
+		if (now) arm.holdK = 1;
+	}
+
+	/** Position and rotation of a hand in the frame of the person. */
+	handPose(side: 0 | 1, root: THREE.Object3D, at: THREE.Vector3, turn: THREE.Quaternion): void {
+		const hand = this.arms[side]!.limb.c;
+		root.worldToLocal(at.setFromMatrixPosition(hand.matrixWorld));
+		turn.copy(worldQuat(root, qa).invert()).multiply(worldQuat(hand, qb));
+	}
+
+	private holdHands(dt: number, root: THREE.Object3D): void {
+		for (const arm of this.arms) {
+			arm.holdK = arm.holding ? Math.min(1, arm.holdK + dt / 0.3) : Math.max(0, arm.holdK - dt / 0.7);
+			if (arm.holdK <= 0) continue;
+			const k = arm.holdK * arm.holdK * (3 - 2 * arm.holdK);
+			const hand = arm.limb.c;
+			root.localToWorld(scratch.copy(arm.hold));
+			T.setFromMatrixPosition(hand.matrixWorld).lerp(scratch, k);
+			reach(arm.limb, T);
+			if (arm.turned) {
+				worldQuat(root, r2q).multiply(arm.holdTurn);
+				hand.quaternion.slerp(worldQuat(arm.limb.b, qa).invert().multiply(r2q), k);
+				hand.updateWorldMatrix(false, true);
+			}
+		}
+	}
+
+	/** For a body on the floor: wrists and fingers stay on top of the carpet. */
+	keepHandsUp(root: THREE.Object3D): void {
+		root.updateMatrixWorld(true);
+		for (const arm of this.arms) {
+			const hand = arm.limb.c;
+			A.setFromMatrixPosition(arm.limb.b.matrixWorld);
+			if (A.y < 0.055) {
+				// Lift the elbow by a turn of the upper arm.
+				B.setFromMatrixPosition(arm.limb.a.matrixWorld);
+				this.level(arm.limb.a, B, A, 0.055);
+			}
+			A.setFromMatrixPosition(arm.limb.b.matrixWorld);
+			B.setFromMatrixPosition(hand.matrixWorld);
+			if (B.y < 0.045) this.level(arm.limb.b, A, B, 0.045);
+			A.setFromMatrixPosition(hand.matrixWorld);
+			B.setFromMatrixPosition(arm.tip.matrixWorld);
+			if (B.y < 0.022) this.level(hand, A, B, 0.022);
+		}
+	}
+
+	/** Turn `bone` so that the point `end` comes up to the height `y`. */
+	private level(bone: THREE.Object3D, start: THREE.Vector3, end: THREE.Vector3, y: number): void {
+		ab.subVectors(end, start);
+		const len = ab.length();
+		const up = clamp((y - start.y) / Math.max(1e-4, len), -1, 1);
+		const flat = Math.hypot(ab.x, ab.z);
+		if (flat < 1e-4 || len < 1e-4) return;
+		const run = Math.sqrt(1 - up * up) / flat;
+		ac.set(ab.x * run, up, ab.z * run);
+		r0.setFromUnitVectors(ab.normalize(), ac);
+		worldQuat(bone, qa).premultiply(r0);
+		bone.quaternion.copy(worldQuat(bone.parent!, qb).invert()).multiply(qa);
+		bone.updateWorldMatrix(false, true);
+	}
+
 	/** Carry the cup level in front of the ribs, or bring it to the mouth. */
 	private holdCup(input: BodyInput, modelRoot: THREE.Object3D): void {
 		const arm = this.arms[1]!;
@@ -252,7 +340,15 @@ export class BodyRig {
 		const tall = modelRoot.scale.y;
 		worldQuat(modelRoot, qb);
 		// Place of the cup: beside the ribs, forearm level; then in front of the lips.
-		T.set(-0.17, 1.12, 0.33).multiplyScalar(tall).applyQuaternion(qb).add(A.setFromMatrixPosition(modelRoot.matrixWorld));
+		// The shoulder moves with each step. The cup follows it late and softly, as a person does who does not want to spill.
+		C.setFromMatrixPosition(arm.limb.a.matrixWorld).sub(A.setFromMatrixPosition(modelRoot.matrixWorld)).applyQuaternion(qa.copy(qb).invert());
+		const h = Math.min(input.dt, 0.033);
+		if (this.cupMean.lengthSq() === 0) this.cupMean.copy(C);
+		this.cupMean.lerp(C, 1 - Math.exp(-h * 1.2));
+		scratch.subVectors(C, this.cupMean).multiplyScalar(1.5).sub(this.cupSway);
+		this.cupVel.addScaledVector(scratch, 150 * h).multiplyScalar(Math.exp(-h * 11));
+		this.cupSway.addScaledVector(this.cupVel, h).clampLength(0, 0.06);
+		T.set(-0.2, 1.07, 0.25).multiplyScalar(tall).add(this.cupSway).applyQuaternion(qb).add(A.setFromMatrixPosition(modelRoot.matrixWorld));
 		const head = this.head;
 		if (head && sip > 0) {
 			worldQuat(head, qa);
@@ -326,7 +422,7 @@ export class BodyRig {
 					// Put the middle fingertip on the home row: same height and depth for every body, hands together over the main block.
 					B.setFromMatrixPosition(arm.tip.matrixWorld);
 					root.worldToLocal(B);
-					C.set(arm.want.x - B.x * 0.3, arm.want.y + KEY_TIP_Y - B.y, arm.want.z + (KEY_ROW_Z - B.z) * 0.7);
+					C.set(arm.want.x - B.x * 0.3, arm.want.y + (input.keyTop ?? KEY_TIP_Y) - B.y, arm.want.z + (KEY_ROW_Z - B.z) * 0.7);
 					scratch.lerp(C, this.keys);
 				}
 				arm.want.copy(scratch);
@@ -379,6 +475,7 @@ export class BodyRig {
 			for (const arm of this.arms) reach(arm.limb, T.setFromMatrixPosition(arm.limb.c.matrixWorld).lerp(arm.want, k));
 		}
 		if (this.cupHeld > 0.01) this.holdCup(input, modelRoot);
+		this.holdHands(dt, root);
 
 		for (const arm of this.arms) {
 			for (const f of arm.fingers) {
@@ -460,12 +557,13 @@ export class BodyRig {
 				f.step = Math.max(0, f.step - dt / (input.moving ? 0.22 : 0.3));
 				const s = (x: number) => x * x * (3 - 2 * x);
 				f.off.multiplyScalar(s(f.step) / Math.max(1e-4, s(before)));
-				lift = Math.sin(Math.PI * f.step) * (input.seated ? 0.022 : Math.min(input.moving ? 0.07 : 0.045, f.from * 0.45));
+				lift = Math.sin(Math.PI * f.step) ** 1.5 * (input.seated ? 0.022 : Math.min(input.moving ? 0.07 : 0.045, f.from * 0.45));
 			}
 			// Blended poses can put a sole under the floor: bring it back up.
 			lift += clamp(-Math.min(ankleUp, toeUp), 0, 0.2);
-			if (reachNow < 0.0015 && lift < 0.001) continue;
-			reach(f.limb, T.copy(A).add(f.off).setY(A.y + lift));
+			// A walking leg always takes this path, so the knee never jumps when a correction begins.
+			if (!input.moving && reachNow < 0.0015 && lift < 0.001) continue;
+			reach(f.limb, T.copy(A).add(f.off).setY(A.y + lift), true);
 		}
 	}
 }
