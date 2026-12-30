@@ -592,7 +592,7 @@ export class PropSolver {
 	}
 
 	/** Nearest surface or body along a unit ray. `inflate` thickens bodies only. */
-	raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number, inflate = 0): RayHit | null {
+	raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number, inflate = 0, staticsOnly = false): RayHit | null {
 		let best = maxDist, nx = 0, ny = 0, nz = 0, material: SurfaceMaterial = "carpet";
 		let body: Body | null = null, hit = false;
 		if (dy < -1e-6 && -oy / dy < best && oy > 0) {
@@ -604,7 +604,7 @@ export class PropSolver {
 			if (!rayBox(ox - (s.minX + s.maxX) / 2, oy - (s.minY + s.maxY) / 2, oz - (s.minZ + s.maxZ) / 2, dx, dy, dz, (s.maxX - s.minX) / 2, (s.maxY - s.minY) / 2, (s.maxZ - s.minZ) / 2, slab) || slab[0] >= best) continue;
 			best = slab[0]; [, nx, ny, nz] = slab; material = s.material; hit = true;
 		}
-		for (const b of this.bodies) {
+		if (!staticsOnly) for (const b of this.bodies) {
 			if (!b.alive) continue;
 			const cx = ox - b.x, cy = oy - b.y, cz = oz - b.z;
 			const along = -(cx * dx + cy * dy + cz * dz);

@@ -49,6 +49,7 @@ export class PropPhysics {
 	private readonly q = new THREE.Quaternion();
 	private readonly q2 = new THREE.Quaternion();
 	private readonly p = new THREE.Vector3();
+	private readonly size = new THREE.Vector3();
 	private readonly one = new THREE.Vector3(1, 1, 1);
 	private readonly tint = new THREE.Color();
 
@@ -258,8 +259,8 @@ export class PropPhysics {
 	}
 
 	private stainBelow(b: Body, size: number): void {
-		const h = this.solver.raycast(b.x, b.y + 0.02, b.z, 0, -1, 0, 1.2);
-		if (h && !h.body) this.addDecal(h, { x: h.nx, y: h.ny, z: h.nz }, "coffee", size);
+		const h = this.solver.raycast(b.x, b.y + 0.02, b.z, 0, -1, 0, 1.4, 0, true);
+		if (h) this.addDecal(h, { x: h.nx, y: h.ny, z: h.nz }, "coffee", size);
 	}
 
 	private shatter(b: Body): void {
@@ -271,8 +272,8 @@ export class PropPhysics {
 		this.solver.remove(b);
 		this.hide(b);
 		const tint = this.planned.get(b.key)?.tint ?? 0xffffff;
-		for (let i = 0; i < 8; i++) {
-			const a = (i / 8) * Math.PI * 2 + this.rng();
+		for (let i = 0; i < 10; i++) {
+			const a = (i / 10) * Math.PI * 2 + this.rng();
 			const c = Math.cos(a), s = Math.sin(a);
 			const shard = this.loose("shard", { x: b.x + c * 0.03, y: Math.max(b.y, 0.02) + (this.rng() - 0.3) * 0.04, z: b.z + s * 0.03 }, tint);
 			const out = span(this.rng, 0.35, 1.5);
@@ -304,7 +305,11 @@ export class PropPhysics {
 		if (!list) { list = []; this.byKind.set(kind, list); }
 		b.slot = list.length;
 		list.push(b);
-		if (kind === "paper") b.skin = 0.0006 + (b.slot % 9) * 0.0007;
+		if (kind === "paper") {
+			// Neighbouring sheets rest at different heights, so overlapping paper never z-fights.
+			b.skin = 0.0005 + (b.slot % 7) * 0.0013;
+			b.y += b.skin; b.py = b.y;
+		}
 	}
 
 	private setTint(kind: PropKind, slot: number, hex: number): void {
@@ -319,7 +324,8 @@ export class PropPhysics {
 		this.p.set(b.px * i + b.x * k, b.py * i + b.y * k, b.pz * i + b.z * k);
 		const s = b.pqx * b.qx + b.pqy * b.qy + b.pqz * b.qz + b.pqw * b.qw < 0 ? -k : k;
 		this.q.set(b.pqx * i + b.qx * s, b.pqy * i + b.qy * s, b.pqz * i + b.qz * s, b.pqw * i + b.qw * s).normalize();
-		this.m.compose(this.p, this.q, this.one);
+		// Shards differ in size; the solver keeps one shape for all of them.
+		this.m.compose(this.p, this.q, b.type === "shard" ? this.size.setScalar(0.65 + (b.slot % 5) * 0.24) : this.one);
 		const list = this.meshes.get(b.type as PropKind)!;
 		for (const mesh of list) { mesh.setMatrixAt(b.slot, this.m); mesh.instanceMatrix.needsUpdate = true; }
 		if (b.type === "mug" && !this.spilled.has(b)) { this.coffee.setMatrixAt(b.slot, this.m); this.coffee.instanceMatrix.needsUpdate = true; }
@@ -374,7 +380,7 @@ export class PropPhysics {
 		};
 		make("mug", [[mugGeometry(), paint(0.24)]]);
 		make("paper", [[paperGeometry(atlas), new THREE.MeshStandardMaterial({ map: atlas.texture, roughness: 0.92, side: THREE.DoubleSide }), false]]);
-		make("pen", [[penGeometry(), paint(0.3)]]);
+		make("pen", [[penGeometry(), paint(0.3), false]]);
 		const [binder, label] = binderGeometry(atlas);
 		make("binder", [[binder, paint(0.62)], [label, new THREE.MeshStandardMaterial({ map: atlas.texture, roughness: 0.75 }), false]]);
 		make("bin", [[binGeometry(), paint(0.46, 0.35)]]);
@@ -386,10 +392,10 @@ export class PropPhysics {
 			[new THREE.CylinderGeometry(0.2, 0.188, 0.045, 32).translate(0, 0.2185, 0), new THREE.MeshStandardMaterial({ map: maps[0], normalMap: maps[1], roughnessMap: maps[2], color: maps[0] ? 0xffffff : 0x6b4227, roughness: 0.6 })],
 			[stoolFrame(), new THREE.MeshStandardMaterial({ color: 0xc9cdd0, roughness: 0.2, metalness: 1 })],
 		]);
-		make("ball", [[ballGeometry(3), paint(0.94, 0, { flatShading: true })]]);
-		make("stapler", [[staplerGeometry(), paint(0.36, 0.15)]]);
-		make("casing", [[lathe([[0, -0.0105], [0.0058, -0.0105], [0.0058, -0.0092], [0.0048, -0.0086], [0.0055, -0.0078], [0.0055, 0.0105], [0.0044, 0.0105], [0.0044, 0.002], [0, 0.002]], 14), new THREE.MeshStandardMaterial({ color: 0xc79a45, roughness: 0.28, metalness: 1 })]]);
-		make("shard", [[shardGeometry(), paint(0.26)]]);
+		make("ball", [[ballGeometry(3), paint(0.94, 0, { flatShading: true }), false]]);
+		make("stapler", [[staplerGeometry(), paint(0.36, 0.15), false]]);
+		make("casing", [[lathe([[0, -0.0105], [0.0058, -0.0105], [0.0058, -0.0092], [0.0048, -0.0086], [0.0055, -0.0078], [0.0055, 0.0105], [0.0044, 0.0105], [0.0044, 0.002], [0, 0.002]], 14), new THREE.MeshStandardMaterial({ color: 0xc79a45, roughness: 0.28, metalness: 1 }), false]]);
+		make("shard", [[shardGeometry(), paint(0.26), false]]);
 	}
 }
 
@@ -409,17 +415,17 @@ function poseQuat(p: PlannedProp): [number, number, number, number] {
 
 function mugGeometry(): THREE.BufferGeometry {
 	const b = new Batch();
-	b.add(lathe([[0, -0.0445], [0.027, -0.0445], [0.0285, -0.047], [0.032, -0.047], [0.0355, -0.043], [0.0385, -0.03], [0.041, 0.02], [0.0412, 0.0445], [0.0402, 0.047], [0.0385, 0.0465], [0.0375, 0.04], [0.0365, 0], [0.034, -0.036], [0.028, -0.041], [0, -0.0415]], 28), null, 0xffffff);
-	b.add(tube([[0.038, 0.029, 0], [0.056, 0.031, 0], [0.066, 0.016, 0], [0.065, -0.006, 0], [0.052, -0.022, 0], [0.0375, -0.024, 0]], 0.0052, 20, 8), mat(0, 0, 0, 0, 0, 0, [1, 1, 1.35]), 0xffffff);
+	b.add(lathe([[0, -0.0445], [0.027, -0.0445], [0.0285, -0.047], [0.032, -0.047], [0.0355, -0.043], [0.0385, -0.03], [0.041, 0.02], [0.0412, 0.0445], [0.0402, 0.047], [0.0385, 0.0465], [0.0375, 0.04], [0.0365, 0], [0.034, -0.036], [0.028, -0.041], [0, -0.0415]], 22), null, 0xffffff);
+	b.add(tube([[0.038, 0.029, 0], [0.056, 0.031, 0], [0.066, 0.016, 0], [0.065, -0.006, 0], [0.052, -0.022, 0], [0.0375, -0.024, 0]], 0.0052, 14, 6), mat(0, 0, 0, 0, 0, 0, [1, 1, 1.35]), 0xffffff);
 	return b.geometry();
 }
 
 function paperGeometry(atlas: PrintAtlas): THREE.BufferGeometry {
-	const g = new THREE.PlaneGeometry(0.21, 0.297, 6, 8).rotateX(-Math.PI / 2);
+	const g = new THREE.PlaneGeometry(0.21, 0.297, 4, 5).rotateX(-Math.PI / 2);
 	const p = g.attributes.position!;
 	for (let i = 0; i < p.count; i++) {
 		const x = p.getX(i) / 0.105, z = p.getZ(i) / 0.1485;
-		p.setY(i, 0.0008 + 0.006 * Math.max(0, x * z) ** 3 + 0.0022 * Math.max(0, -x) ** 4 + 0.001 * z * z);
+		p.setY(i, 0.0004 + 0.0009 * Math.max(0, x * z) ** 2 + 0.0003 * z * z);
 	}
 	g.computeVertexNormals();
 	return new Batch().add(g, null, 0xffffff, atlas.pages[0]!).geometry();
@@ -465,9 +471,9 @@ function binGeometry(): THREE.BufferGeometry {
 	const b = new Batch();
 	b.add(lathe([[0, -0.15], [0.106, -0.15], [0.109, -0.146], [0.132, 0.14], [0.1355, 0.142], [0.137, 0.147], [0.1345, 0.15], [0.131, 0.148], [0.129, 0.14], [0.106, -0.142], [0, -0.142]], 32), null, 0x6f7a72);
 	const r = seeded("bin-litter");
-	for (let i = 0; i < 16; i++) {
+	for (let i = 0; i < 12; i++) {
 		const a = r() * 6.28, d = Math.sqrt(r()) * 0.085;
-		b.add(ballGeometry(i, 1.35), mat(Math.cos(a) * d, -0.1 + i * 0.0085, Math.sin(a) * d, r() * 6, r() * 6), i % 5 === 0 ? 0xd8c98a : 0xe4dfd0);
+		b.add(ballGeometry(i, 1.35), mat(Math.cos(a) * d, -0.09 + i * 0.011, Math.sin(a) * d, r() * 6, r() * 6), i % 5 === 0 ? 0xd8c98a : 0xe4dfd0);
 	}
 	const sheet = new THREE.PlaneGeometry(0.15, 0.2, 4, 4);
 	const p = sheet.attributes.position!;
@@ -493,8 +499,8 @@ function phoneGeometry(): THREE.BufferGeometry {
 	b.add(tube([[-0.085, 0.036, -0.055], [-0.05, 0.043, -0.055], [0, 0.0455, -0.055], [0.05, 0.043, -0.055], [0.085, 0.036, -0.055]], 0.0115, 14, 10), null, 0xffffff);
 	for (const s of [-1, 1]) b.add(lathe([[0, -0.013], [0.021, -0.013], [0.0245, -0.008], [0.023, 0.006], [0.014, 0.013], [0, 0.0145]], 20), mat(s * 0.088, 0.031, -0.055), 0xffffff);
 	const coil: Array<[number, number, number]> = [];
-	for (let i = 0; i <= 150; i++) { const t = i / 150, a = t * Math.PI * 2 * 21; coil.push([-0.104 - 0.022 * Math.sin(t * Math.PI) + Math.cos(a) * 0.0052, -0.036 + 0.052 * (1 - t) ** 3 + Math.sin(a) * 0.0052, -0.045 + t * 0.12]); }
-	b.add(tube(coil, 0.0014, 420, 4), null, 0x8a8678);
+	for (let i = 0; i <= 150; i++) { const t = i / 150, a = t * Math.PI * 2 * 17; coil.push([-0.104 - 0.022 * Math.sin(t * Math.PI) + Math.cos(a) * 0.0052, -0.036 + 0.052 * (1 - t) ** 3 + Math.sin(a) * 0.0052, -0.045 + t * 0.12]); }
+	b.add(tube(coil, 0.0015, 252, 3), null, 0x8a8678);
 	return b.geometry();
 }
 

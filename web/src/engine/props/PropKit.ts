@@ -58,7 +58,13 @@ export function mat(x: number, y: number, z: number, ry = 0, rx = 0, rz = 0, s: 
 	return new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), QUAT.setFromEuler(EULER.set(rx, ry, rz, "YXZ")), sc);
 }
 
-export const lathe = (pts: Array<[number, number]>, seg = 24) => new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), seg);
+/** Surface of revolution. The winding follows the profile, so it is turned to face out whatever way the points run. */
+export function lathe(pts: Array<[number, number]>, seg = 24): THREE.LatheGeometry {
+	let area = 0;
+	for (let i = 0; i < pts.length; i++) { const a = pts[i]!, b = pts[(i + 1) % pts.length]!; area += a[0] * b[1] - b[0] * a[1]; }
+	const list = area < 0 ? [...pts].reverse() : pts;
+	return new THREE.LatheGeometry(list.map(([x, y]) => new THREE.Vector2(x, y)), seg);
+}
 export const tube = (pts: Array<[number, number, number]>, r: number, seg = 18, sides = 6) =>
 	new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), seg, r, sides);
 
@@ -199,15 +205,15 @@ export function buildGrimeAtlas(aniso: number) {
 			const t = (i / 90) * Math.PI * 2;
 			const s = 0.5 + 0.5 * Math.sin(t * 1.5 + (broken ? 1 : 4)) + 0.2 * rnd();
 			if (broken && s < 0.42) continue;
-			c.strokeStyle = `rgba(58,32,14,${0.2 + 0.34 * s})`; c.lineWidth = 3 + s * 3;
+			c.strokeStyle = `rgba(104,58,22,${0.24 + 0.36 * s})`; c.lineWidth = 3 + s * 3;
 			c.beginPath(); c.arc(w / 2, w / 2, w * 0.38 + Math.sin(t * 4) * 0.8, t, t + 0.08); c.stroke();
 		}
 	};
 	const rings = [a.cell(128, 128, ring(false)), a.cell(128, 128, ring(true))];
 	const spill = (p: number): Draw => (c, w) => {
-		outline(c, w / 2, w / 2, w * 0.34, 0.1, p); c.fillStyle = "rgba(52,28,12,0.4)"; c.fill(); c.strokeStyle = "rgba(38,19,7,0.6)"; c.lineWidth = 3; c.stroke();
-		outline(c, w / 2 + 6, w / 2 - 4, w * 0.24, 0.12, p + 1); c.fillStyle = "rgba(52,28,12,0.16)"; c.fill();
-		for (let i = 0; i < 9; i++) { const t = rnd() * 6.28, d = w * (0.4 + rnd() * 0.07); c.beginPath(); c.arc(w / 2 + Math.cos(t) * d, w / 2 + Math.sin(t) * d, 1.5 + rnd() * 4, 0, 7); c.fillStyle = "rgba(48,25,10,0.5)"; c.fill(); }
+		outline(c, w / 2, w / 2, w * 0.34, 0.1, p); c.fillStyle = "rgba(112,64,26,0.5)"; c.fill(); c.strokeStyle = "rgba(84,44,14,0.62)"; c.lineWidth = 3; c.stroke();
+		outline(c, w / 2 + 6, w / 2 - 4, w * 0.24, 0.12, p + 1); c.fillStyle = "rgba(96,52,20,0.22)"; c.fill();
+		for (let i = 0; i < 9; i++) { const t = rnd() * 6.28, d = w * (0.4 + rnd() * 0.07); c.beginPath(); c.arc(w / 2 + Math.cos(t) * d, w / 2 + Math.sin(t) * d, 1.5 + rnd() * 4, 0, 7); c.fillStyle = "rgba(96,52,20,0.6)"; c.fill(); }
 	};
 	const spills = [a.cell(256, 256, spill(0.4)), a.cell(256, 256, spill(2.3))];
 	const scuffs = [0, 1].map(() => a.cell(256, 96, (c, w, h) => {
@@ -218,7 +224,7 @@ export function buildGrimeAtlas(aniso: number) {
 		for (let i = 0; i < 26; i++) { const t = rnd() * 6.28, r = w * (0.27 + rnd() * 0.12); c.strokeStyle = `rgba(4,14,8,${0.05 + rnd() * 0.08})`; c.lineWidth = 3 + rnd() * 5; c.beginPath(); c.arc(w / 2, w / 2, r, t, t + 0.4 + rnd() * 1.1); c.stroke(); }
 		for (let i = 0; i < 5; i++) { const t = (i / 5) * 6.283 + 0.3; blob(c, w / 2 + Math.cos(t) * w * 0.33, w / 2 + Math.sin(t) * w * 0.33, 11, "3,10,6", 0.6); }
 	});
-	const wear = a.cell(256, 128, (c, w, h) => { for (let i = 0; i < 60; i++) blob(c, w * (0.2 + rnd() * 0.6), h * (0.3 + rnd() * 0.4), 14 + rnd() * 24, "20,24,20", 0.035); });
+	const wear = a.cell(256, 128, (c, w, h) => { for (let i = 0; i < 60; i++) blob(c, w * (0.2 + rnd() * 0.6), h * (0.3 + rnd() * 0.4), 14 + rnd() * 24, "20,24,20", 0.02); });
 	/** Dust that a vent has blown on the tile for thirty years. */
 	const dust = a.cell(256, 256, (c, w) => {
 		for (let i = 0; i < 90; i++) { const t = rnd() * 6.28, r0 = w * 0.19, r1 = w * (0.27 + rnd() * 0.21); const x = w / 2 + Math.cos(t) * r0, y = w / 2 + Math.sin(t) * r0; const g = c.createLinearGradient(x, y, w / 2 + Math.cos(t) * r1, w / 2 + Math.sin(t) * r1); g.addColorStop(0, `rgba(46,44,38,${0.1 + rnd() * 0.18})`); g.addColorStop(1, "rgba(46,44,38,0)"); c.strokeStyle = g; c.lineWidth = 3 + rnd() * 9; c.beginPath(); c.moveTo(x, y); c.lineTo(w / 2 + Math.cos(t + 0.05) * r1, w / 2 + Math.sin(t + 0.05) * r1); c.stroke(); }
@@ -249,7 +255,7 @@ export function decalTexture(kind: "bullet" | "dent" | "coffee"): THREE.CanvasTe
 		const g = c.createRadialGradient(m - 5, m - 6, 4, m, m, 52); g.addColorStop(0, "rgba(20,20,19,0.55)"); g.addColorStop(0.55, "rgba(40,39,36,0.3)"); g.addColorStop(0.8, "rgba(230,228,220,0.28)"); g.addColorStop(1, "rgba(230,228,220,0)"); c.fillStyle = g; c.fillRect(0, 0, size, size);
 		for (let i = 0; i < 7; i++) { const t = rnd() * 6.28; c.strokeStyle = "rgba(24,24,22,0.5)"; c.lineWidth = 1.5; c.beginPath(); c.moveTo(m + Math.cos(t) * 12, m + Math.sin(t) * 12); c.lineTo(m + Math.cos(t + 0.3) * 46, m + Math.sin(t + 0.3) * 46); c.stroke(); }
 	} else {
-		const drop = (x: number, y: number, r: number) => { c.beginPath(); for (let i = 0; i <= 40; i++) { const t = (i / 40) * 6.283; const q = r * (1 + 0.13 * Math.sin(t * 3 + 1) + 0.09 * Math.sin(t * 7 + 2)); c.lineTo(x + Math.cos(t) * q, y + Math.sin(t) * q); } c.closePath(); c.fillStyle = "rgba(48,25,10,0.62)"; c.fill(); c.strokeStyle = "rgba(30,14,5,0.55)"; c.lineWidth = 2; c.stroke(); };
+		const drop = (x: number, y: number, r: number) => { c.beginPath(); for (let i = 0; i <= 40; i++) { const t = (i / 40) * 6.283; const q = r * (1 + 0.13 * Math.sin(t * 3 + 1) + 0.09 * Math.sin(t * 7 + 2)); c.lineTo(x + Math.cos(t) * q, y + Math.sin(t) * q); } c.closePath(); c.fillStyle = "rgba(92,48,17,0.72)"; c.fill(); c.strokeStyle = "rgba(66,32,9,0.6)"; c.lineWidth = 2; c.stroke(); };
 		drop(m, m, 62);
 		for (let i = 0; i < 24; i++) { const t = rnd() * 6.28, d = 62 + rnd() * 54; drop(m + Math.cos(t) * d, m + Math.sin(t) * d, 1.5 + rnd() * 6); }
 	}
