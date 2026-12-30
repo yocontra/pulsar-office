@@ -88,6 +88,7 @@ export function tableGlass(carafes: Array<[number, number]>, tumblers: Array<[nu
 		mesh.computeBoundingSphere();
 		if (m === glass) { mesh.renderOrder = 2; mesh.userData.treatAsOpaque = true; } else mesh.castShadow = true;
 		mesh.receiveShadow = true;
+		mesh.userData.breaks = true;
 		meshes.push(mesh);
 	};
 	put(carafeGeometry(), glass, carafes, 0);

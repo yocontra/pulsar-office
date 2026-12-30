@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0 — 2026-12-30
+
+### Added
+- **Traced lighting**: a path tracer in the browser computes the light of every lamp, with traced reflections, soft contact shadows, self-shading on people, and an eye that adapts to each room.
+- **Power cut**: press `B`, or shoot three lamps, and the main breaker opens. Battery lamps light the way and go flat one after another. Only the lever at the far end of the corridor restores the power, and the outage log beside it keeps your times.
+- **Breakable things**: mugs, glasses, carafes and small objects on tables and shelves shatter. Shot lamps burst and leave broken glass.
+- **Voices and impacts**: people groan in their own voice when they are hit. The baseball bat has a wooden crack.
+- New materials, furniture, weapons, props and room acoustics. People have new skin, hair, eyes, gaze and captured motion.
+- A quality governor that removes effects when the machine is busy. It never lowers the resolution.
+
+### Changed
+- `B` only cuts the power. It no longer restores it.
+- Door signs share one design. A dot shows the state, and a red plate means that someone needs you.
+- The pneumatic tubes are one pipe network with glass bends and diverter boxes.
+
+### Fixed
+- A shot above a person's head no longer counts as a hit.
+- Furniture, plants, carts and people now stop the player.
+- Footsteps on carpet no longer sound like snow.
+- Bodies no longer pass through chairs.
+- Contact shadows cost 2 to 3 ms less per frame at 3440x1440.
+
 ## 0.2.0 — 2026-12-30
 
 - **Natural neural TTS (`wasm` `q8`)**: Switched Kokoro TTS worker exclusively to multi-threaded SIMD `wasm` `q8` (with `fp32` fallback), silence trimming, and cosine fades to eliminate WebGPU shader distortion; added an in-memory 32-entry PCM cache.

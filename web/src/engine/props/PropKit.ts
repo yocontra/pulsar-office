@@ -10,12 +10,14 @@ export class Batch {
 	private uv: number[] = [];
 	private col: number[] = [];
 	private idx: number[] = [];
+	/** Vertices and indices of each added part, so that one object can be taken out of the merged mesh later. */
+	readonly ranges: Array<{ from: number; to: number; start: number; end: number; color: number }> = [];
 	private readonly v = new THREE.Vector3();
 	private readonly n3 = new THREE.Matrix3();
 	private readonly c = new THREE.Color();
 
 	add(g: THREE.BufferGeometry, m: THREE.Matrix4 | null, color = 0xffffff, rect?: Rect): this {
-		const base = this.pos.length / 3;
+		const base = this.pos.length / 3, start = this.idx.length;
 		const p = g.attributes.position!, n = g.attributes.normal!, t = g.attributes.uv;
 		this.c.setHex(color);
 		if (m) this.n3.getNormalMatrix(m);
@@ -33,6 +35,7 @@ export class Batch {
 		const ix = g.index;
 		if (ix) for (let i = 0; i < ix.count; i++) this.idx.push(base + ix.getX(i));
 		else for (let i = 0; i < p.count; i++) this.idx.push(base + i);
+		this.ranges.push({ from: base, to: base + p.count, start, end: this.idx.length, color });
 		return this;
 	}
 

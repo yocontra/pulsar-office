@@ -2,6 +2,7 @@
  * Persistent small props that the player and the weapons can move. The office starts at rest, so the whole
  * system costs one integer compare per frame until something is touched.
  */
+import type { PropMaterial } from "../audio/synth.ts";
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
@@ -13,7 +14,7 @@ import { type Body, FIXED_DT, PropSolver, type SurfaceMaterial } from "./PropSol
 
 type XYZ = { x: number; y: number; z: number };
 export type DecalKind = "bullet" | "dent" | "coffee";
-export interface PropImpact { pos: XYZ; speed: number; material: SurfaceMaterial; kind: PropKind; broke: boolean }
+export interface PropImpact { pos: XYZ; speed: number; material: SurfaceMaterial; kind: PropKind; broke: boolean; sound?: PropMaterial }
 export interface PropRayResult { pos: XYZ; normal: XYZ; material: SurfaceMaterial; prop: PropKind | null; dist: number }
 export interface PropState {
 	zones: string[];
@@ -26,7 +27,7 @@ export interface PropState {
 export interface TerminalRig { setTerminalPose(deskKey: string, pose: THREE.Matrix4): void }
 
 const DECAL_CAP = 128;
-const LOOSE_CAP = { casing: 96, shard: 112, leaf: 48 } as const;
+const LOOSE_CAP = { casing: 96, shard: 260, leaf: 48 } as const;
 type LooseKind = keyof typeof LOOSE_CAP;
 const isLoose = (k: PropKind): k is LooseKind => k in LOOSE_CAP;
 /** Stacks farther than this (m) from a hit keep their pages. */
@@ -380,6 +381,24 @@ export class PropPhysics {
 			shard.wx = (this.rng() - 0.5) * 34; shard.wy = (this.rng() - 0.5) * 34; shard.wz = (this.rng() - 0.5) * 34;
 		}
 		this.onImpact?.({ pos: { x: b.x, y: b.y, z: b.z }, speed: Math.max(3, b.impact), material: "stone", kind: "mug", broke: true });
+	}
+
+	/** Throw the pieces of a thing that just broke. `push` is the direction of the blow. */
+	burst(box: THREE.Box3, colors: readonly number[], push: XYZ, sound: PropMaterial): void {
+		const s = box.getSize(new THREE.Vector3()), n = Math.min(16, 6 + Math.round((s.x * s.y + s.y * s.z + s.x * s.z) * 90));
+		for (let i = 0; i < n; i++) {
+			const at = { x: box.min.x + s.x * this.rng(), y: box.min.y + 0.01 + s.y * this.rng(), z: box.min.z + s.z * this.rng() };
+			const b = this.loose("shard", at, colors[Math.floor(this.rng() * colors.length)] ?? 0xffffff);
+			b.vx = push.x * span(this.rng, 0.4, 2.4) + (this.rng() - 0.5) * 2.2;
+			b.vz = push.z * span(this.rng, 0.4, 2.4) + (this.rng() - 0.5) * 2.2;
+			b.vy = 0.4 + this.rng() * 1.9;
+			b.wx = (this.rng() - 0.5) * 34; b.wy = (this.rng() - 0.5) * 34; b.wz = (this.rng() - 0.5) * 34;
+		}
+		if (sound === "glass") {
+			const h = this.solver.raycast((box.min.x + box.max.x) / 2, box.min.y + 0.03, (box.min.z + box.max.z) / 2, 0, -1, 0, 1.4, 0, true);
+			if (h) this.addDecal(h, { x: h.nx, y: h.ny, z: h.nz }, "coffee", 0.3, 0x8f9a9c);
+		}
+		this.onImpact?.({ pos: box.getCenter(new THREE.Vector3()), speed: 4.5, material: "stone", kind: "mug", broke: true, sound });
 	}
 
 	private loose(kind: LooseKind, at: XYZ, tint: number): Body {

@@ -8,11 +8,15 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
 import { DESK_HEIGHT, DOOR_HEIGHT, type AABB, type FloorLayout } from "../FloorLayout.ts";
 import { glassMaterial } from "./Glassware.ts";
+import type { PropMaterial } from "../audio/synth.ts";
+import { batchParts, type BreakPart } from "./Breakables.ts";
 import { buildRoomStories } from "./RoomStories.ts";
 import { Batch, buildGrimeAtlas, buildPrintAtlas, lathe, mat, type PrintAtlas, type Rect, tube, splitByRoom } from "./PropKit.ts";
 import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, CREDENZA_TOP_Y, LOBBY_BENCH, LOBBY_TABLE, pick, planProps, type PropPlan, RECEPTION_TOP_Y, type Rng, seeded, span, UMBRELLA_STAND } from "./PropPlan.ts";
 
 export interface SetDressing {
+	/** The parts of the merged meshes, for `Breakables`. */
+	breakParts: () => BreakPart[];
 	group: THREE.Group;
 	/** Hide with the ceilings in the overview. */
 	ceiling: THREE.Group;
@@ -493,9 +497,12 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	const paint = (roughness: number, metalness = 0) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness });
 	const grimeMat = new THREE.MeshStandardMaterial({ map: grime.texture, vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, roughness: 0.85 });
 	const rects = [layout.corridor, layout.lobby, ...layout.rooms, ...layout.conferenceRooms, layout.coffeeRoom, layout.bossOffice, layout.weaponsRoom];
+	/** Before the split by room. The pieces share its vertices, so a change here shows in all of them. */
+	const wholes = new Map<string, THREE.BufferGeometry>();
 	const mesh = (b: Batch, m: THREE.Material, name: string, parent: THREE.Group, shadow: boolean, split = true) => {
 		if (b.empty) return;
 		const whole = b.geometry();
+		wholes.set(name, whole);
 		disposables.push(m);
 		for (const g of split ? splitByRoom(whole, rects) : [whole]) {
 			const o = new THREE.Mesh(g, m);
@@ -536,8 +543,17 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	mesh(cMetal, metalMat, "CeilingMetal", ceiling, false);
 	mesh(cDecal, grimeMat, "CeilingGrime", ceiling, false);
 
+	const partsOf = (name: string, b: Batch, material: PropMaterial, flat = false): BreakPart[] => {
+		const g = wholes.get(name);
+		return g ? batchParts(g, b.ranges, material, flat) : [];
+	};
+	const breakParts = () => [
+		...partsOf("Matte", matte, "plastic"), ...partsOf("Satin", satin, "ceramic"), ...partsOf("Metal", metal, "metal"),
+		...partsOf("Walnut", walnut, "wood"), ...partsOf("Glass", pane, "glass"), ...partsOf("Print", print, "paper", true),
+	];
+
 	return {
-		group, ceiling, atlas, plan, setTerminalPose,
+		group, ceiling, atlas, plan, setTerminalPose, breakParts,
 		colliders: plan.colliders,
 		update: () => {},
 		dispose: () => { for (const d of disposables) d.dispose(); group.clear(); },

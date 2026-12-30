@@ -53,6 +53,7 @@ import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
+import { Breakables, type BreakPart, instanceParts } from "./props/Breakables.ts";
 import { solidBoxes } from "./SolidMap.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
@@ -103,7 +104,7 @@ export interface EngineStats {
 const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "metal">> = {
 	mug: "ceramic", shard: "ceramic", paper: "paper", leaf: "paper", bin: "metal", stool: "metal", stapler: "metal", casing: "metal",
 };
-const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
+const propSound = (e: PropImpact) => e.sound ?? PROP_SOUND[e.kind] ?? "plastic";
 
 /** Incident light (see `GlobalIllumination.meter`) that needs no correction: the corridor. */
 const METER_REFERENCE = 1.8;
@@ -158,6 +159,9 @@ export class OfficeEngine {
 	private emergencyMat: THREE.MeshStandardMaterial | null = null;
 	private emergencyIds: string[] = [];
 	private solids: AABB[] = [];
+	private breakables: Breakables | null = null;
+	/** What the player broke stays broken when the floor is rebuilt. */
+	private readonly smashed = new Set<string>();
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -739,6 +743,13 @@ export class OfficeEngine {
 		if (propState) this.props.restoreState(propState);
 		this.props.onImpact = (e) => this.audio.playImpact(e.pos, e.speed, propSound(e));
 		this.scene.add(this.dressing.group, this.props.group);
+		const glasses: BreakPart[] = [];
+		this.arch.group.updateMatrixWorld(true);
+		this.arch.group.traverse((o) => {
+			const m = o as THREE.InstancedMesh;
+			if (m.isInstancedMesh && m.userData.breaks) glasses.push(...instanceParts(m, "glass", 0xdfeae8));
+		});
+		this.breakables = new Breakables([...this.dressing.breakParts(), ...glasses], this.smashed);
 		if (this.overviewActive) {
 			this.arch.setCeilingsVisible(false);
 			this.dressing.ceiling.visible = false;
@@ -1416,8 +1427,17 @@ export class OfficeEngine {
 
 		// Impulse in N s: an 8 g bullet at 350 m/s, a 0.9 kg bat at 12 m/s, a saw stroke.
 		const reach = bestHitPos ? bestDist : eq === "gun" ? 40 : eq === "bat" ? 1.7 : 1.3;
-		this.props?.applyImpulseRay(origin, fwd, reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
-		if (eq === "gun" && !bestHitPos) {
+		const clear = Math.min(reach, this.distanceToWall(origin, fwd, reach) + 0.12);
+		const thing = eq === "gun" ? this.breakables?.raycast(origin, fwd, clear) : null;
+		const first = this.props?.applyImpulseRay(origin, fwd, thing ? thing.dist : reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
+		// A bullet breaks the first thing it meets; a swing clears what stands in its way.
+		const targets = eq === "gun" ? (thing && !(first && first.dist < thing.dist - 0.06) ? [thing.object] : []) : (this.breakables?.sweep(origin, fwd, clear, eq === "bat" ? 0.24 : 0.14).slice(0, heavy ? 6 : 3) ?? []);
+		for (const o of targets) {
+			this.breakables!.smash(o);
+			this.props?.burst(o.box, [...new Set(o.parts.map((p) => p.color))], fwd, o.material);
+			if (eq === "gun") { bestId = null; bestHitPos = null; }
+		}
+		if (eq === "gun" && !bestHitPos && !targets.length) {
 			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
 			if (lamp) this.weapons.breakLamp(lamp, origin, fwd);
 			if (lamp && this.power?.isPowered && ++this.lampsShot >= TRIP_AFTER && this.tripIn === null) this.tripIn = 0.7;

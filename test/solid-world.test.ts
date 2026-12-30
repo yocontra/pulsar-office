@@ -1,0 +1,73 @@
+import { describe, expect, it } from "bun:test";
+import * as THREE from "three";
+import { rayCapsule } from "../web/src/engine/rayCapsule.ts";
+import { solidBoxes } from "../web/src/engine/SolidMap.ts";
+import { OCC_CELLS, OCC_PER_CELL, OccluderGrid } from "../web/src/engine/gi/OccluderGrid.ts";
+import { footstep } from "../web/src/engine/audio/synth.ts";
+
+const v = (x: number, y: number, z: number) => ({ x, y, z });
+
+describe("bullets", () => {
+	const hit = (y: number) => rayCapsule(v(0, y, 5), v(0, 0, -1), v(0, 1.2, 0), v(0, 1.3, 0), 0.1);
+	it("hit inside the radius, at the surface, and miss above it", () => {
+		expect(hit(1.25)?.t).toBeCloseTo(4.9, 3);
+		expect(hit(1.39)).not.toBeNull();
+		expect(hit(1.41)).toBeNull();
+		expect(hit(1.09)).toBeNull();
+	});
+	it("do not hit what is behind", () => expect(rayCapsule(v(0, 1.25, 5), v(0, 0, 1), v(0, 1.2, 0), v(0, 1.3, 0), 0.1)).toBeNull());
+	it("hit a capsule end-on", () => expect(rayCapsule(v(0, 0, 5), v(0, 0, -1), v(0, 0, 1), v(0, 0, 0), 0.1)).not.toBeNull());
+});
+
+describe("solid world", () => {
+	const box = (w: number, h: number, d: number, x: number, y: number, z: number, mat = new THREE.MeshBasicMaterial()) => {
+		const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+		m.position.set(x, y, z);
+		return m;
+	};
+	const bounds = { minX: -5, maxX: 5, minZ: -5, maxZ: 5 };
+	const solidAt = (boxes: ReturnType<typeof solidBoxes>, x: number, z: number, r = 0.36) =>
+		boxes.some((b) => Math.hypot(x - Math.max(b.minX, Math.min(x, b.maxX)), z - Math.max(b.minZ, Math.min(z, b.maxZ))) < r);
+	it("stops a body at a cabinet, not at a rug, a sign or a decal", () => {
+		const g = new THREE.Group();
+		g.add(box(1, 1.2, 0.5, 2, 0.6, 0), box(2, 0.02, 2, -3, 0.01, 0), box(0.6, 0.3, 0.1, -3, 2.4, 3), box(1, 1, 0.01, -3, 1, -3, new THREE.MeshBasicMaterial({ depthWrite: false })));
+		const b = solidBoxes([g], bounds, [], []);
+		expect(solidAt(b, 2, 0.4)).toBe(true);
+		expect(solidAt(b, 2, 0.75)).toBe(false);
+		for (const [x, z] of [[-3, 0], [-3, 3], [-3, -3]] as const) expect(solidAt(b, x, z)).toBe(false);
+	});
+	it("keeps a doorway open", () => {
+		const g = new THREE.Group();
+		g.add(box(4, 2, 0.1, 0, 1, 0));
+		expect(solidAt(solidBoxes([g], bounds, [{ minX: -0.6, maxX: 0.6, minZ: -0.7, maxZ: 0.7 }], []), 0, 0)).toBe(false);
+	});
+});
+
+describe("contact shadow cells", () => {
+	it("list the box near by and nothing far away", () => {
+		const g = new OccluderGrid();
+		g.fill([{ x: 1, y: 0, z: 1, w: 1 }], 1, 0, 0);
+		const first = (x: number, z: number) => g.bytes[(Math.floor((z - g.origin.y) * 2) * OCC_CELLS + Math.floor((x - g.origin.x) * 2)) * OCC_PER_CELL];
+		expect(first(1.2, 1.2)).toBe(0);
+		expect(first(5, 5)).toBe(255);
+	});
+	it("keep the strongest boxes when a cell is full", () => {
+		const g = new OccluderGrid(), many = Array.from({ length: 40 }, (_, i) => ({ x: i < 39 ? 3 : 0.2, y: 0, z: 0.2, w: 16 }));
+		g.fill(many, 40, 0, 0);
+		const at = (Math.floor((0.2 - g.origin.y) * 2) * OCC_CELLS + Math.floor((0.2 - g.origin.x) * 2)) * OCC_PER_CELL;
+		expect([...g.bytes.slice(at, at + OCC_PER_CELL)]).toContain(39);
+	});
+});
+
+describe("carpet steps", () => {
+	it("are dull: hiss stays well under the thud, or it sounds like snow", () => {
+		for (const part of ["heel", "toe"] as const) {
+			const sr = 48000, x = footstep("carpet", part, sr, 1000);
+			// One-pole split at 1.2 kHz.
+			let lp = 0, lo = 0, hi = 0;
+			const k = 1 - Math.exp((-2 * Math.PI * 1200) / sr);
+			for (const s of x) { lp += (s - lp) * k; lo += lp * lp; hi += (s - lp) ** 2; }
+			expect(10 * Math.log10(hi / lo)).toBeLessThan(-9);
+		}
+	});
+});
