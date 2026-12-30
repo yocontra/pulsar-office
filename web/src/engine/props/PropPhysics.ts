@@ -32,6 +32,8 @@ const MAX_KICK = 8.5;
 const PLAYER_R = 0.3;
 /** Mass (kg) above which a shake moves a prop less than its neighbours. */
 const SHAKE_MASS = 3;
+/** How far (m) the cables let a terminal slide. */
+const CABLE = 0.11;
 /** Somebody straightens a terminal this long (s) after it stopped, when the player is not near. */
 const TIDY_AFTER = 20;
 const TIDY_DISTANCE = 6;
@@ -301,9 +303,20 @@ export class PropPhysics {
 	private strike(b: Body, dir: XYZ, strength: number, x: number, y: number, z: number, bullet: boolean): void {
 		this.solver.wake(b);
 		const l = 1 / (Math.hypot(dir.x, dir.y, dir.z) || 1);
-		const j = Math.min(strength, b.mass * MAX_KICK) * l;
+		const j = Math.min(strength, b.mass * MAX_KICK, b.type === "terminal" ? b.mass * this.slack(b, dir) : Infinity) * l;
 		b.impulseAt(dir.x * j, dir.y * j, dir.z * j, x, y, z);
 		if (b.type === "mug" && (bullet || (j / l) * b.invMass > 6.5)) this.shatter(b);
+	}
+
+	/** The cables hold a terminal: the largest speed along `dir` that friction still stops within CABLE metres from home. */
+	private slack(b: Body, dir: XYZ): number {
+		const home = this.planned.get(b.key);
+		const flat = Math.hypot(dir.x, dir.z);
+		if (!home || flat < 1e-4) return MAX_KICK;
+		const ux = dir.x / flat, uz = dir.z / flat, ox = b.x - home.x, oz = b.z - home.z;
+		const along = ox * ux + oz * uz, side2 = Math.max(0, ox * ox + oz * oz - along * along);
+		const left = Math.sqrt(Math.max(0, CABLE * CABLE - side2)) - along;
+		return Math.max(0, Math.sqrt(2 * b.friction * 9.81 * Math.max(0, left)) - Math.max(0, b.vx * ux + b.vz * uz));
 	}
 
 	private spill(b: Body): void {
