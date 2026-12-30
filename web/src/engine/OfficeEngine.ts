@@ -287,11 +287,13 @@ export class OfficeEngine {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
 			n8aoPass.configuration.aoRadius = this.gi ? 0.55 : 1.45;
 			n8aoPass.configuration.distanceFalloff = 0.9;
-			n8aoPass.configuration.intensity = this.gi ? 1.6 : 3.35;
+			n8aoPass.configuration.intensity = this.gi ? 1.1 : 3.35;
 			n8aoPass.configuration.halfRes = true; // Allowed by bar.md for AO
 			n8aoPass.configuration.aoSamples = 8;
 			n8aoPass.configuration.denoiseSamples = 4;
 			n8aoPass.configuration.gammaCorrection = false;
+			// By default the pass finds glass in the scene, and then walks the scene three times and draws all glass twice more per frame.
+			(n8aoPass.configuration as unknown as { transparencyAware: boolean }).transparencyAware = false;
 			this.composer.addPass(n8aoPass);
 		} catch (err) {
 			console.warn("[office] N8AO disabled:", err);
@@ -751,7 +753,7 @@ export class OfficeEngine {
 				// A dark lens body: what the eye sees is the light, which the shader adds.
 				if (m?.userData?.giEmitter) m.color.setHex(0x222222);
 			});
-			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[]);
+			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[], this.arch.group.userData.pictureLamps);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
 			this.buildEmergencyLenses(traced);
@@ -789,7 +791,8 @@ export class OfficeEngine {
 		this.hasLoadedWorld = true;
 		this.culling = new RoomCulling(layout);
 		for (const part of [this.arch, this.dressing, this.workstations]) if (part) this.culling.addStatic(part.group);
-		this.culling.setMovers(this.characters.group.children);
+		const people = this.characters.group;
+		this.culling.setMovers([people, ...people.children.filter((o) => o.name === "ConferenceSubagents")]);
 
 		this.tubes = buildPneumaticTubes(layout, maxAniso);
 		this.scene.add(this.tubes.group);
@@ -1471,6 +1474,8 @@ export class OfficeEngine {
 		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
 		// The traced light of each door sign goes out with the sign itself.
 		for (const r of this.layout?.rooms ?? []) this.gi?.setLight(`sign/${r.id}`, level);
+		const pictures = (this.arch?.group.userData.pictureLamps ?? []) as unknown[];
+		pictures.forEach((_, i) => this.gi?.setLight(`sign/picture-${i}`, level));
 	}
 
 	private onPowerEvent(e: PowerEvent): void {
@@ -1575,8 +1580,8 @@ export class OfficeEngine {
 			if (!(p instanceof N8AOPostPass)) continue;
 			p.enabled = !(bits & 8);
 			p.configuration.halfRes = !(bits & 1024);
-			(p.configuration as unknown as { denoiseIterations: number }).denoiseIterations = bits & 16384 ? 1 : 2;
-		}
+			Object.assign(p.configuration, { denoiseIterations: bits & 16384 ? 1 : 2, transparencyAware: Boolean(bits & 32768) });
+					}
 		if (this.dressing) this.dressing.group.visible = !(bits & 16);
 		if (this.characters) this.characters.group.visible = !(bits & 32);
 		if (this.arch) this.arch.group.visible = !(bits & 64);

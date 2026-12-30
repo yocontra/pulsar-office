@@ -27,6 +27,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+`dist/web/models/motion.bin` holds walk, run, stand, talk, cup and seated motion capture loops from the same library (`Assets/Animations`: `m_`/`f_` `walk_neutral`, `run_neutral`, `idle_neutral_01`, `gestic_talk_neutral_01`, `drink_idle`, `sit_table_idle_neutral_01`), converted by `scripts/blender/bake_motion.py`. Same copyright holder and MIT License: Copyright (c) 2020 Microsoft.
+
 ## Poly Haven (CC0 1.0)
 The bundled PBR surface texture maps and indoor environment HDRI (`dist/web/textures/`) are sourced from [Poly Haven](https://polyhaven.com/) under CC0 1.0 Universal (public domain).
 
@@ -37,6 +39,9 @@ Three models are reduced versions of Poly Haven models, also CC0 1.0 (see `asset
 
 ## ambientCG (CC0 1.0)
 The surface maps `dist/web/textures/surfaces/carpet.jpg` and `terrazzo.jpg` are derived from the scans [Carpet012](https://ambientcg.com/view?id=Carpet012) and [Terrazzo013](https://ambientcg.com/view?id=Terrazzo013) by [ambientCG](https://ambientcg.com/) under CC0 1.0 Universal (public domain). The other maps in that folder are procedural and made for this project.
+
+## MakeHuman (CC0 1.0)
+The first-person hand in `dist/web/models/fp-hands.glb` is derived from the base mesh, body targets and default rig of [MakeHuman](https://github.com/makehumancommunity/makehuman), and its nail mask from [MPFB](https://github.com/makehumancommunity/mpfb2). The MakeHuman project released these assets under CC0 1.0 Universal (public domain). The skin maps, the shirt cuff and the sleeve in that file are made for this project.
 
 ## Three.js Draco Decoder (Apache 2.0)
 The local Draco WebAssembly decoder files (`dist/web/draco/`) come from `three/examples/jsm/libs/draco` (Google Draco, Apache License 2.0).

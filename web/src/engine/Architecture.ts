@@ -365,7 +365,7 @@ export function buildArchitecture(
 	// --- Shared Severance PBR Materials ---
 	const surf = assets.textures.surfaces;
 	const albedo = (kind: SurfaceAlbedoKind) => new THREE.Color().setRGB(...SURFACE_ALBEDO[kind], THREE.LinearSRGBColorSpace);
-	const wallMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("wall"), roughness: 0.62 }), "wall", surf);
+	const wallMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("wall"), roughness: 0.42 }), "wall", surf);
 	const corrCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("corridorCarpet"), roughness: 0.97 }), "carpetTile", surf);
 	const roomCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("roomCarpet"), roughness: 0.97 }), "carpetTile", surf);
 	const terrazzoMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("terrazzo"), roughness: 0.2 }), "terrazzo", surf);
@@ -552,7 +552,8 @@ export function buildArchitecture(
 			const first = Math.max(0, Math.round((n - (count - 1) * pitch - span) / 2));
 			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
 		};
-		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
+		// One lamp, then two dark bays: the walls go from bright to dim and back, as in a real corridor.
+		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2).filter((_, i) => i % 3 === 1);
 		const xs = kind === "corridor" ? [nx / 2 - 1] : starts(nx, spanX, 5);
 		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
 		for (const ix of xs) {
@@ -1794,6 +1795,9 @@ export function buildArchitecture(
 	const loadedArtTextures = new Map<string, THREE.Texture>();
 	const loadingArtUrls = new Set<string>();
 
+	/** The brass lamps over the paintings. The light tracer reads them, so they light the canvas and the wall for real. */
+	const pictureLamps: Array<{ x: number; y: number; z: number; halfX: number; halfZ: number }> = [];
+	(group.userData as Record<string, unknown>).pictureLamps = pictureLamps;
 	const mountPainting = (
 		pos: { x: number; y: number; z: number },
 		yaw: number,
@@ -1817,6 +1821,8 @@ export function buildArchitecture(
 		art.position.z = 0.028;
 		pGroup.add(art);
 		group.add(pGroup);
+		const px = Math.sin(yaw), pz = Math.cos(yaw);
+		pictureLamps.push({ x: pos.x + px * 0.17, y: pos.y + h / 2 + 0.12, z: pos.z + pz * 0.17, halfX: Math.abs(pz) * w * 0.28 + 0.015, halfZ: Math.abs(px) * w * 0.28 + 0.015 });
 		if (roomId) {
 			const list = roomArtSlots.get(roomId) ?? [];
 			list.push({

@@ -19,6 +19,8 @@ interface Foot {
 	prevToe: THREE.Vector3;
 	/** Remaining part of a corrective step, 1..0. */
 	step: number;
+	/** Offset in metres when the current corrective step began. */
+	from: number;
 	planted: boolean;
 }
 interface Arm {
@@ -58,7 +60,7 @@ const X = new THREE.Vector3(1, 0, 0);
 const KEY_TIP_Y = 0.822;
 const KEY_ROW_Z = 0.484;
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
-const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out; };
+const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out.normalize(); };
 
 /** Two bone IK that keeps the current bend plane and the world rotation of the end bone. */
 function reach(limb: Limb, target: THREE.Vector3): void {
@@ -128,6 +130,8 @@ export interface BodyInput {
 	typing: boolean;
 	/** Close enough for planted feet to matter. */
 	near: boolean;
+	/** The clip has no free arm motion: swing the arms here. */
+	swing: boolean;
 	/** A cup in the right hand, and 0..1 on its way to the mouth. */
 	cup: boolean;
 	sip: number;
@@ -145,6 +149,7 @@ export class BodyRig {
 	private shiftTarget = 0;
 	private shiftTimer: number;
 	private free = 0;
+	private held = 0;
 	private keys = 0;
 	private readonly layers: Array<{ bone: THREE.Bone; clean: THREE.Quaternion }> = [];
 	private readonly pelvis: THREE.Bone;
@@ -176,7 +181,7 @@ export class BodyRig {
 			this.feet.push({
 				limb: { a: g(`${s}_thigh`), b: g(`${s}_calf`), c: g(`${s}_foot`) }, toe: g(`${s}_toe0`),
 				restAnkle: modelP(g(`${s}_foot`)).y, restToe: modelP(g(`${s}_toe0`)).y,
-				off: new THREE.Vector3(), prevAnkle: new THREE.Vector3(), prevToe: new THREE.Vector3(), step: 0, planted: false,
+				off: new THREE.Vector3(), prevAnkle: new THREE.Vector3(), prevToe: new THREE.Vector3(), step: 0, from: 0, planted: false,
 			});
 			const up = g(`${s}_upperarm`);
 			const fore = g(`${s}_forearm`);
@@ -364,10 +369,15 @@ export class BodyRig {
 		}
 
 		this.cupHeld += ((input.cup ? 1 : 0) - this.cupHeld) * (1 - Math.exp(-dt * 6));
-		const wantFree = input.moving && !input.carrying ? 1 : 0;
+		const wantFree = input.swing && input.moving && !input.carrying ? 1 : 0;
 		this.free += (wantFree - this.free) * (1 - Math.exp(-dt * 7));
 		if (this.free > 0.01) this.swingArms(input.sprinting);
-		else if (input.holdHands) for (const arm of this.arms) reach(arm.limb, arm.want);
+		// The hands travel to the keys or the table; they do not snap there.
+		this.held = input.holdHands ? Math.min(1, this.held + dt / 0.35) : 0;
+		if (this.free <= 0.01 && this.held > 0) {
+			const k = this.held * this.held * (3 - 2 * this.held);
+			for (const arm of this.arms) reach(arm.limb, T.setFromMatrixPosition(arm.limb.c.matrixWorld).lerp(arm.want, k));
+		}
 		if (this.cupHeld > 0.01) this.holdCup(input, modelRoot);
 
 		for (const arm of this.arms) {
@@ -425,7 +435,7 @@ export class BodyRig {
 				f.off.set(0, 0, 0);
 				f.step = 0;
 			}
-			const contact = Math.min(ankleUp, toeUp) < (input.moving ? 0.016 : 0.05);
+			const contact = Math.min(ankleUp, toeUp) < (input.moving ? (f.planted ? 0.02 : 0.016) : 0.05);
 			if (contact && f.planted && !jumped && f.step <= 0) {
 				// Cancel the travel of the lower point: heel first, then the ball of the foot.
 				const heel = ankleUp < toeUp;
@@ -439,21 +449,22 @@ export class BodyRig {
 			f.prevToe.copy(B);
 			const reachNow = Math.hypot(f.off.x, f.off.z);
 			let lift = 0;
-			if (input.moving) {
-				if (!contact) f.off.multiplyScalar(Math.exp(-dt * 13));
-				if (reachNow > 0.24) f.off.multiplyScalar(0.24 / reachNow);
-			} else {
-				if (f.step <= 0 && reachNow > (input.seated ? 0.12 : 0.085) && other.step <= 0) f.step = 1;
-				if (f.step > 0) {
-					// A short real step brings the foot back under the hip.
-					const before = f.step;
-					f.step = Math.max(0, f.step - dt / 0.3);
-					const s = (x: number) => x * x * (3 - 2 * x);
-					f.off.multiplyScalar(s(f.step) / Math.max(1e-4, s(before)));
-					lift = Math.sin(Math.PI * f.step) * (input.seated ? 0.022 : 0.045);
-				} else if (reachNow > 0.3) f.off.multiplyScalar(0.3 / reachNow);
+			// A foot that must catch up with the body lifts and steps. It never slides along the floor.
+			const slack = input.moving ? 0.16 : input.seated ? 0.12 : 0.085;
+			if (f.step <= 0 && reachNow > 0.0015 && (input.moving && !contact || reachNow > slack && other.step <= 0 || reachNow > 0.3)) {
+				f.step = 1;
+				f.from = reachNow;
 			}
-			if (reachNow < 0.0015 && lift === 0) continue;
+			if (f.step > 0) {
+				const before = f.step;
+				f.step = Math.max(0, f.step - dt / (input.moving ? 0.22 : 0.3));
+				const s = (x: number) => x * x * (3 - 2 * x);
+				f.off.multiplyScalar(s(f.step) / Math.max(1e-4, s(before)));
+				lift = Math.sin(Math.PI * f.step) * (input.seated ? 0.022 : Math.min(input.moving ? 0.07 : 0.045, f.from * 0.45));
+			}
+			// Blended poses can put a sole under the floor: bring it back up.
+			lift += clamp(-Math.min(ankleUp, toeUp), 0, 0.2);
+			if (reachNow < 0.0015 && lift < 0.001) continue;
 			reach(f.limb, T.copy(A).add(f.off).setY(A.y + lift));
 		}
 	}

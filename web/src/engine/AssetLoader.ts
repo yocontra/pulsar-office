@@ -113,6 +113,14 @@ export async function loadOfficeAssets(
 					m.castShadow = true;
 					m.receiveShadow = true;
 					paintDeskFrame(m.material);
+					// One transmissive material in view makes three.js draw the whole scene twice. Tinted, half-clear glass looks the same here.
+					const glass = m.material as THREE.MeshPhysicalMaterial;
+					if (glass.transmission > 0) {
+						glass.transmission = 0;
+						glass.thickness = 0;
+						glass.transparent = true;
+						glass.opacity = 0.82;
+					}
 				}
 			});
 			tick(rel);
