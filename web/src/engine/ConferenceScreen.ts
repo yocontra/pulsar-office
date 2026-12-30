@@ -356,6 +356,20 @@ const urgency = (m: WorkMetric) => (m.status === "bad" ? 0 : m.status === "warn"
 const valueOf = (m: WorkMetric) => `${urgency(m) < 2 ? "! " : ""}${clean(m.value)}`;
 const trendOf = (m: WorkMetric) => (Array.isArray(m.trend) ? m.trend : []).filter((v) => Number.isFinite(v)).slice(-24);
 
+/** Whole words only: a label with no room for its first word is left out. */
+const labelText = (p: Pen, m: WorkMetric, max: number): string => {
+	const label = clean(m.label).toUpperCase(), measure = p.measure(S);
+	return measure(`${label.split(" ")[0]}…`) <= max || measure(label) <= max ? fitText(label, max, measure) : "";
+};
+/** A number that loses digits is a different number, so a long value gets smaller type and then the full width. */
+function valueText(p: Pen, m: WorkMetric, sizes: number[], max: number, full: number): [string, number] {
+	const value = valueOf(m);
+	const size = sizes.find((z) => p.measure(z, true)(value) <= max) ?? S;
+	const measure = p.measure(size, true);
+	const first = `${urgency(m) < 2 ? "! " : ""}${clean(m.value).split(" ")[0]}…`;
+	return [fitText(value, measure(first) <= max ? max : full, measure), size];
+}
+
 /** The rail: label above value with the trend at the right. When cells are low, one line each, alarms first. */
 function metricList(p: Pen, metrics: WorkMetric[], x: number, w: number, y0: number, y1: number, topRule: boolean): void {
 	const room = y1 - y0;
@@ -369,8 +383,8 @@ function metricList(p: Pen, metrics: WorkMetric[], x: number, w: number, y0: num
 		if (i || topRule) p.rule(x, top - 1, w);
 		if (!roomy) {
 			const y = top + (cell - cap(S)) / 2;
-			const vw = p.text(fitText(valueOf(m), w * 0.7, p.measure(S, true)), x + w, y, S, toneOf(m), { bold: true, right: true });
-			p.text(fitText(clean(m.label).toUpperCase(), w - vw - 20, p.measure(S)), x, y, S, INK.dim);
+			const vw = p.text(valueText(p, m, [S], w * 0.7, w)[0], x + w, y, S, toneOf(m), { bold: true, right: true });
+			p.text(labelText(p, m, w - vw - 20), x, y, S, INK.dim);
 			return;
 		}
 		const low = cell > 100 ? 18 : 13;
@@ -378,8 +392,9 @@ function metricList(p: Pen, metrics: WorkMetric[], x: number, w: number, y0: num
 		const y = cell > 120 ? top + PAD : top + (cell - block) / 2;
 		const delta = fitText(m.delta, w * 0.4, p.measure(S));
 		const dw = delta ? p.text(delta, x + w, y, S, INK.green, { right: true }) : 0;
-		p.text(fitText(clean(m.label).toUpperCase(), w - dw - 20, p.measure(S)), x, y, S, INK.dim);
-		const vw = p.text(fitText(valueOf(m), w, p.measure(M, true)), x, y + block - cap(M), M, toneOf(m), { bold: true });
+		p.text(labelText(p, m, w - dw - 20), x, y, S, INK.dim);
+		const [value, size] = valueText(p, m, [M, S], w, w);
+		const vw = p.text(value, x, y + block - cap(size), size, toneOf(m), { bold: true });
 		const trend = trendOf(m);
 		const tw = Math.min(140, w - vw - 28);
 		if (trend.length > 2 && tw > 60) trendLine(p, trend, x + w - tw, y + block - cap(M), tw, cap(M));
@@ -401,11 +416,10 @@ function metricColumns(p: Pen, metrics: WorkMetric[], w: number, y0: number, y1:
 		if (row) p.rule(x, top - PAD, cw);
 		const delta = fitText(m.delta, cw * 0.4, p.measure(S));
 		const dw = delta ? p.text(delta, x + cw, top, S, INK.green, { right: true }) : 0;
-		p.text(fitText(clean(m.label).toUpperCase(), cw - dw - 20, p.measure(S)), x, top, S, INK.dim);
-		const value = valueOf(m);
-		const size = p.measure(L, true)(value) <= cw ? L : M;
+		p.text(labelText(p, m, cw - dw - 20), x, top, S, INK.dim);
+		const [value, size] = valueText(p, m, [L, M, S], cw, cw);
 		const vy = top + cap(S) + 26;
-		p.text(fitText(value, cw, p.measure(size, true)), x, vy, size, toneOf(m), { bold: true });
+		p.text(value, x, vy, size, toneOf(m), { bold: true });
 		const trend = trendOf(m);
 		const ty = vy + cap(L) + 32;
 		const th = Math.min(110, y0 + (row + 1) * cell - PAD - ty);
