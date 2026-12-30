@@ -43,9 +43,10 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
-import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
+import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
+import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
@@ -1442,23 +1443,38 @@ export class OfficeEngine {
 	}
 
 	/** Spheres for the soft contact shadows of everybody near the camera. */
-	private collectOccluders(): Array<[number, number, number, number]> {
-		const out: Array<[number, number, number, number]> = [];
+	/** People, chairs and loose things near the player, as boxes that take light away from what they stand on. */
+	private collectOccluders(): OccluderBox[] {
+		const out: OccluderBox[] = [];
 		const px = this.player.pos.x;
 		const pz = this.player.pos.z;
-		const people = this.getAgentPositions()
-			.map((a) => ({ a, d: Math.hypot(a.x - px, a.z - pz) }))
-			.filter((e) => e.d < 14)
-			.sort((l, r) => l.d - r.d)
-			.slice(0, 8);
-		for (const { a } of people) {
+		const near = <T>(list: Iterable<T>, at: (t: T) => { x: number; z: number }, reach: number, max: number): T[] => {
+			const found: Array<{ t: T; d: number }> = [];
+			for (const t of list) {
+				const p = at(t);
+				const d = Math.hypot(p.x - px, p.z - pz);
+				if (d < reach) found.push({ t, d });
+			}
+			return found.sort((l, r) => l.d - r.d).slice(0, max).map((e) => e.t);
+		};
+		for (const a of near(this.getAgentPositions(), (p) => p, 14, 5)) {
 			const head = this.getAgentHeadPos(a.agentId);
 			if (!head) continue;
-			const { x: hx, y: hy, z: hz } = head;
-			const mid = (k: number): [number, number, number] => [a.x + (hx - a.x) * k, hy * k, a.z + (hz - a.z) * k];
-			out.push([hx, hy, hz, 0.12], [...mid(0.76), 0.2], [...mid(0.55), 0.19], [...mid(0.3), 0.14], [...mid(0.1), 0.12]);
+			const part = (k: number, r: number) => out.push([a.x + (head.x - a.x) * k, head.y * k, a.z + (head.z - a.z) * k, r, r, r]);
+			part(1, 0.105);
+			part(0.76, 0.175);
+			part(0.55, 0.17);
+			part(0.3, 0.125);
+			part(0.1, 0.105);
 		}
-		return out.slice(0, 48);
+		// Office chair: seat, and the five-star base close to the carpet.
+		for (const d of near(this.layout?.desksByKey.values() ?? [], (s) => s.seatPos, 9, 5)) {
+			const { x, z } = d.seatPos;
+			out.push([x, 0.46, z, 0.23, 0.04, 0.23], [x, 0.07, z, 0.2, 0.03, 0.2]);
+		}
+		out.push([LOBBY_BENCH.x, LOBBY_BENCH.seatY - 0.06, LOBBY_BENCH.z, LOBBY_BENCH.halfX, 0.06, LOBBY_BENCH.halfZ]);
+		for (const b of near(this.props?.occluders() ?? [], (p) => ({ x: p[0], z: p[2] }), 6, 64 - out.length)) out.push(b);
+		return out;
 	}
 
 	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
