@@ -42,6 +42,8 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
+import { buildGiScene } from "./gi/GiScene.ts";
+import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
@@ -101,6 +103,9 @@ export class OfficeEngine {
 	private tubes: PneumaticTubeSystem | null = null;
 	private peerSystem: MultiplayerPeerSystem | null = null;
 	private weapons: WeaponSystem;
+	/** Path-traced lighting. Null on GPUs without float render targets, which keep the simple light rig. */
+	private gi: GlobalIllumination | null = null;
+	private giWarmup = 0;
 	private hemiLight: THREE.HemisphereLight | null = null;
 	private readonly tmpSkyColor = new THREE.Color();
 	private dynamicKeyLights: THREE.DirectionalLight[] = [];
@@ -190,6 +195,11 @@ export class OfficeEngine {
 		this.renderer.domElement.className = "office-canvas";
 		container.appendChild(this.renderer.domElement);
 
+		if (GlobalIllumination.supported(this.renderer)) {
+			installGiMaterials();
+			this.gi = new GlobalIllumination(this.renderer);
+		}
+
 		this.scene = new THREE.Scene();
 		this.scene.background = new THREE.Color(0xd9e1dd);
 		// Subtle clinical interior air depth haze
@@ -221,9 +231,9 @@ export class OfficeEngine {
 
 		try {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
-			n8aoPass.configuration.aoRadius = 1.45;
+			n8aoPass.configuration.aoRadius = this.gi ? 0.55 : 1.45;
 			n8aoPass.configuration.distanceFalloff = 0.9;
-			n8aoPass.configuration.intensity = 3.35;
+			n8aoPass.configuration.intensity = this.gi ? 1.6 : 3.35;
 			n8aoPass.configuration.halfRes = true; // Allowed by bar.md for AO
 			n8aoPass.configuration.aoSamples = 8;
 			n8aoPass.configuration.denoiseSamples = 4;
@@ -239,7 +249,7 @@ export class OfficeEngine {
 			intensity: 0.16,
 			mipmapBlur: true,
 		});
-		const tone = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
+		const tone = new ToneMappingEffect({ mode: this.gi ? ToneMappingMode.AGX : ToneMappingMode.ACES_FILMIC });
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
 		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
@@ -255,6 +265,15 @@ export class OfficeEngine {
 		);
 		this.composer.addPass(new EffectPass(this.camera, new FXAAEffect()));
 
+		if (!this.gi) this.addFallbackLights();
+
+		this.resizeObserver = new ResizeObserver(() => this.handleResize());
+		this.resizeObserver.observe(container);
+		window.addEventListener("resize", this.handleResize);
+	}
+
+	/** Hemisphere, directional and point light rig for devices that cannot run the path tracer. */
+	private addFallbackLights(): void {
 		// Calibrated fluorescent hemisphere fill + deeper emerald-slate bounce + crisp directional key light
 		const hemi = new THREE.HemisphereLight(0xeef6f3, 0x1c342a, 0.44);
 		this.hemiLight = hemi;
@@ -293,10 +312,6 @@ export class OfficeEngine {
 			this.scene.add(p);
 			this.pooledFillLights.push(p);
 		}
-
-		this.resizeObserver = new ResizeObserver(() => this.handleResize());
-		this.resizeObserver.observe(container);
-		window.addEventListener("resize", this.handleResize);
 	}
 
 	private handleResize = () => {
@@ -317,7 +332,7 @@ export class OfficeEngine {
 			this.callbacks.onLoadProgress(pct, label);
 		});
 		if (this.disposed) return;
-		if (this.assets.envMap) {
+		if (this.assets.envMap && !this.gi) {
 			this.scene.environment = this.assets.envMap;
 			this.scene.environmentIntensity = 0.42;
 		}
@@ -712,6 +727,20 @@ export class OfficeEngine {
 		}
 		this.assignPooledFillLights();
 		this.renderer.shadowMap.needsUpdate = true;
+		if (this.gi) {
+			// The visible ceiling panels take their brightness from the traced lights.
+			this.arch.group.getObjectByName("LumonCeilings")?.traverse((o) => {
+				const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+				if (m?.isMeshStandardMaterial && m.emissiveIntensity > 1) {
+					m.userData.giEmitter = true;
+					m.emissive.setHex(0xffffff);
+					m.emissiveIntensity = 1;
+					m.color.setHex(0x222222);
+				}
+			});
+			this.gi.setScene(buildGiScene(layout));
+			this.giWarmup = 40;
+		}
 
 		this.workstations = buildWorkstations(layout, this.assets, maxAniso);
 		this.scene.add(this.workstations.group);
@@ -1735,6 +1764,11 @@ export class OfficeEngine {
 			this.renderer.shadowMap.needsUpdate = true;
 		}
 		this.renderer.info.reset();
+		if (this.gi) {
+			// Spend heavily for the first frames after a (re)build, then only when a light changes.
+			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 6e6);
+			if (this.giWarmup > 0) this.giWarmup--;
+		}
 		this.composer.render(dt);
 		if (!this.overviewActive) {
 			this.weapons.renderOverlay(this.renderer);
@@ -1757,6 +1791,7 @@ export class OfficeEngine {
 		this.tubes?.dispose();
 		this.peerSystem?.dispose();
 		this.weapons.dispose();
+		this.gi?.dispose();
 		this.composer.dispose();
 		this.renderer.dispose();
 		this.renderer.domElement.remove();

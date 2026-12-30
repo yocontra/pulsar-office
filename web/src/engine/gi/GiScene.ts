@@ -1,0 +1,170 @@
+import { CORRIDOR_CEILING_Y, DESK_HEIGHT, ROOM_CEILING_Y, type FloorLayout } from "./../FloorLayout.ts";
+
+export type Rgb = readonly [number, number, number];
+
+/** Axis-aligned box the path tracer can hit. All colours are linear. */
+export interface GiBox {
+	min: Rgb;
+	max: Rgb;
+	albedo: Rgb;
+	/** Emitted radiance. Boxes with a lightId can change at runtime. */
+	emit?: Rgb;
+	lightId?: string;
+}
+
+export interface GiZone {
+	id: string;
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	ceilingY: number;
+}
+
+export interface GiPanel {
+	lightId: string;
+	zoneId: string;
+	x: number;
+	y: number;
+	z: number;
+	halfX: number;
+	halfZ: number;
+	radiance: Rgb;
+}
+
+export interface GiScene {
+	boxes: GiBox[];
+	zones: GiZone[];
+	panels: GiPanel[];
+	bounds: { minX: number; maxX: number; minZ: number; maxZ: number; maxY: number };
+}
+
+export const GI_ALBEDO = {
+	wall: [0.74, 0.75, 0.73],
+	ceiling: [0.78, 0.78, 0.75],
+	carpetGreen: [0.03, 0.13, 0.06],
+	carpetCorridor: [0.4, 0.46, 0.42],
+	stone: [0.56, 0.58, 0.55],
+	slate: [0.04, 0.05, 0.05],
+	walnut: [0.22, 0.11, 0.055],
+	laminate: [0.5, 0.47, 0.38],
+	partition: [0.17, 0.2, 0.18],
+	steel: [0.35, 0.36, 0.36],
+	white: [0.75, 0.75, 0.73],
+} as const satisfies Record<string, Rgb>;
+
+const COOL: Rgb = [0.96, 1.0, 0.965];
+const WARM: Rgb = [1.0, 0.9, 0.74];
+const scale = (c: Rgb, k: number): Rgb => [c[0] * k, c[1] * k, c[2] * k];
+
+/** Turns the floor layout into the exact boxes and light panels that the renderer draws. */
+export function buildGiScene(layout: FloorLayout): GiScene {
+	const boxes: GiBox[] = [];
+	const zones: GiZone[] = [];
+	const panels: GiPanel[] = [];
+	const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, albedo: Rgb, extra: Partial<GiBox> = {}) =>
+		boxes.push({ min: [x0, y0, z0], max: [x1, y1, z1], albedo, ...extra });
+
+	/** Same grid maths as buildCeilingGrid in Architecture.ts: light and visible panel must coincide. */
+	const zone = (
+		id: string,
+		r: { minX: number; maxX: number; minZ: number; maxZ: number },
+		ceilingY: number,
+		floor: Rgb,
+		cellX: number,
+		cellZ: number,
+		every: number,
+		radiance: Rgb,
+	) => {
+		zones.push({ id, minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ, ceilingY });
+		box(r.minX, -0.2, r.minZ, r.maxX, 0, r.maxZ, floor);
+		box(r.minX, ceilingY + 0.02, r.minZ, r.maxX, ceilingY + 0.2, r.maxZ, GI_ALBEDO.ceiling);
+		const w = r.maxX - r.minX;
+		const d = r.maxZ - r.minZ;
+		const nx = Math.max(1, Math.round(w / cellX));
+		const nz = Math.max(1, Math.round(d / cellZ));
+		const sx = w / nx;
+		const sz = d / nz;
+		for (let ix = 0; ix < nx; ix += every) {
+			for (let iz = 0; iz < nz; iz += every) {
+				const x = r.minX + (ix + 0.5) * sx;
+				const z = r.minZ + (iz + 0.5) * sz;
+				const halfX = sx * 0.43;
+				const halfZ = sz * 0.43;
+				const lightId = `${id}/${ix}-${iz}`;
+				panels.push({ lightId, zoneId: id, x, y: ceilingY, z, halfX, halfZ, radiance });
+				box(x - halfX, ceilingY, z - halfZ, x + halfX, ceilingY + 0.02, z + halfZ, GI_ALBEDO.white, { emit: radiance, lightId });
+			}
+		}
+	};
+
+	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, 1.6, 1.6, 2, scale(COOL, 3.6));
+	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, 1.5, 2.2, 1, scale(COOL, 1.5));
+	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, 1.5, 1.5, 2, scale(COOL, 4.2));
+	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, 1.5, 1.5, 2, scale(WARM, 3.4));
+	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, 1.5, 1.5, 2, scale(WARM, 3.6));
+	layout.conferenceRooms.forEach((c, i) => zone(`conf-${i}`, c, c.ceilingY, GI_ALBEDO.carpetGreen, 1.6, 1.6, 2, scale(COOL, 3.8)));
+	zone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, GI_ALBEDO.stone, 1.6, 1.6, 2, scale(WARM, 3.4));
+
+	const b = layout.bounds;
+	// Slab under everything, so doorway thresholds are not holes.
+	box(b.minX - 1, -0.4, b.minZ - 1, b.maxX + 1, -0.002, b.maxZ + 1, GI_ALBEDO.carpetCorridor);
+
+	for (const w of layout.walls) {
+		const y0 = w.baseY ?? 0;
+		box(w.cx - w.width / 2, y0, w.cz - w.depth / 2, w.cx + w.width / 2, y0 + w.height, w.cz + w.depth / 2, GI_ALBEDO.wall);
+	}
+
+	for (const c of layout.colliders) {
+		const l = c.label ?? "";
+		if (l.startsWith("wall-")) continue;
+		const cx = (c.minX + c.maxX) / 2;
+		const cz = (c.minZ + c.maxZ) / 2;
+		const solid = (y0: number, y1: number, albedo: Rgb, inset = 0) =>
+			box(c.minX + inset, y0, c.minZ + inset, c.maxX - inset, y1, c.maxZ - inset, albedo);
+		if (l.startsWith("desk-")) {
+			solid(DESK_HEIGHT - 0.045, DESK_HEIGHT - 0.005, GI_ALBEDO.laminate, 0.06);
+			box(cx - 1.3, DESK_HEIGHT, cz - 0.025, cx + 1.3, 1.14, cz + 0.025, GI_ALBEDO.partition);
+			box(cx - 0.025, DESK_HEIGHT, cz - 1.3, cx + 0.025, 1.14, cz + 1.3, GI_ALBEDO.partition);
+		} else if (l.startsWith("conference-table")) {
+			solid(0.7, 0.755, GI_ALBEDO.walnut);
+			box(cx - 0.5, 0, cz - 0.5, cx + 0.5, 0.7, cz + 0.5, GI_ALBEDO.walnut);
+		} else if (l === "coffee-table") {
+			solid(0.71, 0.745, GI_ALBEDO.walnut);
+		} else if (l === "coffee-counter") solid(0, 0.95, GI_ALBEDO.walnut);
+		else if (l === "reception-desk") solid(0, 1.06, GI_ALBEDO.walnut);
+		else if (l === "boss-desk") solid(0.05, 0.775, GI_ALBEDO.walnut);
+		else if (l === "weapons-bench") solid(0.84, 0.9, GI_ALBEDO.steel);
+		else if (l === "water-cooler") solid(0, 1.35, GI_ALBEDO.white, 0.12);
+	}
+
+	// Lit CRT faces: faint next to the ceiling, but they carry the room when the power is cut.
+	for (const d of layout.desksByKey.values()) {
+		const fx = Math.sin(d.facingYaw);
+		const fz = Math.cos(d.facingYaw);
+		// The screen looks back at the seat, so put the emitter on the seat side of the shell.
+		const toSeat = Math.sign((d.seatPos.x - d.terminalPos.x) * fx + (d.seatPos.z - d.terminalPos.z) * fz) || -1;
+		const px = d.terminalPos.x + fx * toSeat * 0.2;
+		const pz = d.terminalPos.z + fz * toSeat * 0.2;
+		const hx = Math.abs(fz) * 0.15 + 0.006;
+		const hz = Math.abs(fx) * 0.15 + 0.006;
+		box(px - hx, DESK_HEIGHT + 0.13, pz - hz, px + hx, DESK_HEIGHT + 0.34, pz + hz, [0.05, 0.05, 0.05], {
+			emit: d.agentId ? [0.12, 0.62, 0.42] : [0.02, 0.1, 0.07],
+			lightId: `crt/${d.key}`,
+		});
+	}
+	for (const r of layout.rooms) {
+		const s = r.door.signPos;
+		box(s.x - 0.02, s.y - 0.13, s.z - 0.3, s.x + 0.02, s.y + 0.13, s.z + 0.3, [0.1, 0.1, 0.1], {
+			emit: r.hasAlert ? [2.4, 0.08, 0.1] : [0.1, 0.8, 0.35],
+			lightId: `sign/${r.id}`,
+		});
+	}
+
+	return {
+		boxes,
+		zones,
+		panels,
+		bounds: { minX: b.minX - 0.5, maxX: b.maxX + 0.5, minZ: b.minZ - 0.5, maxZ: b.maxZ + 0.5, maxY: 3.36 },
+	};
+}
