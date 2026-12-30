@@ -16,6 +16,8 @@ import {
 	WALL_THICKNESS,
 } from "./FloorLayout.ts";
 import { COUNTER_TOP_Y } from "./props/PropPlan.ts";
+import { tableGlass } from "./props/Glassware.ts";
+import { lathe } from "./props/PropKit.ts";
 import {
 	SURFACE_ALBEDO,
 	applySurface,
@@ -1259,39 +1261,21 @@ export function buildArchitecture(
 		puckRing.rotation.x = Math.PI / 2;
 		puckRing.position.y = 0.822;
 		confTableGroup.add(puckRing);
-		// Executive carafe, tumblers & brass coasters along Conference table centerline (zero transmission)
-		const carafeGeo = new THREE.CylinderGeometry(0.036, 0.068, 0.24, 16);
-		const tumblerGeo = new THREE.CylinderGeometry(0.031, 0.026, 0.086, 12);
-		const coasterGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.008, 16);
-		const glassLookMat = new THREE.MeshPhysicalMaterial({
-			color: 0xdff2f0,
-			transparent: true,
-			opacity: 0.42,
-			roughness: 0.08,
-			metalness: 0.05,
-			clearcoat: 1.0,
-			clearcoatRoughness: 0.06,
-			depthWrite: false,
-		});
+		// Carafes and tumblers on coasters along the centreline
+		const coasterGeo = lathe([[0, -0.004], [0.047, -0.004], [0.048, -0.003], [0.048, 0.003], [0.047, 0.004], [0, 0.004]], 32);
 		const coasterMat = new THREE.MeshStandardMaterial({ color: 0x223630, roughness: 0.58, metalness: 0.12 });
-		disposables.push(carafeGeo, tumblerGeo, coasterGeo, glassLookMat, coasterMat);
-		for (const cz of [-0.95, 0.95]) {
-			const carafe = new THREE.Mesh(carafeGeo, glassLookMat);
-			carafe.position.set(0, 0.895, cz);
-			confTableGroup.add(carafe);
-			const carafeCoaster = new THREE.Mesh(coasterGeo, brassFrameMat);
-			carafeCoaster.scale.set(1.5, 1, 1.5);
-			carafeCoaster.position.set(0, 0.78, cz);
-			confTableGroup.add(carafeCoaster);
-		}
-		for (const [tx, tz] of [[-0.58, -1.2], [0.58, -1.2], [-0.58, 0.0], [0.58, 0.0], [-0.58, 1.2], [0.58, 1.2]] as const) {
-			const co = new THREE.Mesh(coasterGeo, coasterMat);
-			co.position.set(tx, 0.779, tz);
+		disposables.push(coasterGeo, coasterMat);
+		const carafes: Array<[number, number]> = [[0, -0.95], [0, 0.95]];
+		const tumblers: Array<[number, number]> = [[-0.58, -1.2], [0.58, -1.2], [-0.58, 0], [0.58, 0], [-0.58, 1.2], [0.58, 1.2]];
+		for (const [list, m, s, y] of [[carafes, brassFrameMat, 1.5, 0.779], [tumblers, coasterMat, 1, 0.779]] as const) for (const [x, z] of list) {
+			const co = new THREE.Mesh(coasterGeo, m);
+			co.scale.set(s, 1, s);
+			co.position.set(x, y, z);
 			confTableGroup.add(co);
-			const tu = new THREE.Mesh(tumblerGeo, glassLookMat);
-			tu.position.set(tx, 0.826, tz);
-			confTableGroup.add(tu);
 		}
+		const glass = tableGlass(carafes, tumblers, 0.7832);
+		confTableGroup.add(...glass.meshes);
+		disposables.push(...glass.disposables);
 		group.add(confTableGroup);
 
 		if (assets.models.officeChair) {
