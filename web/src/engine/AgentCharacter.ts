@@ -760,6 +760,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		polygonOffsetFactor: -1,
 	});
 	lodDisposables.push(shadowTex, contactShadowGeo, contactShadowMat);
+	group.userData.paintedShadow = contactShadowMat; // hidden when the light is traced
 	const lodSuitMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 });
 	const lodSkinMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62 });
 	const lodHairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });

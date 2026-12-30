@@ -768,6 +768,8 @@ export class OfficeEngine {
 		if (this.dressing) this.props?.drive(this.dressing);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
+		// The painted disc below each person is only for the fallback without traced light.
+		if (this.gi) (this.characters.group.userData.paintedShadow as THREE.Material).visible = false;
 		this.characters.syncAgents(agents, layout.desksByAgent, layout, snapSeated || !this.hasLoadedWorld);
 		this.scene.add(this.characters.group);
 
@@ -1452,6 +1454,20 @@ export class OfficeEngine {
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
 	}
 
+	private readonly legsOf = new WeakMap<object, THREE.Object3D[]>();
+	/** Both toe bones, then both knees, so that each leg has its own contact shadow. Null without a rig. */
+	private agentLegs(agentId: string): THREE.Object3D[] | null {
+		const actor = this.characters?.getActor(agentId);
+		if (!actor) return null;
+		let legs = this.legsOf.get(actor);
+		if (!legs) {
+			legs = [];
+			for (const part of ["Toe0", "Calf"]) actor.root.traverse((o) => { if (new RegExp(`^Bip01[ _][LR][ _]${part}$`).test(o.name)) legs!.push(o); });
+			this.legsOf.set(actor, legs);
+		}
+		return legs.length === 4 ? legs : null;
+	}
+
 	/** The housings of the battery lamps: dull red plastic by day, lit when the mains fail. */
 	private buildEmergencyLenses(scene: GiScene): void {
 		this.emergencyLenses?.removeFromParent();
@@ -1513,12 +1529,11 @@ export class OfficeEngine {
 		return best;
 	}
 
-	/** Spheres for the soft contact shadows of everybody near the camera. */
 	/** People, chairs and loose things near the player, as boxes that take light away from what they stand on. */
 	private collectOccluders(): OccluderBox[] {
 		const out: OccluderBox[] = [];
-		const px = this.player.pos.x;
-		const pz = this.player.pos.z;
+		const px = this.camera.position.x;
+		const pz = this.camera.position.z;
 		const near = <T>(list: Iterable<T>, at: (t: T) => { x: number; z: number }, reach: number, max: number): T[] => {
 			const found: Array<{ t: T; d: number }> = [];
 			for (const t of list) {
@@ -1531,17 +1546,29 @@ export class OfficeEngine {
 		for (const a of near(this.getAgentPositions(), (p) => p, 14, 5)) {
 			const head = this.getAgentHeadPos(a.agentId);
 			if (!head) continue;
-			const part = (k: number, r: number) => out.push([a.x + (head.x - a.x) * k, head.y * k, a.z + (head.z - a.z) * k, r, r, r]);
+			const part = (k: number, r: number, hy = r) => out.push([a.x + (head.x - a.x) * k, head.y * k, a.z + (head.z - a.z) * k, r, hy, r]);
 			part(1, 0.105);
-			part(0.76, 0.175);
+			part(0.76, 0.18, 0.24);
 			part(0.55, 0.17);
-			part(0.3, 0.125);
-			part(0.1, 0.105);
+			const legs = this.agentLegs(a.agentId);
+			if (!legs) { part(0.3, 0.125); part(0.1, 0.105); continue; }
+			for (const [i, bone] of legs.entries()) {
+				const e = bone.matrixWorld.elements;
+				if (i < 2) out.push([e[12]!, e[13]! + 0.03, e[14]!, 0.11, 0.045, 0.11]);
+				else out.push([e[12]!, e[13]!, e[14]!, 0.075, 0.2, 0.075]);
+			}
 		}
 		// Office chair: seat, and the five-star base close to the carpet.
 		for (const d of near(this.layout?.desksByKey.values() ?? [], (s) => s.seatPos, 9, 5)) {
 			const { x, z } = d.seatPos;
 			out.push([x, 0.46, z, 0.23, 0.04, 0.23], [x, 0.07, z, 0.2, 0.03, 0.2]);
+		}
+		// Meeting chairs, and the round tables of the coffee room: top and foot plate.
+		for (const { x, z } of near(this.layout?.conferenceRooms.flatMap((c) => c.seatSlots.map((s) => s.pos)) ?? [], (p) => p, 6, 6)) {
+			out.push([x, 0.46, z, 0.23, 0.04, 0.23], [x, 0.07, z, 0.2, 0.03, 0.2]);
+		}
+		for (const { x, z } of near(this.layout?.coffeeRoom.tables ?? [], (p) => p, 8, 2)) {
+			out.push([x, 0.74, z, 0.46, 0.03, 0.46], [x, 0.02, z, 0.27, 0.018, 0.27]);
 		}
 		out.push([LOBBY_BENCH.x, LOBBY_BENCH.seatY - 0.06, LOBBY_BENCH.z, LOBBY_BENCH.halfX, 0.06, LOBBY_BENCH.halfZ]);
 		for (const b of near(this.props?.occluders() ?? [], (p) => ({ x: p[0], z: p[2] }), 6, 64 - out.length)) out.push(b);
