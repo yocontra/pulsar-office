@@ -1,5 +1,6 @@
 import {
 	BloomEffect,
+	BrightnessContrastEffect,
 	EdgeDetectionMode,
 	EffectComposer,
 	EffectPass,
@@ -42,6 +43,11 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
+import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
+import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
+import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
+import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
+import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
@@ -66,6 +72,7 @@ export interface EngineCallbacks {
 		line: string;
 	}) => void;
 	onTopologyChange?: (message: string) => void;
+	onPowerEvent?: (kind: PowerEvent["type"]) => void;
 }
 
 export interface EngineStats {
@@ -85,6 +92,14 @@ export interface EngineStats {
 	agents: number;
 }
 
+const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "metal">> = {
+	mug: "ceramic", shard: "ceramic", paper: "paper", bin: "metal", stool: "metal", stapler: "metal", casing: "metal",
+};
+const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
+
+/** Exposure for the traced lighting with every panel lit. */
+const BASE_EXPOSURE = 1.1;
+
 export class OfficeEngine {
 	readonly renderer: THREE.WebGLRenderer;
 	readonly scene: THREE.Scene;
@@ -101,19 +116,23 @@ export class OfficeEngine {
 	private tubes: PneumaticTubeSystem | null = null;
 	private peerSystem: MultiplayerPeerSystem | null = null;
 	private weapons: WeaponSystem;
+	/** Path-traced lighting. Null on GPUs without float render targets, which keep the simple light rig. */
+	private gi: GlobalIllumination | null = null;
+	private giWarmup = 0;
+	private readonly look = { exposure: BASE_EXPOSURE };
+	private contrastEffect: BrightnessContrastEffect | null = null;
+	private power: PowerGrid | null = null;
+	private dressing: SetDressing | null = null;
+	private props: PropPhysics | null = null;
+	/** Melee strokes on their way: the hit is resolved when the bat arrives, not at the click. */
+	private strokes: Array<{ left: number; land: () => void }> = [];
+	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
 	private readonly tmpSkyColor = new THREE.Color();
-	private dynamicKeyLights: THREE.DirectionalLight[] = [];
-	private pooledFillLights: THREE.PointLight[] = [];
-	private fillAnchors: Array<{
-		x: number;
-		y: number;
-		z: number;
-		color: number;
-		intensity: number;
-		distance: number;
-		decay: number;
-	}> = [];
+	private keyLight: THREE.DirectionalLight | null = null;
+	private bossLampLight: THREE.PointLight | null = null;
+	private lastPlayerYaw = 0;
+	private lastPlayerPitch = 0;
 	private agentsById = new Map<string, OfficeAgent>();
 	private bossFolders: BossFolderItem[] = [];
 	private handoffs: HandoffLink[] = [];
@@ -144,7 +163,6 @@ export class OfficeEngine {
 	private readonly container: HTMLElement;
 	private readonly callbacks: EngineCallbacks;
 	private resizeObserver: ResizeObserver;
-	private shadowUpdateTimer = 0;
 	private hitStopTimer = 0;
 	private bossDeskArrivedAt = new Map<string, number>();
 	private coffeeBanterTimer = 6;
@@ -181,7 +199,7 @@ export class OfficeEngine {
 		this.renderer.setPixelRatio(window.devicePixelRatio);
 		this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
 		this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-		this.renderer.toneMappingExposure = 0.80;
+		this.renderer.toneMappingExposure = 0.80; // fallback rig; the traced lighting sets its own below
 		this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 		this.renderer.shadowMap.enabled = true;
 		this.renderer.shadowMap.autoUpdate = false;
@@ -190,10 +208,22 @@ export class OfficeEngine {
 		this.renderer.domElement.className = "office-canvas";
 		container.appendChild(this.renderer.domElement);
 
+		if (GlobalIllumination.supported(this.renderer)) {
+			installGiMaterials();
+			this.gi = new GlobalIllumination(this.renderer);
+			this.renderer.toneMappingExposure = BASE_EXPOSURE;
+			const gi = this.gi;
+			this.power = new PowerGrid(
+				(id, level) => gi.setLight(id, level),
+				(e) => this.onPowerEvent(e),
+			);
+		}
+
 		this.scene = new THREE.Scene();
-		this.scene.background = new THREE.Color(0xd9e1dd);
+		// Nothing outside the building emits light, so a hairline gap must stay black.
+		this.scene.background = new THREE.Color(this.gi ? 0x000000 : 0xd9e1dd);
 		// Subtle clinical interior air depth haze
-		this.scene.fog = new THREE.FogExp2(0xd8e0dc, 0.011);
+		this.scene.fog = new THREE.FogExp2(0xd8e0dc, this.gi ? 0 : 0.011);
 
 		const w = container.clientWidth || window.innerWidth;
 		const h = container.clientHeight || window.innerHeight;
@@ -221,9 +251,9 @@ export class OfficeEngine {
 
 		try {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
-			n8aoPass.configuration.aoRadius = 1.45;
+			n8aoPass.configuration.aoRadius = this.gi ? 0.55 : 1.45;
 			n8aoPass.configuration.distanceFalloff = 0.9;
-			n8aoPass.configuration.intensity = 3.35;
+			n8aoPass.configuration.intensity = this.gi ? 1.6 : 3.35;
 			n8aoPass.configuration.halfRes = true; // Allowed by bar.md for AO
 			n8aoPass.configuration.aoSamples = 8;
 			n8aoPass.configuration.denoiseSamples = 4;
@@ -239,11 +269,13 @@ export class OfficeEngine {
 			intensity: 0.16,
 			mipmapBlur: true,
 		});
-		const tone = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
-		const vignette = new VignetteEffect({ offset: 0.28, darkness: 0.32 });
+		const tone = new ToneMappingEffect({ mode: this.gi ? ToneMappingMode.AGX : ToneMappingMode.ACES_FILMIC });
+		const contrast = new BrightnessContrastEffect({ brightness: 0.0, contrast: this.gi ? 0.16 : 0 });
+		this.contrastEffect = contrast;
+		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
 		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
-		this.composer.addPass(new EffectPass(this.camera, bloom, tone, vignette));
+		this.composer.addPass(new EffectPass(this.camera, bloom, tone, contrast, vignette));
 		this.composer.addPass(
 			new EffectPass(
 				this.camera,
@@ -255,48 +287,51 @@ export class OfficeEngine {
 		);
 		this.composer.addPass(new EffectPass(this.camera, new FXAAEffect()));
 
-		// Calibrated fluorescent hemisphere fill + deeper emerald-slate bounce + crisp directional key light
-		const hemi = new THREE.HemisphereLight(0xeef6f3, 0x1c342a, 0.44);
-		this.hemiLight = hemi;
-		this.scene.add(hemi);
-
-		const key1 = new THREE.DirectionalLight(0xf6fcf9, 1.32);
-		key1.position.set(4, 14, 6);
-		key1.castShadow = true;
-		key1.shadow.mapSize.set(2048, 2048);
-		key1.shadow.camera.near = 1;
-		key1.shadow.camera.far = 42;
-		const d = 18;
-		key1.shadow.camera.left = -d;
-		key1.shadow.camera.right = d;
-		key1.shadow.camera.top = d;
-		key1.shadow.camera.bottom = -d;
-		key1.shadow.bias = -0.0005;
-		key1.shadow.normalBias = 0.025;
-		this.scene.add(key1);
-		this.scene.add(key1.target);
-		this.dynamicKeyLights.push(key1);
-
-		const rim = new THREE.DirectionalLight(0xd9eee8, 0.42);
-		rim.position.set(-10, 8, -14);
-		this.scene.add(rim);
-
-		// Lobby hero point fill (highlights reception desk & corridor entrance)
-		const lobbyFill = new THREE.PointLight(0xeef9f6, 11.5, 16, 1.5);
-		lobbyFill.position.set(0, 3.05, 0.5);
-		this.scene.add(lobbyFill);
-
-		// Fixed pool of 4 room/corridor fill lights (always visible to prevent shader recompiles!)
-		for (let i = 0; i < 4; i++) {
-			const p = new THREE.PointLight(0xf3faf7, 0, 16, 1.35);
-			p.visible = true;
-			this.scene.add(p);
-			this.pooledFillLights.push(p);
-		}
+		if (!this.gi) this.addFallbackLights();
 
 		this.resizeObserver = new ResizeObserver(() => this.handleResize());
 		this.resizeObserver.observe(container);
 		window.addEventListener("resize", this.handleResize);
+	}
+
+	/** Hemisphere, directional and point light rig for devices that cannot run the path tracer. */
+	private addFallbackLights(): void {
+		// Static architectural lighting — no overhead lights chasing the player!
+		const hemi = new THREE.HemisphereLight(0xeef6f3, 0x1e382e, 0.72);
+		this.hemiLight = hemi;
+		this.scene.add(hemi);
+
+		const key1 = new THREE.DirectionalLight(0xf6fcf9, 1.25);
+		key1.position.set(12, 22, 16);
+		key1.castShadow = true;
+		key1.shadow.mapSize.set(2048, 2048);
+		key1.shadow.camera.near = 2;
+		key1.shadow.camera.far = 75;
+		const d = 28;
+		key1.shadow.camera.left = -d;
+		key1.shadow.camera.right = d;
+		key1.shadow.camera.top = d;
+		key1.shadow.camera.bottom = -d;
+		key1.shadow.bias = -0.00045;
+		key1.shadow.normalBias = 0.025;
+		this.scene.add(key1);
+		this.scene.add(key1.target);
+		this.keyLight = key1;
+
+		const fill = new THREE.DirectionalLight(0xdcf0ea, 0.50);
+		fill.position.set(-10, 10, -14);
+		this.scene.add(fill);
+
+		// Fixed Lobby reception hero light
+		const lobbyFill = new THREE.PointLight(0xeef9f6, 12.0, 18, 1.45);
+		lobbyFill.position.set(0, 3.05, 0.5);
+		this.scene.add(lobbyFill);
+
+		// Fixed Boss's Office warm banker's lamp accent
+		const bossLamp = new THREE.PointLight(0xffe9c2, 10.5, 13, 1.45);
+		bossLamp.position.set(0, 2.2, 0);
+		this.scene.add(bossLamp);
+		this.bossLampLight = bossLamp;
 	}
 
 	private handleResize = () => {
@@ -317,9 +352,9 @@ export class OfficeEngine {
 			this.callbacks.onLoadProgress(pct, label);
 		});
 		if (this.disposed) return;
-		if (this.assets.envMap) {
+		if (this.assets.envMap && !this.gi) {
 			this.scene.environment = this.assets.envMap;
-			this.scene.environmentIntensity = 0.42;
+			this.scene.environmentIntensity = 0.56;
 		}
 		this.weapons.useAssets(this.assets);
 	}
@@ -506,7 +541,7 @@ export class OfficeEngine {
 			this.camera.near = 0.15;
 			this.camera.far = Math.max(120, worldSpan * 1.45);
 			if (this.scene.fog instanceof THREE.FogExp2) {
-				this.scene.fog.density = worldSpan > 70 ? 0.0065 : 0.011;
+				this.scene.fog.density = this.gi ? 0 : worldSpan > 70 ? 0.0065 : 0.011;
 			}
 			this.camera.updateProjectionMatrix();
 		}
@@ -622,6 +657,12 @@ export class OfficeEngine {
 			this.scene.remove(this.tubes.group);
 			this.tubes.dispose();
 		}
+		const propState = this.props?.exportState();
+		for (const part of [this.dressing, this.props]) {
+			if (!part) continue;
+			this.scene.remove(part.group);
+			part.dispose();
+		}
 		if (this.peerSystem) {
 			this.scene.remove(this.peerSystem.group);
 			this.peerSystem.dispose();
@@ -638,80 +679,57 @@ export class OfficeEngine {
 
 		const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
 		this.arch = buildArchitecture(layout, this.assets, maxAniso);
-		if (this.overviewActive) {
-			this.arch.setCeilingsVisible(false);
-		}
 		this.scene.add(this.arch.group);
 
-		// Record per-cluster room fill anchors and drive them through the 4 pooled PointLights
-		this.fillAnchors = [];
-		for (const room of layout.rooms) {
-			const stride = room.clusterCenters.length > 9 ? 2 : 1;
-			for (let ci = 0; ci < room.clusterCenters.length; ci += stride) {
-				const cc = room.clusterCenters[ci]!;
-				this.fillAnchors.push({
-					x: cc.x,
-					y: room.ceilingY - 0.35,
-					z: cc.z,
-					color: 0xe3fbf2,
-					intensity: room.clusterCenters.length > 1 ? 15.8 : 14.2,
-					distance: room.clusterCenters.length > 1 ? 19.5 : 17.0,
-					decay: 1.32,
-				});
-			}
+		this.dressing = buildSetDressing(layout, this.assets, maxAniso, new Map(agents.map((a) => [a.id, a.name])));
+		layout.colliders.push(...this.dressing.colliders);
+		this.props = buildPropPhysics(layout, this.assets, this.dressing.atlas, this.dressing.plan);
+		if (propState) this.props.restoreState(propState);
+		this.props.onImpact = (e) => this.audio.playImpact(e.pos, e.speed, propSound(e));
+		this.scene.add(this.dressing.group, this.props.group);
+		if (this.overviewActive) {
+			this.arch.setCeilingsVisible(false);
+			this.dressing.ceiling.visible = false;
 		}
-		this.fillAnchors.push({
-			x: layout.bossOffice.center.x,
-			y: layout.bossOffice.ceilingY - 0.35,
-			z: layout.bossOffice.center.z,
-			color: 0xfff4df,
-			intensity: 12.5,
-			distance: 14,
-			decay: 1.35,
-		});
-		this.fillAnchors.push({
-			x: layout.weaponsRoom.center.x,
-			y: layout.weaponsRoom.ceilingY - 0.35,
-			z: layout.weaponsRoom.center.z,
-			color: 0xffe6cc,
-			intensity: 13.5,
-			distance: 14,
-			decay: 1.35,
-		});
-		this.fillAnchors.push({
-			x: layout.conferenceRoom.center.x,
-			y: layout.conferenceRoom.ceilingY - 0.3,
-			z: layout.conferenceRoom.center.z,
-			color: 0xf3faf6,
-			intensity: 15.0,
-			distance: 18,
-			decay: 1.25,
-		});
-		this.fillAnchors.push({
-			x: layout.coffeeRoom.center.x,
-			y: layout.coffeeRoom.ceilingY - 0.3,
-			z: layout.coffeeRoom.center.z,
-			color: 0xfff8ea,
-			intensity: 13.5,
-			distance: 15,
-			decay: 1.3,
-		});
-		const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
-		const corrLights = Math.max(2, Math.ceil(corrLen / 6.5));
-		for (let i = 0; i < corrLights; i++) {
-			const cz = layout.corridor.maxZ - 2.8 - i * (corrLen / corrLights);
-			this.fillAnchors.push({
-				x: 0,
-				y: layout.corridor.ceilingY - 0.25,
-				z: cz,
-				color: 0xf2f8fa,
-				intensity: 5.4,
-				distance: 10.5,
-				decay: 1.6,
-			});
+
+		// Fit static key light shadow frustum once around the whole architectural floor
+		if (this.keyLight) {
+			const b = layout.bounds;
+			const cx = (b.minX + b.maxX) * 0.5;
+			const cz = (b.minZ + b.maxZ) * 0.5;
+			const halfSpan = Math.max(20, Math.min(44, Math.max(b.maxX - b.minX, b.maxZ - b.minZ) * 0.56));
+			this.keyLight.target.position.set(cx, 0, cz);
+			this.keyLight.position.set(cx + 12, 22, cz + 16);
+			this.keyLight.shadow.camera.left = -halfSpan;
+			this.keyLight.shadow.camera.right = halfSpan;
+			this.keyLight.shadow.camera.top = halfSpan;
+			this.keyLight.shadow.camera.bottom = -halfSpan;
+			this.keyLight.shadow.camera.updateProjectionMatrix();
 		}
-		this.assignPooledFillLights();
+		if (this.bossLampLight) {
+			this.bossLampLight.position.set(
+				layout.bossOffice.deskPos.x,
+				layout.bossOffice.ceilingY - 0.55,
+				layout.bossOffice.deskPos.z,
+			);
+		}
 		this.renderer.shadowMap.needsUpdate = true;
+		if (this.gi) {
+			// The visible ceiling panels take their brightness from the traced lights.
+			this.arch.group.getObjectByName("LumonCeilings")?.traverse((o) => {
+				const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+				if (m?.isMeshStandardMaterial && m.emissiveIntensity > 1) {
+					m.userData.giEmitter = true;
+					m.emissive.setHex(0xffffff);
+					m.emissiveIntensity = 1;
+					m.color.setHex(0x222222);
+				}
+			});
+			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[]);
+			this.gi.setScene(traced);
+			this.power?.setScene(traced);
+			this.giWarmup = 40;
+		}
 
 		this.workstations = buildWorkstations(layout, this.assets, maxAniso);
 		this.scene.add(this.workstations.group);
@@ -1065,14 +1083,16 @@ export class OfficeEngine {
 				pitch: this.player.pitch,
 			};
 			this.arch?.setCeilingsVisible(false);
+			if (this.dressing) this.dressing.ceiling.visible = false;
 			this.player.setEnabled(false);
 			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0x111d1b);
 			this.camera.fov = 44;
 			this.applyCameraRangeForLayout();
 		} else {
 			this.arch?.setCeilingsVisible(true);
+			if (this.dressing) this.dressing.ceiling.visible = true;
 			this.player.setEnabled(true);
-			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0xd9e1dd);
+			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(this.gi ? 0x000000 : 0xd9e1dd);
 			this.camera.fov = 62;
 			this.applyCameraRangeForLayout();
 			if (this.savedFirstPerson) {
@@ -1229,6 +1249,27 @@ export class OfficeEngine {
 		else if (eq === "bat") this.player.addCameraKick(heavy ? 0.048 : 0.028, heavy ? -0.088 : -0.055);
 		else this.player.addCameraKick(0.022, (Math.random() - 0.5) * 0.026);
 
+		const wait = this.weapons.timeToContact();
+		if (wait > 0) this.strokes.push({ left: wait, land: () => this.landHit(eq, heavy, onCombatHit) });
+		else this.landHit(eq, heavy, onCombatHit);
+		return true;
+	}
+
+	/** Finds what the shot or stroke meets at this moment, and makes the world react. */
+	private landHit(
+		eq: WeaponKind,
+		heavy: boolean,
+		onCombatHit?: (ev: {
+			agentId: string;
+			weapon: WeaponKind;
+			hp: number;
+			knockedDown: boolean;
+			headshot: boolean;
+			ko: boolean;
+			heavy?: boolean;
+		}) => void,
+	): void {
+		if (!this.layout) return;
 		// Full-body vertical capsule ray hit detection (works standing, seated, or knocked down!)
 		const maxDist = eq === "gun" ? 24.0 : eq === "bat" ? (heavy ? 3.9 : 3.6) : 3.4;
 		const rayRadius = eq === "gun" ? (this.weapons.isAiming() ? 0.34 : 0.42) : eq === "bat" ? (heavy ? 0.78 : 0.68) : 0.58;
@@ -1277,6 +1318,13 @@ export class OfficeEngine {
 			}
 		}
 
+		// Impulse in N s: an 8 g bullet at 350 m/s, a 0.9 kg bat at 12 m/s, a saw stroke.
+		const reach = bestHitPos ? bestDist : eq === "gun" ? 40 : eq === "bat" ? 1.7 : 1.3;
+		this.props?.applyImpulseRay(origin, fwd, reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
+		if (eq === "gun" && !bestHitPos) {
+			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
+			if (lamp) this.weapons.spawnImpactSparks(new THREE.Vector3(lamp.x, lamp.y - 0.05, lamp.z), true);
+		}
 		if (eq === "gun") {
 			const muzzleWorld = this.weapons.getMuzzleWorldPos();
 			const endWorld = bestHitPos ?? muzzleWorld.clone().addScaledVector(fwd, 18);
@@ -1306,7 +1354,6 @@ export class OfficeEngine {
 				});
 			}
 		}
-		return true;
 	}
 
 	triggerDeliverFolder(agentId: string, snapMidway?: number): void {
@@ -1343,26 +1390,88 @@ export class OfficeEngine {
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
 	}
 
-	private assignPooledFillLights(): void {
-		const nearest = this.fillAnchors
-			.map((a) => ({
-				a,
-				d: Math.hypot(a.x - this.player.pos.x, a.z - this.player.pos.z),
-			}))
-			.sort((x, y) => x.d - y.d);
-		for (let i = 0; i < this.pooledFillLights.length; i++) {
-			const light = this.pooledFillLights[i]!;
-			const item = nearest[i];
-			if (item && item.d < 26) {
-				light.position.set(item.a.x, item.a.y, item.a.z);
-				light.color.setHex(item.a.color);
-				light.intensity = item.a.intensity;
-				light.distance = item.a.distance;
-				light.decay = item.a.decay;
-			} else {
-				light.intensity = 0;
+	private onPowerEvent(e: PowerEvent): void {
+		if (e.type === "tube-fail") this.audio.playLightFail(e);
+		else if (e.type === "relay") this.audio.playRelayClunk(e);
+		else if (e.type === "power-down") this.audio.playPowerDown();
+		else this.audio.playPowerUp();
+		this.callbacks.onPowerEvent?.(e.type);
+	}
+
+	/** Distance along a ray to the first wall, so that nobody shoots a lamp in the next room. */
+	private distanceToWall(o: THREE.Vector3, d: THREE.Vector3, maxDist: number): number {
+		let best = maxDist;
+		for (const w of this.layout?.walls ?? []) {
+			const y0 = w.baseY ?? 0;
+			let near = 0;
+			let far = best;
+			const lo = [w.cx - w.width / 2, y0, w.cz - w.depth / 2];
+			const hi = [w.cx + w.width / 2, y0 + w.height, w.cz + w.depth / 2];
+			const op = [o.x, o.y, o.z];
+			const dp = [d.x, d.y, d.z];
+			for (let i = 0; i < 3; i++) {
+				const inv = 1 / (Math.abs(dp[i]!) < 1e-6 ? 1e-6 : dp[i]!);
+				const a = (lo[i]! - op[i]!) * inv;
+				const b = (hi[i]! - op[i]!) * inv;
+				near = Math.max(near, Math.min(a, b));
+				far = Math.min(far, Math.max(a, b));
 			}
+			if (near < far) best = Math.min(best, near);
 		}
+		return best;
+	}
+
+	/** Spheres for the soft contact shadows of everybody near the camera. */
+	private collectOccluders(): Array<[number, number, number, number]> {
+		const out: Array<[number, number, number, number]> = [];
+		const px = this.player.pos.x;
+		const pz = this.player.pos.z;
+		const people = this.getAgentPositions()
+			.map((a) => ({ a, d: Math.hypot(a.x - px, a.z - pz) }))
+			.filter((e) => e.d < 14)
+			.sort((l, r) => l.d - r.d)
+			.slice(0, 8);
+		for (const { a } of people) {
+			const head = this.getAgentHeadPos(a.agentId);
+			if (!head) continue;
+			const { x: hx, y: hy, z: hz } = head;
+			const mid = (k: number): [number, number, number] => [a.x + (hx - a.x) * k, hy * k, a.z + (hz - a.z) * k];
+			out.push([hx, hy, hz, 0.12], [...mid(0.76), 0.2], [...mid(0.55), 0.19], [...mid(0.3), 0.14], [...mid(0.1), 0.12]);
+		}
+		return out.slice(0, 48);
+	}
+
+	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
+	togglePower(): boolean | null {
+		if (!this.power) return null;
+		this.power.setPower(!this.power.isPowered, this.player.pos.x, this.player.pos.z);
+		return this.power.isPowered;
+	}
+
+	/** Test hooks for comparing looks and for waiting until the light is final. */
+	setLook(exposure: number, contrast: number): void {
+		this.look.exposure = exposure;
+		this.renderer.toneMappingExposure = exposure;
+		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
+	}
+
+	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations. */
+	setDisabled(bits: number): void {
+		this.gi?.setDisabled(bits);
+		for (const p of this.composer.passes) if (p instanceof N8AOPostPass) p.enabled = !(bits & 8);
+		if (this.dressing) this.dressing.group.visible = !(bits & 16);
+		if (this.characters) this.characters.group.visible = !(bits & 32);
+		if (this.arch) this.arch.group.visible = !(bits & 64);
+		if (this.workstations) this.workstations.group.visible = !(bits & 128);
+	}
+
+	get giBusy(): boolean {
+		return this.gi?.busy ?? false;
+	}
+
+	/** Test hook: raw GPU cost of the light baker. */
+	benchmarkGi() {
+		return this.gi?.benchmark() ?? null;
 	}
 
 	getStats(): EngineStats {
@@ -1415,7 +1524,30 @@ export class OfficeEngine {
 					this.camera.updateProjectionMatrix();
 				}
 			}
-			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed(), this.player.bobPhase);
+			const yawDelta = this.overviewActive ? 0 : Math.atan2(Math.sin(this.player.yaw - this.lastPlayerYaw), Math.cos(this.player.yaw - this.lastPlayerYaw));
+			const pitchDelta = this.overviewActive ? 0 : this.player.pitch - this.lastPlayerPitch;
+			this.lastPlayerYaw = this.player.yaw;
+			this.lastPlayerPitch = this.player.pitch;
+			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed(), this.player.bobPhase, {
+				yawDelta,
+				pitchDelta,
+				strafeInput: this.overviewActive ? 0 : this.player.getStrafeInput(),
+				verticalVel: this.overviewActive ? 0 : this.player.getVerticalVel(),
+				isSprinting: !this.overviewActive && this.player.isSprinting,
+			});
+			for (const s of this.strokes) s.left -= dt;
+			const landed = this.strokes.filter((s) => s.left <= 0);
+			this.strokes = this.strokes.filter((s) => s.left > 0);
+			for (const s of landed) s.land();
+			this.dressing?.update(dt);
+			if (this.props && dt > 0) {
+				const p = this.player.pos;
+				const v = this.lastPropPlayerPos.sub(p).multiplyScalar(-1 / dt);
+				// A jump of the camera (teleport) is not a push.
+				if (v.lengthSq() > 100) v.set(0, 0, 0);
+				this.props.update(dt, p, v);
+				this.lastPropPlayerPos.copy(p);
+			}
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
 			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms);
 			this.workstations?.update(dt, elapsed, this.agentsById, this.player.pos);
@@ -1469,19 +1601,16 @@ export class OfficeEngine {
 				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
 			}
 			this.tubes?.update(dt);
-
-			// Update shadow-casting key light target and reassign the 4 pooled fill lights
-			this.shadowUpdateTimer += dt;
-			if (this.shadowUpdateTimer > 0.25) {
-				this.shadowUpdateTimer = 0;
-				if (this.dynamicKeyLights[0]) {
-					const k = this.dynamicKeyLights[0];
-					const sx = Math.round(this.player.pos.x / 2) * 2;
-					const sz = Math.round(this.player.pos.z / 2) * 2;
-					k.target.position.set(sx, 0, sz);
-					k.position.set(sx + 4, 14, sz + 6);
-				}
-				this.assignPooledFillLights();
+			if (this.power) {
+				this.power.update(dt, this.player.pos.x, this.player.pos.z);
+				// Eyes: about four seconds to open in the dark, well under one second to close in the light.
+				const lit = this.overviewActive ? 1 : this.power.lightLevelAt(this.player.pos.x, this.player.pos.z);
+				const target = this.look.exposure / (0.13 + 0.87 * lit);
+				const now = this.renderer.toneMappingExposure;
+				const rate = target > now ? 0.75 : 5;
+				const next = now * (target / now) ** (1 - Math.exp(-dt * rate));
+				this.renderer.toneMappingExposure = next;
+				this.gi?.setUnlitLevel((this.look.exposure / next) * (0.3 + 0.7 * lit));
 			}
 
 			// Periodically route idle agents to the Coffee Room & schedule proximity-only banter
@@ -1735,6 +1864,12 @@ export class OfficeEngine {
 			this.renderer.shadowMap.needsUpdate = true;
 		}
 		this.renderer.info.reset();
+		if (this.gi) {
+			// Spend heavily for the first frames after a (re)build, then only when a light changes.
+			this.gi.setOccluders(this.collectOccluders());
+			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
+			if (this.giWarmup > 0) this.giWarmup--;
+		}
 		this.composer.render(dt);
 		if (!this.overviewActive) {
 			this.weapons.renderOverlay(this.renderer);
@@ -1755,8 +1890,11 @@ export class OfficeEngine {
 		this.workstations?.dispose();
 		this.characters?.dispose();
 		this.tubes?.dispose();
+		this.dressing?.dispose();
+		this.props?.dispose();
 		this.peerSystem?.dispose();
 		this.weapons.dispose();
+		this.gi?.dispose();
 		this.composer.dispose();
 		this.renderer.dispose();
 		this.renderer.domElement.remove();

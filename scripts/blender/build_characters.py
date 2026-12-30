@@ -487,12 +487,7 @@ def write_generated_ts():
     def three(v):
         return [round(c, 5) for c in common.gltf_xyz(v)]
 
-    table = Clips.__new__(Clips)
-    frames = {
-        "SeatedTyping": 120, "SeatedIdle": 240, "SeatedAlertWave": 60,
-        "WalkCarryFolder": specs.WALK_FRAMES, "SprintCarryFolder": specs.SPRINT_FRAMES, "StandAtBossDesk": 240,
-    }
-    del table
+    frames = dict(specs.CLIP_FRAMES)
     folder = {}
     for name, f in FOLDER.items():
         w, n, z = folder_axes(name)

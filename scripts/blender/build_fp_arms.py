@@ -1,11 +1,12 @@
-"""Build articulated first-person executive arms (`fp-arms.glb`) in Blender 5.3.
+"""Build smooth sculpted first-person executive arms (`fp-arms.glb`) in Blender 5.3.
 
     blender -b --factory-startup --python-exit-code 1 -P scripts/blender/build_fp_arms.py
 
 Exports camera-ready poseable sub-nodes (`LeftArm`, `LeftHand`, `RightArm`, `RightHand`)
-with tailored dark charcoal wool suit sleeves, crisp white French cuffs, brushed brass
-cufflinks, a classic wristwatch on the left wrist, and warm matte PBR skin hands with
-articulated palms, thumbs, and four curled grip-ready fingers per hand.
+with tailored wool suit sleeves, crisp white French cuffs, brushed brass cufflinks,
+a classic wristwatch on the left wrist, and smooth Subdivision-Surface organic hands
+with arched palms, integrated thenar thumb pads, and continuously curved fingers
+rooted cleanly inside the palm with zero floating gaps.
 """
 import math
 import os
@@ -13,7 +14,7 @@ import sys
 
 import bmesh
 import bpy
-from mathutils import Euler, Matrix, Vector
+from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import common, mesh  # noqa: E402
@@ -34,15 +35,26 @@ def attach(ob, parent):
     return ob
 
 
-def make_tapered_limb(name, r0, r1, length, material, segs=20, rings=5, oval_x=1.0, oval_z=1.0):
-    """Tube along local +Y (0 .. +length) -> Three.js -Z after root alignment."""
+def apply_subsurf(ob, levels=1):
+    mod = ob.modifiers.new(name="Subsurf", type="SUBSURF")
+    mod.levels = levels
+    mod.render_levels = levels
+    bpy.context.view_layer.objects.active = ob
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    mesh.uv_box(ob, 2.4)
+    return ob
+
+
+def make_tapered_limb(name, r0, r1, length, material, segs=22, rings=6, oval_x=1.0, oval_z=1.0):
+    """Smooth tube along local +Y (0 .. +length) -> Three.js -Z after root alignment."""
     bm = bmesh.new()
     loops = []
     for k in range(rings + 1):
         t = k / rings
         y = t * length
-        # Slight natural forearm taper + muscle swell at 35%
-        bulge = 1.0 + 0.10 * math.sin(t * math.pi)
+        bulge = 1.0 + 0.09 * math.sin(t * math.pi)
         r = (r0 + (r1 - r0) * t) * bulge
         ring = []
         for i in range(segs):
@@ -60,43 +72,126 @@ def make_tapered_limb(name, r0, r1, length, material, segs=20, rings=5, oval_x=1
     return ob
 
 
-def make_rounded_box(name, size, loc, material, bevel=0.008, segs=2, rot=(0, 0, 0)):
-    ob = mesh.box(name, size, loc, material, bevel=bevel, segments=segs, rot=rot)
+def make_curved_tube(name, points, radii, material, segs=12, oval_x=1.0, oval_z=1.0, close_end=True):
+    """Build a single continuous smooth organic tube along a 3D spine curve (zero segment seams!)."""
+    bm = bmesh.new()
+    loops = []
+    n = len(points)
+    for k, (pt, rad) in enumerate(zip(points, radii)):
+        if k == 0:
+            tan = (points[1] - points[0]).normalized()
+        elif k == n - 1:
+            tan = (points[-1] - points[-2]).normalized()
+        else:
+            tan = (points[k + 1] - points[k - 1]).normalized()
+        up_ref = Vector((0.0, 0.0, 1.0)) if abs(tan.z) < 0.92 else Vector((1.0, 0.0, 0.0))
+        right = tan.cross(up_ref).normalized()
+        up = right.cross(tan).normalized()
+        ring = []
+        for i in range(segs):
+            a = math.tau * i / segs
+            offset = right * (math.cos(a) * rad * oval_x) + up * (math.sin(a) * rad * oval_z)
+            ring.append(bm.verts.new(pt + offset))
+        loops.append(ring)
+    for a, b in zip(loops, loops[1:]):
+        for i in range(segs):
+            j = (i + 1) % segs
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bm.faces.new(list(reversed(loops[0])))
+    if close_end:
+        tip = points[-1] + (points[-1] - points[-2]).normalized() * (radii[-1] * 0.65)
+        tip_v = bm.verts.new(tip)
+        for i in range(segs):
+            j = (i + 1) % segs
+            bm.faces.new((loops[-1][i], loops[-1][j], tip_v))
+    ob = mesh.obj_from_bmesh(name, bm, material, smooth=True)
+    for p in ob.data.polygons:
+        p.use_smooth = True
     mesh.uv_box(ob, 3.0)
     return ob
 
 
-def make_finger(name, base_loc, side_sign, length_scale, material):
-    """Three-phalanx relaxed/grip-ready finger extending forward (+Y) and slightly curled (-Z)."""
-    parent = make_parent_empty(name, base_loc)
-    seg_lens = [0.036 * length_scale, 0.025 * length_scale, 0.019 * length_scale]
-    radii = [0.0095, 0.0085, 0.0074, 0.0058]
-    curls = [-0.28, -0.52, -0.35]
-    y_acc = 0.0
-    z_acc = 0.0
-    pitch_acc = 0.0
-    for i, (sl, curl) in enumerate(zip(seg_lens, curls)):
-        pitch_acc += curl
-        seg = make_tapered_limb(f"{name}_P{i}", radii[i], radii[i + 1], sl, material, segs=12, rings=2)
-        rot_m = Euler((pitch_acc, 0.0, side_sign * 0.04 * (i == 0))).to_matrix().to_4x4()
-        seg.data.transform(Matrix.Translation((0.0, y_acc, z_acc)) @ rot_m)
-        attach(seg, parent)
-        y_acc += math.cos(pitch_acc) * (sl - 0.003)
-        z_acc += math.sin(pitch_acc) * (sl - 0.003)
-    return parent
+def make_sculpted_palm(name, side_sign, material):
+    """Organic lofted wrist -> arched palm -> softly rounded knuckle ridge."""
+    # Cross-section stations along Y (wrist 0.0 -> knuckles 0.105 m)
+    stations = [
+        # (y, half_width_x, half_thick_z, center_x, center_z)
+        (-0.008, 0.032, 0.022, 0.0, 0.0),
+        (0.014, 0.036, 0.022, -side_sign * 0.001, 0.002),
+        (0.042, 0.043, 0.020, -side_sign * 0.003, 0.004),
+        (0.072, 0.044, 0.018, -side_sign * 0.002, 0.003),
+        (0.095, 0.042, 0.016, 0.0, -0.002),
+        (0.108, 0.038, 0.013, 0.0, -0.006),
+    ]
+    segs = 18
+    bm = bmesh.new()
+    loops = []
+    for y, hw, hz, cx, cz in stations:
+        ring = []
+        for i in range(segs):
+            a = math.tau * i / segs
+            ca, sa = math.cos(a), math.sin(a)
+            # Subtle palmar hollow on underside, fuller rounded dorsal back
+            arch = 0.003 * (1.0 - ca * ca) * (1.0 if sa > 0 else -0.4)
+            # Soft super-ellipse shaping avoids boxy rectangular corners
+            sx = math.copysign(abs(ca) ** 0.78, ca) * hw
+            sz = math.copysign(abs(sa) ** 0.82, sa) * hz + arch
+            ring.append(bm.verts.new((cx + sx, y, cz + sz)))
+        loops.append(ring)
+    for a, b in zip(loops, loops[1:]):
+        for i in range(segs):
+            j = (i + 1) % segs
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bm.faces.new(list(reversed(loops[0])))
+    bm.faces.new(loops[-1])
+    ob = mesh.obj_from_bmesh(name, bm, material, smooth=True)
+    return apply_subsurf(ob, levels=1)
+
+
+def make_smooth_finger(name, base_loc, side_sign, splay, lscale, curls, material):
+    """Single seamless curved finger rooted inside the palm knuckle line."""
+    # Root 12 mm back inside the palm so zero gap can ever appear from any camera angle
+    pts = [Vector((base_loc[0], base_loc[1] - 0.014, base_loc[2]))]
+    radii = [0.0102]
+    seg_lens = [0.015, 0.032 * lscale, 0.023 * lscale, 0.018 * lscale]
+    rad_vals = [0.0098, 0.0088, 0.0076, 0.0060]
+    p = pts[0].copy()
+    pitch = -0.06
+    for idx, (sl, r, dc) in enumerate(zip(seg_lens, rad_vals, curls)):
+        pitch += dc
+        step = Vector((
+            math.sin(splay) * sl * (1.0 if idx > 0 else 0.25),
+            math.cos(pitch) * sl,
+            math.sin(pitch) * sl,
+        ))
+        p = p + step
+        pts.append(p.copy())
+        radii.append(r)
+    return make_curved_tube(name, pts, radii, material, segs=12, oval_x=1.02, oval_z=0.95)
+
+
+def make_smooth_thumb(name, side_sign, material):
+    """Seamless opposable thumb starting deep inside the palmar thenar pad."""
+    pts = [
+        Vector((-side_sign * 0.022, 0.020, -0.004)),
+        Vector((-side_sign * 0.039, 0.036, -0.009)),
+        Vector((-side_sign * 0.049, 0.056, -0.017)),
+        Vector((-side_sign * 0.047, 0.077, -0.028)),
+        Vector((-side_sign * 0.041, 0.094, -0.036)),
+    ]
+    radii = [0.0195, 0.0145, 0.0112, 0.0095, 0.0075]
+    return make_curved_tube(name, pts, radii, material, segs=12, oval_x=1.05, oval_z=0.92)
 
 
 def build_arm_side(side: str, side_sign: float, mats):
     """Build one complete executive arm extending along Blender +Y (Three.js -Z)."""
     arm_root = make_parent_empty(f"{side}Arm", (side_sign * 0.22, 0.0, 0.0))
 
-    # Tailored wool suit forearm sleeve (0 -> 0.265 m forward)
     sleeve = make_tapered_limb(
         f"{side}Sleeve", 0.068, 0.046, 0.270, mats["suit"], segs=22, rings=6, oval_x=1.06, oval_z=0.96
     )
     attach(sleeve, arm_root)
 
-    # Subtle sleeve seam cuff hem ring + 2 dark horn jacket buttons on outer edge
     hem = make_tapered_limb(
         f"{side}SleeveHem", 0.0475, 0.0465, 0.016, mats["suit_dark"], segs=22, rings=1, oval_x=1.06, oval_z=0.96
     )
@@ -108,20 +203,17 @@ def build_arm_side(side: str, side_sign: float, mats):
         )
         attach(btn, arm_root)
 
-    # Crisp white French shirt cuff peeking past sleeve (0.268 -> 0.300 m)
     cuff = make_tapered_limb(
         f"{side}Cuff", 0.041, 0.039, 0.034, mats["cuff"], segs=22, rings=2, oval_x=1.10, oval_z=0.88
     )
     cuff.data.transform(Matrix.Translation((0.0, 0.266, 0.0)))
     attach(cuff, arm_root)
 
-    # Brushed brass cufflink on outer cuff edge
     cl = mesh.cylinder(
         f"{side}Cufflink", 0.0082, 0.006, (side_sign * 0.044, 0.285, -0.002), mats["brass"], axis="X", verts=14, bevel=0.0012
     )
     attach(cl, arm_root)
 
-    # Classic silver-bezel executive wristwatch with dark leather strap on Left wrist
     if side == "Left":
         strap = make_tapered_limb(
             "LeftWatchStrap", 0.0385, 0.0385, 0.018, mats["leather"], segs=20, rings=1, oval_x=1.12, oval_z=0.84
@@ -140,50 +232,25 @@ def build_arm_side(side: str, side_sign: float, mats):
         for o in (case, dial, crown):
             attach(o, arm_root)
 
-    # Hand pivot at wrist (0.305 m)
     hand_root = make_parent_empty(f"{side}Hand", (0.0, 0.305, 0.0))
     attach(hand_root, arm_root)
 
-    # Wrist bridge
-    wrist = make_tapered_limb(
-        f"{side}Wrist", 0.033, 0.035, 0.026, mats["skin"], segs=16, rings=2, oval_x=1.14, oval_z=0.72
-    )
-    attach(wrist, hand_root)
-
-    # Sculpted palm block
-    palm = make_rounded_box(
-        f"{side}Palm", (0.078, 0.088, 0.032), (0.0, 0.056, 0.0), mats["skin"], bevel=0.011, segs=2
-    )
+    palm = make_sculpted_palm(f"{side}Palm", side_sign, mats["skin"])
     attach(palm, hand_root)
 
-    # Knuckle ridge softening
-    knuckles = make_rounded_box(
-        f"{side}Knuckles", (0.080, 0.024, 0.028), (0.0, 0.092, -0.002), mats["skin"], bevel=0.009, segs=2
-    )
-    attach(knuckles, hand_root)
-
-    # Four articulated fingers (index -> pinky)
+    # Four continuous curved fingers rooted cleanly inside the palm with natural relaxed curl & splay
     finger_specs = [
-        ("Index", -side_sign * 0.029, 0.96),
-        ("Middle", -side_sign * 0.010, 1.04),
-        ("Ring", side_sign * 0.010, 0.95),
-        ("Pinky", side_sign * 0.028, 0.78),
+        ("Index", (-side_sign * 0.028, 0.097, -0.003), -side_sign * 0.05, 0.96, [0.0, -0.22, -0.44, -0.28]),
+        ("Middle", (-side_sign * 0.009, 0.100, -0.001), -side_sign * 0.01, 1.05, [0.0, -0.26, -0.48, -0.32]),
+        ("Ring", (side_sign * 0.010, 0.098, -0.003), side_sign * 0.03, 0.96, [0.0, -0.30, -0.52, -0.34]),
+        ("Pinky", (side_sign * 0.028, 0.093, -0.006), side_sign * 0.07, 0.78, [0.0, -0.34, -0.56, -0.36]),
     ]
-    for fname, fx, lscale in finger_specs:
-        f_root = make_finger(f"{side}{fname}", (fx, 0.096, 0.0), side_sign, lscale, mats["skin"])
-        attach(f_root, hand_root)
+    for fname, base_loc, splay, lscale, curls in finger_specs:
+        f_ob = make_smooth_finger(f"{side}{fname}", base_loc, side_sign, splay, lscale, curls, mats["skin"])
+        attach(f_ob, hand_root)
 
-    # Opposable thumb angled inward across grip line
-    thumb_root = make_parent_empty(f"{side}Thumb", (-side_sign * 0.036, 0.038, -0.004))
-    attach(thumb_root, hand_root)
-    t_seg1 = make_tapered_limb(f"{side}ThumbP0", 0.0125, 0.0105, 0.038, mats["skin"], segs=12, rings=2)
-    t_m1 = Euler((-0.36, 0.0, -side_sign * 0.56)).to_matrix().to_4x4()
-    t_seg1.data.transform(t_m1)
-    attach(t_seg1, thumb_root)
-    t_seg2 = make_tapered_limb(f"{side}ThumbP1", 0.0102, 0.0080, 0.030, mats["skin"], segs=12, rings=2)
-    t_m2 = Matrix.Translation((-side_sign * 0.018, 0.030, -0.012)) @ Euler((-0.52, 0.0, -side_sign * 0.25)).to_matrix().to_4x4()
-    t_seg2.data.transform(t_m2)
-    attach(t_seg2, thumb_root)
+    thumb = make_smooth_thumb(f"{side}Thumb", side_sign, mats["skin"])
+    attach(thumb, hand_root)
 
     return arm_root
 

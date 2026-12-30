@@ -24,6 +24,7 @@ const PLUGIN_CSP = [
 export async function gpuLock(maxWaitMs = 240_000): Promise<() => void> {
 	const dir = join(tmpdir(), "pulsar-office-gpu.lock");
 	const deadline = Date.now() + maxWaitMs;
+	let said = false;
 	for (;;) {
 		try {
 			mkdirSync(dir);
@@ -35,6 +36,7 @@ export async function gpuLock(maxWaitMs = 240_000): Promise<() => void> {
 			let alive = true;
 			try { process.kill(Number(readFileSync(join(dir, "pid"), "utf8")), 0); } catch (e: any) { alive = e?.code === "EPERM" || (e?.code === "ENOENT" && Date.now() - (statSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? 0) < 3000); }
 			if (!alive) { rmSync(dir, { recursive: true, force: true }); continue; }
+			if (!said && (said = true)) console.log("waiting for the GPU lock");
 			if (Date.now() > deadline) throw new Error("GPU lock is busy; try again later");
 			await Bun.sleep(250);
 		}
@@ -106,12 +108,22 @@ export async function openOffice(browser: any, origin: string, w: number, h: num
 	// Virtual time stands still until the world exists, so load speed cannot change the simulation.
 	const deadline = Date.now() + 60_000;
 	while (!(await page.evaluate(() => Boolean((window as any).__PULSAR_OFFICE_DEBUG__?.getLayout())))) {
-		if (Date.now() > deadline) throw new Error(`world did not load: ${errors.join(" | ")}`);
+			if (Date.now() > deadline) throw new Error(`world did not load: ${errors.join(" | ")}`);
 		await page.evaluate(() => (window as any).__H.pump(1, 0));
 		await Bun.sleep(50);
 	}
 	await page.evaluate(() => (window as any).__H.pump(150));
 	return page;
+}
+
+/** Steps the game until the traced light is final. Returns the number of frames; 0 for builds without it. */
+export async function settleLight(page: any): Promise<number> {
+	let n = 0;
+	while (n < 1800 && (await page.evaluate(() => Boolean((window as any).__PULSAR_OFFICE_DEBUG__.giBusy?.())))) {
+		await page.evaluate(() => (window as any).__H.pump(30));
+		n += 30;
+	}
+	return n;
 }
 
 export type View = [number[], number[]];

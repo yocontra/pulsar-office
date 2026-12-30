@@ -1,0 +1,474 @@
+import * as THREE from "three";
+import type { GiScene, Rgb } from "./GiScene.ts";
+import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
+
+const DIRS = 6;
+/** Facing codes read by giLightCos() in giShaders.ts. */
+const FACING = { "-y": 1, "+x": 2, "-x": 3, "+z": 4, "-z": 5, zz: 6 } as const;
+/** Bounce rays per texel in one batch, and the average total with the shadow rays to nearby panels. */
+const RAYS = 8;
+const RAYS_COST = 30;
+const MAX_TEXELS = 5_200_000;
+const BOX_ROW = 256;
+const INDEX_ROW = 1024;
+
+interface Region { x0: number; x1: number; z0: number; z1: number }
+interface Epoch { rays: number; bounce: boolean }
+interface Job { fine?: boolean; region: Region; epochs: Epoch[]; epoch: number; batch: number; tile: number }
+
+/** Uniforms shared by the baker and by every patched material. */
+const shared = {
+	uGiBoxes: { value: null as THREE.Texture | null },
+	uGiCells: { value: null as THREE.Texture | null },
+	uGiIndex: { value: null as THREE.Texture | null },
+	uGiLightCells: { value: null as THREE.Texture | null },
+	uGiCellInfo: { value: new THREE.Vector4() },
+	uGiVolume: { value: null as THREE.Texture | null },
+	uGiOrigin: { value: new THREE.Vector3() },
+	uGiVoxel: { value: new THREE.Vector3(1, 1, 1) },
+	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
+	uGiOcc: { value: Array.from({ length: 48 }, () => new THREE.Vector4()) },
+	uGiOccCount: { value: 0 },
+	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
+	uGiUnlit: { value: 1 },
+	uGiOff: { value: 0 },
+	/** Camera-to-world of the main camera, so the first-person overlay scene samples the right spot too. */
+	uGiCamWorld: { value: new THREE.Matrix4() },
+};
+
+const VERT = /* glsl */ `
+in vec3 position;
+in float aTile;
+uniform vec4 uRegion;
+uniform vec3 uGiDim;
+void main() {
+	vec2 tile = vec2(mod(aTile, uGiDim.y), floor(aTile / uGiDim.y));
+	vec2 px = tile * uGiDim.xz + mix(uRegion.xy, uRegion.zw, position.xy);
+	gl_Position = vec4(px / vec2(uGiDim.x * uGiDim.y, uGiDim.z * ${DIRS}.0) * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+function dataTexture(data: Float32Array, w: number, h: number, format: THREE.PixelFormat): THREE.DataTexture {
+	const t = new THREE.DataTexture(data, w, h, format, THREE.FloatType);
+	t.minFilter = t.magFilter = THREE.NearestFilter;
+	t.needsUpdate = true;
+	return t;
+}
+
+/**
+ * Path-traced global illumination for a world of boxes and light panels.
+ * Light is traced on the GPU into an irradiance volume, off the frame budget, and re-traced
+ * around any light that changes. Reading it back costs a few texture fetches per pixel.
+ */
+export class GlobalIllumination {
+	private readonly renderer: THREE.WebGLRenderer;
+	private accum: THREE.WebGLRenderTarget | null = null;
+	private display: THREE.WebGLRenderTarget | null = null;
+	private boxData: Float32Array | null = null;
+	private boxTex: THREE.DataTexture | null = null;
+	private lights = new Map<string, { index: number; base: Rgb; x: number; z: number }>();
+	private levels = new Map<string, number>();
+	private jobs: Job[] = [];
+	private dirty: Region | null = null;
+	private readonly quad: THREE.InstancedBufferGeometry;
+	private readonly mesh: THREE.Mesh;
+	private readonly stage = new THREE.Scene();
+	private readonly cam = new THREE.Camera();
+	private readonly bake: THREE.RawShaderMaterial;
+	private readonly resolve: THREE.RawShaderMaterial;
+	/** Rooms in voxel units, and those that still show the coarse pass. */
+	private zones: Region[] = [];
+	private coarse = new Set<Region>();
+	private tileAttr: THREE.InstancedBufferAttribute | null = null;
+
+	static supported(renderer: THREE.WebGLRenderer): boolean {
+		return renderer.extensions.has("EXT_color_buffer_float") && renderer.extensions.has("EXT_float_blend");
+	}
+
+	constructor(renderer: THREE.WebGLRenderer) {
+		this.renderer = renderer;
+		this.quad = new THREE.InstancedBufferGeometry();
+		this.quad.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0]), 3));
+		const common = { glslVersion: THREE.GLSL3, vertexShader: VERT, depthTest: false, depthWrite: false } as const;
+		this.bake = new THREE.RawShaderMaterial({
+			...common,
+			fragmentShader: BAKE_FRAG,
+			uniforms: { ...shared, uRegion: { value: new THREE.Vector4() }, uFirst: { value: 0 }, uRays: { value: 8 }, uBounce: { value: true }, uMask: { value: null } },
+			transparent: true,
+			blending: THREE.CustomBlending,
+			blendSrc: THREE.ConstantAlphaFactor,
+			blendDst: THREE.OneMinusConstantAlphaFactor,
+		});
+		this.resolve = new THREE.RawShaderMaterial({
+			...common,
+			fragmentShader: RESOLVE_FRAG,
+			uniforms: { uSrc: { value: null }, uGiDim: shared.uGiDim, uRegion: this.bake.uniforms.uRegion! },
+			blending: THREE.NoBlending,
+		});
+		this.mesh = new THREE.Mesh(this.quad, this.bake);
+		this.mesh.frustumCulled = false;
+		this.stage.add(this.mesh);
+	}
+
+	setScene(scene: GiScene): void {
+		this.releaseScene();
+		const { bounds, boxes } = scene;
+		// --- Column grid: which boxes touch each 1 m column
+		const cw = Math.ceil(bounds.maxX - bounds.minX) + 2;
+		const cd = Math.ceil(bounds.maxZ - bounds.minZ) + 2;
+		const ox = bounds.minX - 1;
+		const oz = bounds.minZ - 1;
+		const cols: number[][] = Array.from({ length: cw * cd }, () => []);
+		boxes.forEach((b, i) => {
+			const x0 = Math.max(0, Math.floor(b.min[0] - ox));
+			const x1 = Math.min(cw - 1, Math.floor(b.max[0] - ox));
+			const z0 = Math.max(0, Math.floor(b.min[2] - oz));
+			const z1 = Math.min(cd - 1, Math.floor(b.max[2] - oz));
+			for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cols[z * cw + x]!.push(i);
+		});
+		const cellData = new Float32Array(cw * cd * 2);
+		const flat: number[] = [];
+		cols.forEach((c, i) => {
+			cellData[i * 2] = flat.length;
+			cellData[i * 2 + 1] = c.length;
+			flat.push(...c);
+		});
+		// Panels that can light each column, sorted by nothing: the shader applies the exact radius.
+		const lightCells = new Float32Array(cw * cd * 2);
+		const panelIdx = boxes.flatMap((b, i) => (b.facing ? [i] : []));
+		for (let z = 0; z < cd; z++) {
+			for (let x = 0; x < cw; x++) {
+				const start = flat.length;
+				for (const i of panelIdx) {
+					const b = boxes[i]!;
+					const dx = (b.min[0] + b.max[0]) / 2 - (ox + x + 0.5);
+					const dz = (b.min[2] + b.max[2]) / 2 - (oz + z + 0.5);
+					if (dx * dx + dz * dz < 8.25 * 8.25) flat.push(i);
+				}
+				lightCells[(z * cw + x) * 2] = start;
+				lightCells[(z * cw + x) * 2 + 1] = flat.length - start;
+			}
+		}
+		const idx = new Float32Array(INDEX_ROW * Math.max(1, Math.ceil(flat.length / INDEX_ROW)));
+		idx.set(flat);
+		const rows = Math.max(1, Math.ceil(boxes.length / BOX_ROW));
+		const data = new Float32Array(BOX_ROW * 4 * rows * 4);
+		boxes.forEach((b, i) => {
+			const o = i * 16;
+			data.set(b.min, o);
+			data.set(b.max, o + 4);
+			data[o + 3] = b.facing ? FACING[b.facing] : 0;
+			data.set(b.albedo, o + 8);
+			if (b.emit) data.set(b.emit, o + 12);
+			if (b.emit && b.lightId) {
+				this.lights.set(b.lightId, { index: i, base: b.emit, x: (b.min[0] + b.max[0]) / 2, z: (b.min[2] + b.max[2]) / 2 });
+				const lv = this.levels.get(b.lightId);
+				if (lv !== undefined) for (let k = 0; k < 3; k++) data[o + 12 + k] = b.emit[k]! * lv;
+			}
+		});
+		this.boxData = data;
+		this.boxTex = dataTexture(data, BOX_ROW * 4, rows, THREE.RGBAFormat);
+		shared.uGiBoxes.value = this.boxTex;
+		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGFormat);
+		shared.uGiLightCells.value = dataTexture(lightCells, cw, cd, THREE.RGFormat);
+		shared.uGiIndex.value = dataTexture(idx, INDEX_ROW, idx.length / INDEX_ROW, THREE.RedFormat);
+		shared.uGiCellInfo.value.set(ox, oz, cw, cd);
+
+		// --- Irradiance volume
+		const w = bounds.maxX - bounds.minX;
+		const d = bounds.maxZ - bounds.minZ;
+		const ny = 12;
+		const cap = this.renderer.capabilities.maxTextureSize;
+		let vs = 0.25;
+		while ((w / vs) * (d / vs) * ny * DIRS > MAX_TEXELS || (w / vs) * ny > cap || (d / vs) * DIRS > cap) vs *= 1.08;
+		const nx = Math.ceil(w / vs);
+		const nz = Math.ceil(d / vs);
+		shared.uGiOrigin.value.set(bounds.minX, 0, bounds.minZ);
+		shared.uGiVoxel.value.set(vs, bounds.maxY / ny, vs);
+		shared.uGiDim.value.set(nx, ny, nz);
+		// Most of the bounding box is void between rooms. Only trace where somebody can stand.
+		const mask = new Float32Array(nx * nz);
+		for (const q of scene.zones) {
+			const pad = 0.35;
+			for (let z = Math.max(0, Math.floor((q.minZ - pad - bounds.minZ) / vs)); z < Math.min(nz, Math.ceil((q.maxZ + pad - bounds.minZ) / vs)); z++) {
+				for (let x = Math.max(0, Math.floor((q.minX - pad - bounds.minX) / vs)); x < Math.min(nx, Math.ceil((q.maxX + pad - bounds.minX) / vs)); x++) mask[z * nx + x] = 1;
+			}
+		}
+		(this.bake.uniforms.uMask!.value as THREE.Texture | null)?.dispose();
+		this.bake.uniforms.uMask!.value = dataTexture(mask, nx, nz, THREE.RedFormat);
+		const opts = { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping };
+		this.accum = new THREE.WebGLRenderTarget(nx * ny, nz * DIRS, { ...opts, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+		this.display = new THREE.WebGLRenderTarget(nx * ny, nz * DIRS, { ...opts, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+		shared.uGiVolume.value = this.display.texture;
+		this.resolve.uniforms.uSrc!.value = this.accum.texture;
+		this.tileAttr = new THREE.InstancedBufferAttribute(new Float32Array(ny * DIRS), 1);
+		this.quad.setAttribute("aTile", this.tileAttr);
+		const prev = this.renderer.getRenderTarget();
+		for (const rt of [this.accum, this.display]) {
+			this.renderer.setRenderTarget(rt);
+			this.renderer.clear(true, false, false);
+		}
+		this.renderer.setRenderTarget(prev);
+		this.zones = scene.zones.map((q) => ({
+			x0: Math.max(0, Math.floor((q.minX - 0.35 - bounds.minX) / vs)),
+			x1: Math.min(nx, Math.ceil((q.maxX + 0.35 - bounds.minX) / vs)),
+			z0: Math.max(0, Math.floor((q.minZ - 0.35 - bounds.minZ) / vs)),
+			z1: Math.min(nz, Math.ceil((q.maxZ + 0.35 - bounds.minZ) / vs)),
+		}));
+		this.coarse = new Set(this.zones);
+		this.jobs = [{ region: this.fullRegion(), epochs: [48, 24, 24].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+	}
+
+	/** Scales a light's emission. 0 is off. The surroundings are re-traced over the next frames. */
+	setLight(lightId: string, level: number): void {
+		const l = this.lights.get(lightId);
+		if (!l || !this.boxData || !this.boxTex || this.levels.get(lightId) === level) return;
+		this.levels.set(lightId, level);
+		for (let k = 0; k < 3; k++) this.boxData[l.index * 16 + 12 + k] = l.base[k]! * level;
+		this.boxTex.needsUpdate = true;
+		// Nothing traced yet: the pending bake already picks up the new value.
+		const j = this.jobs[0];
+		if (j && j.epoch === 0 && j.batch === 0 && j.tile === 0) return;
+		const r = 13 / shared.uGiVoxel.value.x;
+		const cx = (l.x - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x;
+		const cz = (l.z - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
+		const f = this.fullRegion();
+		const n = { x0: Math.max(0, Math.floor(cx - r)), x1: Math.min(f.x1, Math.ceil(cx + r)), z0: Math.max(0, Math.floor(cz - r)), z1: Math.min(f.z1, Math.ceil(cz + r)) };
+		const q = this.dirty;
+		this.dirty = q ? { x0: Math.min(q.x0, n.x0), x1: Math.max(q.x1, n.x1), z0: Math.min(q.z0, n.z0), z1: Math.max(q.z1, n.z1) } : n;
+	}
+
+	getLightLevel(lightId: string): number {
+		return this.levels.get(lightId) ?? 1;
+	}
+
+	/** Diagnostics: switches parts of the shading off, to measure what each one costs. */
+	setDisabled(bits: number): void {
+		shared.uGiOff.value = bits;
+	}
+
+	setUnlitLevel(level: number): void {
+		shared.uGiUnlit.value = level;
+	}
+
+	/** Bodies that block light this frame: x, y, z, radius per sphere. */
+	setOccluders(spheres: ReadonlyArray<readonly [number, number, number, number]>): void {
+		const n = Math.min(spheres.length, shared.uGiOcc.value.length);
+		for (let i = 0; i < n; i++) shared.uGiOcc.value[i]!.set(...(spheres[i] as [number, number, number, number]));
+		shared.uGiOccCount.value = n;
+	}
+
+	/** Forces the GPU to finish, then returns milliseconds and rays for a fixed amount of tracing. Diagnostics only. */
+	benchmark(rays = 60e6): { ms: number; mrays: number; texels: number } {
+		const px = new Float32Array(4);
+		const sync = () => this.renderer.readRenderTargetPixels(this.accum!, 0, 0, 1, 1, px);
+		const job: Job = { region: this.fullRegion(), epochs: [{ rays: 1e9, bounce: true }], epoch: 0, batch: 0, tile: 0 };
+		const prev = this.renderer.getRenderTarget();
+		sync();
+		const t = performance.now();
+		let done = 0;
+		while (done < rays) done += this.step(job, 10e6);
+		sync();
+		const ms = performance.now() - t;
+		this.renderer.setRenderTarget(prev);
+		return { ms, mrays: done / 1e6, texels: this.accum!.width * this.accum!.height };
+	}
+
+	get busy(): boolean {
+		return this.jobs.length > 0 || this.dirty !== null || this.coarse.size > 0;
+	}
+
+	/** Traces up to `rayBudget` rays, then returns. Call once per frame. */
+	update(camera: THREE.Camera, rayBudget: number): void {
+		shared.uGiCamWorld.value.copy(camera.matrixWorld);
+		if (!this.accum || !this.display) return;
+		// A new change restarts only after the running quick pass, so a flickering light still converges.
+		if (this.dirty && (!this.jobs[0] || this.jobs[0].fine)) {
+			const d = this.dirty;
+			this.jobs = [{ region: d, epochs: [16, 16, 16].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+			for (const z of this.zones) if (z.x0 < d.x1 && z.x1 > d.x0 && z.z0 < d.z1 && z.z1 > d.z0) this.coarse.add(z);
+			this.dirty = null;
+		}
+		if (!this.jobs[0]) this.refineNearest(camera);
+		if (!this.jobs[0]) return;
+		const r = this.renderer;
+		const prevTarget = r.getRenderTarget();
+		const prevAuto = r.autoClear;
+		r.autoClear = false;
+		let budget = rayBudget;
+		while (budget > 0 && this.jobs[0]) budget -= this.step(this.jobs[0], budget);
+		r.setRenderTarget(prevTarget);
+		r.autoClear = prevAuto;
+	}
+
+	/** The long, smooth pass goes room by room, and the room with the camera comes first. */
+	private refineNearest(camera: THREE.Camera): void {
+		const m = camera.matrixWorld.elements;
+		const x = (m[12]! - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x;
+		const z = (m[14]! - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
+		let best: Region | null = null;
+		let bestD = Infinity;
+		for (const r of this.coarse) {
+			const d = Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1));
+			if (d < bestD) {
+				bestD = d;
+				best = r;
+			}
+		}
+		if (!best) return;
+		this.coarse.delete(best);
+		this.jobs.push({ fine: true, region: best, epochs: [{ rays: 256, bounce: true }], epoch: 0, batch: 0, tile: 0 });
+	}
+
+	private step(job: Job, budget: number): number {
+		const ep = job.epochs[job.epoch]!;
+		const tiles = shared.uGiDim.value.y * DIRS;
+		const area = (job.region.x1 - job.region.x0) * (job.region.z1 - job.region.z0);
+		const n = Math.min(tiles - job.tile, Math.max(1, Math.floor(budget / (area * RAYS_COST))));
+		const u = this.bake.uniforms;
+		(u.uRegion!.value as THREE.Vector4).set(job.region.x0, job.region.z0, job.region.x1, job.region.z1);
+		u.uFirst!.value = job.batch * RAYS;
+		u.uRays!.value = RAYS;
+		u.uBounce!.value = ep.bounce;
+		this.bake.blendAlpha = 1 / (job.batch + 1);
+		this.draw(this.bake, this.accum!, job.tile, n);
+		job.tile += n;
+		if (job.tile >= tiles) {
+			job.tile = 0;
+			job.batch++;
+			if (job.batch * RAYS >= ep.rays) {
+				this.draw(this.resolve, this.display!, 0, tiles);
+				job.batch = 0;
+				job.epoch++;
+				if (job.epoch >= job.epochs.length) this.jobs.shift();
+			}
+		}
+		return n * area * RAYS_COST;
+	}
+
+	private draw(mat: THREE.RawShaderMaterial, target: THREE.WebGLRenderTarget, first: number, count: number): void {
+		const a = this.tileAttr!;
+		for (let i = 0; i < count; i++) a.setX(i, first + i);
+		a.needsUpdate = true;
+		this.quad.instanceCount = count;
+		this.mesh.material = mat;
+		this.renderer.setRenderTarget(target);
+		this.renderer.render(this.stage, this.cam);
+	}
+
+	private fullRegion(): Region {
+		return { x0: 0, x1: shared.uGiDim.value.x, z0: 0, z1: shared.uGiDim.value.z };
+	}
+
+	private releaseScene(): void {
+		this.accum?.dispose();
+		this.display?.dispose();
+		shared.uGiBoxes.value?.dispose();
+		shared.uGiCells.value?.dispose();
+		shared.uGiIndex.value?.dispose();
+		shared.uGiLightCells.value?.dispose();
+		this.lights.clear();
+		this.jobs = [];
+		this.zones = [];
+		this.coarse.clear();
+		this.dirty = null;
+	}
+
+	dispose(): void {
+		this.releaseScene();
+		this.quad.dispose();
+		this.bake.dispose();
+		this.resolve.dispose();
+	}
+}
+
+const PARS = /* glsl */ `
+uniform mat4 uGiCamWorld;
+${GI_TRACE_GLSL}
+${GI_CEILING_GLSL}
+${GI_VOLUME_GLSL}
+${GI_OCCLUDER_GLSL}
+`;
+
+const LIGHT = /* glsl */ `
+#if defined( RE_IndirectDiffuse ) && defined( RE_IndirectSpecular )
+{
+	mat3 giRot = mat3( uGiCamWorld );
+	vec3 giP = ( uGiCamWorld * vec4( - vViewPosition, 1.0 ) ).xyz;
+	vec3 giN = normalize( giRot * geometryNormal );
+	vec3 giG = normalize( giRot * nonPerturbedNormal );
+	vec3 giR = normalize( giRot * reflect( - geometryViewDir, geometryNormal ) );
+	float giOcc = giOcclusion( giP, giG );
+	iblIrradiance += giIrradiance( giP, giN, giG ) * giOcc;
+	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI * giOcc;
+	float giSharp = 1.0 - smoothstep( 0.14, 0.46, material.roughness );
+	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
+		GiHit h;
+		if ( giTrace( giP + giG * 0.012, giR, 45.0, h ) ) {
+			vec3 hp = giP + giR * h.t;
+			float giCone = h.t * ( 0.003 + material.roughness * material.roughness * 1.4 );
+			vec3 giE = h.n.y < -0.5 && hp.y > 2.5 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
+			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
+			giSpec = mix( giSpec, L, giSharp );
+		}
+	}
+	radiance += giSpec;
+	#ifdef USE_CLEARCOAT
+		clearcoatRadiance += giIrradiance( giP, normalize( giRot * reflect( - geometryViewDir, geometryClearcoatNormal ) ), giG ) * RECIPROCAL_PI;
+	#endif
+}
+#endif
+`;
+
+/** Visible light panels take their brightness from the traced scene, so a dead light also looks dead. */
+const EMITTER = /* glsl */ `
+{
+	vec3 giP = ( uGiCamWorld * vec4( - vViewPosition, 1.0 ) ).xyz;
+	GiHit h;
+	totalEmissiveRadiance *= giTrace( vec3( giP.x, giP.y - 0.06, giP.z ), vec3( 0.0, 1.0, 0.0 ), 0.2, h ) ? giEmission( h.box ) : vec3( 0.0 );
+}
+`;
+
+type CompileFn = THREE.Material["onBeforeCompile"];
+let installed = false;
+
+/**
+ * Hooks the prototype of MeshStandardMaterial (and Physical), so every material, current or future,
+ * is lit by the volume. A material's own onBeforeCompile still runs first.
+ */
+export function installGiMaterials(): void {
+	if (installed) return;
+	installed = true;
+	const own = new WeakMap<THREE.Material, CompileFn>();
+	const proto = THREE.MeshStandardMaterial.prototype;
+	Object.defineProperty(proto, "onBeforeCompile", {
+		configurable: true,
+		get(this: THREE.Material): CompileFn {
+			const user = own.get(this);
+			return (shader, renderer) => {
+				user?.call(this, shader, renderer);
+				// A material that chains an earlier hook arrives here twice.
+				if (shader.fragmentShader.includes("uGiCamWorld")) return;
+				Object.assign(shader.uniforms, shared);
+				shader.fragmentShader = shader.fragmentShader
+					.replace("#include <common>", `#include <common>\n${PARS}`)
+					.replace("#include <lights_fragment_maps>", `#include <lights_fragment_maps>\n${LIGHT}`);
+				if (this.userData?.giEmitter) shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${EMITTER}`);
+			};
+		},
+		set(this: THREE.Material, fn: CompileFn) {
+			own.set(this, fn);
+		},
+	});
+	// Unlit materials have no light to lose in a blackout, so they follow one shared level.
+	for (const cls of [THREE.MeshBasicMaterial, THREE.SpriteMaterial]) {
+		cls.prototype.onBeforeCompile = function (shader) {
+			shader.uniforms.uGiUnlit = shared.uGiUnlit;
+			shader.fragmentShader = shader.fragmentShader
+				.replace("#include <common>", "#include <common>\nuniform float uGiUnlit;")
+				.replace("#include <opaque_fragment>", "#include <opaque_fragment>\ngl_FragColor.rgb *= uGiUnlit;");
+		};
+	}
+	proto.customProgramCacheKey = function (this: THREE.Material) {
+		return `gi${this.userData?.giEmitter ? "E" : ""}|${own.get(this)?.toString() ?? ""}`;
+	};
+}
