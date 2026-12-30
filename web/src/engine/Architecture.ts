@@ -552,8 +552,8 @@ export function buildArchitecture(
 			const first = Math.max(0, Math.round((n - (count - 1) * pitch - span) / 2));
 			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
 		};
-		// One lamp, then two dark bays: the walls go from bright to dim and back, as in a real corridor.
-		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2).filter((_, i) => i % 3 === 1);
+		// The unbroken light spine of the Severance corridors.
+		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
 		const xs = kind === "corridor" ? [nx / 2 - 1] : starts(nx, spanX, 5);
 		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
 		for (const ix of xs) {
