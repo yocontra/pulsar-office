@@ -1,6 +1,7 @@
 /**
  * Repeatable stills from fixed views.
- *   bun scripts/capture-views.ts --web dist/web --out <dir> [--views lobby,room] [--shard 1/2] [--hud] [--size 1920x1080]
+ *   bun scripts/capture-views.ts --web dist/web --out <dir> [--views lobby,room] [--shard 1/2] [--hud] [--size 1920x1080] [--off 0,1,8]
+ *   --off: the same view once for each set of test bits (see setDisabled in OfficeEngine)
  */
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -32,6 +33,7 @@ try {
 	console.log(`light settled after ${await settleLight(page)} frames`);
 	const looksArg = process.argv.indexOf("--looks");
 	const looks = looksArg > 0 ? process.argv[looksArg + 1]!.split(",").map((l) => l.split(":").map(Number)) : [null];
+	const offs = arg("off", "0").split(",").map(Number);
 	for (const look of looks) for (const [base, view] of picked) {
 		const name = look ? `${base}@${look.join("-")}` : base;
 		if (look) await page.evaluate((l: number[]) => (window as any).__PULSAR_OFFICE_DEBUG__.setLook(l[0], l[1]), look as number[]);
@@ -41,7 +43,10 @@ try {
 		await setView(page, view);
 		await page.evaluate(() => (window as any).__H.pump(3));
 		const st = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getStats());
-		await page.screenshot({ path: join(OUT, `${name}.jpg`), type: "jpeg", quality: 93 });
+		for (const bits of offs) {
+			if (offs.length > 1) await page.evaluate((b: number) => { (window as any).__PULSAR_OFFICE_DEBUG__.setDisabled(b); (window as any).__H.pump(3); }, bits);
+			await page.screenshot({ path: join(OUT, bits ? `${name}-off${bits}.jpg` : `${name}.jpg`), type: "jpeg", quality: 93 });
+		}
 		console.log(`${name} calls=${st.drawCalls} tris=${st.triangles} ${st.bufferWidth}x${st.bufferHeight}`);
 	}
 } finally {

@@ -1,6 +1,5 @@
 import {
 	BloomEffect,
-	BrightnessContrastEffect,
 	EdgeDetectionMode,
 	EffectComposer,
 	EffectPass,
@@ -48,6 +47,7 @@ import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/G
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
 import { LOBBY_BENCH } from "./props/PropPlan.ts";
+import { FilmContrastEffect } from "./FilmContrastEffect.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
@@ -101,7 +101,7 @@ const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "meta
 const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
 
 /** Exposure for the traced lighting with every panel lit. */
-const BASE_EXPOSURE = 1.1;
+const BASE_EXPOSURE = 1.18;
 
 type DrawItem = { id: number; z: number; groupOrder: number; renderOrder: number; geometry: THREE.BufferGeometry; object: THREE.Object3D };
 
@@ -140,7 +140,7 @@ export class OfficeEngine {
 	private giWarmup = 0;
 	private readyBy: number | null = null;
 	private readonly look = { exposure: BASE_EXPOSURE };
-	private contrastEffect: BrightnessContrastEffect | null = null;
+	private contrastEffect: FilmContrastEffect | null = null;
 	private power: PowerGrid | null = null;
 	private dressing: SetDressing | null = null;
 	private culling: RoomCulling | null = null;
@@ -309,7 +309,7 @@ export class OfficeEngine {
 			mipmapBlur: true,
 		});
 		const tone = new ToneMappingEffect({ mode: this.gi ? ToneMappingMode.AGX : ToneMappingMode.ACES_FILMIC });
-		const contrast = new BrightnessContrastEffect({ brightness: 0.0, contrast: this.gi ? 0.16 : 0 });
+		const contrast = new FilmContrastEffect(this.gi ? 0.52 : 0);
 		this.contrastEffect = contrast;
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
