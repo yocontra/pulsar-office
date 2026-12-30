@@ -4,7 +4,7 @@
  */
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView } from "./lib-harness.ts";
+import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView, settleLight } from "./lib-harness.ts";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const ROOT = join(import.meta.dir, "..");
@@ -64,6 +64,7 @@ try {
 		if (only.length && !only.includes(name)) continue;
 		await setView(page, shot.pose ?? (views[shot.view ?? "corridor"] as any));
 		await dbg("equipWeapon", null);
+		await settleLight(page);
 		await pump(2);
 		await dbg("equipWeapon", shot.weapon);
 		for (const s of shot.steps) {

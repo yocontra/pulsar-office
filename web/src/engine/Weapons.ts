@@ -535,6 +535,7 @@ export class WeaponSystem {
 		this.chargeTime = 0;
 		this.attackTimer = 0;
 		this.contactDone = true;
+		this.contactQueue.length = 0;
 		for (const k of WEAPON_KINDS) this.models[k].visible = k === kind;
 	}
 
@@ -1086,6 +1087,7 @@ export class WeaponSystem {
 
 	dispose(): void {
 		this.stopHands?.();
+		this.contactQueue.length = 0;
 		this.viewScene.remove(this.viewRoot);
 		this.scene.remove(this.fx.group);
 		for (const d of this.disposables) d.dispose();
