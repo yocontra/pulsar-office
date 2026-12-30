@@ -905,7 +905,7 @@ export class WeaponSystem {
 	private stopOnTarget(): void {
 		const bat = this.equipped === "bat";
 		this.struck = true;
-		this.weaponHold = bat ? (this.heavySwing ? 0.085 : 0.055) : 0.035;
+		this.weaponHold = bat ? (this.heavySwing ? 0.08 : 0.055) : 0.06;
 		this.kickPitch.kick(bat ? 0.13 : 0.05);
 	}
 
