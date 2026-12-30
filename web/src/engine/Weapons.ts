@@ -1,9 +1,10 @@
 import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
 import { EffectPools } from "./player/Effects.ts";
-import { HandRig } from "./player/Hands.ts";
+import { growHands, HandRig } from "./player/Hands.ts";
 import { clamp, smooth01, Spring } from "./player/math.ts";
 import { playerMotion } from "./player/motion.ts";
 import { type HitSurface, raycastLayout } from "./player/raycast.ts";
@@ -156,11 +157,12 @@ const GUN_REST: ViewPose = { pos: [0.135, -0.158, -0.40], rot: [0.015, 0.055, -0
 const GUN_ADS: ViewPose = { pos: [0, -0.0835, -0.43], rot: [0, 0, 0] };
 const GUN_SPRINT: ViewPose = { pos: [0.10, -0.20, -0.33], rot: [-0.42, 0.72, 0.28] };
 const GUN_WALL: ViewPose = { pos: [0.12, -0.215, -0.31], rot: [0.72, 0.22, 0.05] };
-const GUN_RELOAD: ViewPose = { pos: [0.085, -0.135, -0.34], rot: [0.34, 0.30, -0.62] };
-const SAW_REST: ViewPose = { pos: [0.205, -0.185, -0.50], rot: [0.10, Math.PI * 0.45, 0.10] };
-const SAW_ADS: ViewPose = { pos: [0.15, -0.15, -0.46], rot: [0.04, Math.PI * 0.48, 0.02] };
-const SAW_SPRINT: ViewPose = { pos: [0.24, -0.25, -0.40], rot: [0.25, Math.PI * 0.62, -0.35] };
-const SAW_WALL: ViewPose = { pos: [0.22, -0.20, -0.33], rot: [0.05, Math.PI * 0.52, 0.85] };
+/** High and close to the eyes, tipped so that the magazine well faces the free hand. */
+const GUN_RELOAD: ViewPose = { pos: [0.075, -0.062, -0.42], rot: [0.30, 0.34, -0.40] };
+const SAW_REST: ViewPose = { pos: [0.185, -0.165, -0.575], rot: [0.10, Math.PI * 0.45, 0.10] };
+const SAW_ADS: ViewPose = { pos: [0.135, -0.145, -0.55], rot: [0.04, Math.PI * 0.48, 0.02] };
+const SAW_SPRINT: ViewPose = { pos: [0.22, -0.23, -0.48], rot: [0.25, Math.PI * 0.62, -0.35] };
+const SAW_WALL: ViewPose = { pos: [0.21, -0.21, -0.42], rot: [0.05, Math.PI * 0.52, 0.85] };
 
 /** Bat poses by grip centre and barrel direction: that is how a person thinks about a swing. */
 interface BatPose { grip: V3; dir: V3 }
@@ -173,17 +175,22 @@ const BAT_CONTACT: BatPose = { grip: [0.05, -0.185, -0.55], dir: [-0.10, 0.20, -
 const BAT_FOLLOW: BatPose = { grip: [-0.19, -0.235, -0.47], dir: [-0.93, -0.06, -0.36] };
 const BAT_END: BatPose = { grip: [-0.24, -0.225, -0.41], dir: [-0.90, 0.36, 0.22] };
 /** Shares of the swing time at which each pose is reached. Contact is the moment that a hit lands. */
-const SWING = { windup: 0.22, contact: 0.38, follow: 0.52, end: 0.68 };
+const SWING = { windup: 0.18, contact: 0.34, follow: 0.48, end: 0.64 };
+/** Longest wind-up that is still left after the button is released, in seconds. */
+const RELEASE_WINDUP = 0.045;
 const SAW_CONTACT = 0.42;
 
 const VIEW_SCALE: Record<WeaponKind, number> = { bat: 0.86, saw: 0.94, gun: 1 };
 /** Handle centre and direction in weapon space, for the hands. */
-const GUN_HANDLE = { at: v3([0.008, -0.05, 0.034]), up: v3([0, 0.965, -0.262]), forward: v3([0, -0.1, -1]) };
-const SAW_HANDLE = { at: v3([-0.205, -0.002, 0]), up: v3([0.12, 0.99, 0]), forward: v3([1, -0.05, 0]) };
+const GUN_HANDLE = { at: v3([0, -0.046, 0.0478]), up: v3([0, 0.9713, -0.2377]), forward: v3([0, -0.2377, -0.9713]) };
+const SAW_HANDLE = { at: v3([-0.2645, -0.002, 0]), up: v3([0.1, 0.995, 0]), forward: v3([0.995, -0.1, 0]) };
 const BAT_HANDLE_Y = -0.215;
 const ELBOW_R = v3([0.30, -0.46, 0.02]);
 const ELBOW_L = v3([-0.27, -0.47, 0.0]);
 
+/** Reload timeline as shares of its duration: magazine out, new one in, slide pulled and released. */
+const RELOAD = { out: 0.1, clear: 0.2, fetch: 0.16, entry: 0.46, seated: 0.56, reach: 0.72, pulled: 0.79, release: 0.82, home: 0.95 };
+const MAG_TRAVEL = 0.125;
 const EJECT_AT = 0.022;
 const SLIDE_TRAVEL = 0.042;
 /** Rendered frames, not time: a flash is one bright frame and one dying frame at any frame rate. */
@@ -218,12 +225,20 @@ function splitSlide(model: THREE.Object3D, disposables: Array<{ dispose(): void 
 			parent.set(find(key(t * 3 + 1)), a);
 			parent.set(find(key(t * 3 + 2)), find(a));
 		}
-		const low = new Map<string, number>();
-		for (let i = 0; i < pos.count; i++) { const r = find(key(i)); low.set(r, Math.min(low.get(r) ?? 9, pos.getY(i))); }
+		const low = new Map<string, number>(), front = new Map<string, number>();
+		for (let i = 0; i < pos.count; i++) {
+			const r = find(key(i));
+			low.set(r, Math.min(low.get(r) ?? 9, pos.getY(i)));
+			front.set(r, Math.min(front.get(r) ?? 9, pos.getZ(i)));
+		}
 		const pick = (moving: boolean): THREE.BufferGeometry | null => {
 			const ids: number[] = [];
-			// A piece belongs to the slide when all of it is above the frame rails.
-			for (let t = 0; t < tris; t++) if (low.get(find(key(t * 3)))! > SLIDE_FLOOR === moving) ids.push(t);
+			// A piece belongs to the slide when all of it is above the frame rails. The barrel is too, but it
+			// reaches past the slide's front end and stays with the frame.
+			for (let t = 0; t < tris; t++) {
+				const k = find(key(t * 3));
+				if ((low.get(k)! > SLIDE_FLOOR && front.get(k)! > -0.17) === moving) ids.push(t);
+			}
 			if (!ids.length) return null;
 			const out = new THREE.BufferGeometry();
 			for (const name of Object.keys(geo.attributes)) {
@@ -246,7 +261,23 @@ function splitSlide(model: THREE.Object3D, disposables: Array<{ dispose(): void 
 	}
 	return slide;
 }
-const SLIDE_FLOOR = 0.012;
+const SLIDE_FLOOR = 0.02;
+
+/** A single-stack magazine: pressed steel box, brass floor plate, one round at the feed lips. */
+function createMagazine(): THREE.Group {
+	const g = new THREE.Group(), steel = new THREE.MeshStandardMaterial({ name: "GunChrome" }), brass = new THREE.MeshStandardMaterial({ name: "GunBrass" });
+	const body = new THREE.Mesh(new RoundedBoxGeometry(0.0215, 0.104, 0.034, 2, 0.003), steel);
+	const floor = new THREE.Mesh(new RoundedBoxGeometry(0.027, 0.0075, 0.041, 2, 0.002), brass);
+	floor.position.y = -0.0555;
+	const round = new THREE.Mesh(new THREE.CapsuleGeometry(0.0046, 0.018, 4, 10).rotateX(Math.PI / 2), brass);
+	round.position.set(0, 0.0535, -0.002);
+	// Witness holes show the brass inside.
+	const slot = new THREE.Mesh(new THREE.BoxGeometry(0.0218, 0.062, 0.0032), brass);
+	slot.position.set(0, -0.004, 0.006);
+	g.add(body, floor, round, slot);
+	g.visible = false;
+	return g;
+}
 
 /**
  * First-person arms and weapons in their own depth-cleared overlay scene. Pose tables say where things
@@ -260,6 +291,10 @@ export class WeaponSystem {
 	private readonly viewRoot = new THREE.Group();
 	private readonly models: Record<WeaponKind, THREE.Group>;
 	private slide = new THREE.Group();
+	private readonly magazine = createMagazine();
+	private readonly studioLights: THREE.Light[];
+	private traced = false;
+	private stopHands: (() => void) | null = null;
 	private leftArm: HandRig | null = null;
 	private rightArm: HandRig | null = null;
 	private readonly fx = new EffectPools();
@@ -281,8 +316,10 @@ export class WeaponSystem {
 	private chargeTime = 0;
 	private readonly swingFrom = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
 	private contactDone = true;
-	private contactQueue: Array<() => void> = [];
 	private struck = false;
+	private sinceContact = 9;
+	private swingStart = 0;
+	private windupDepth = 1;
 	private weaponHold = 0;
 	private interactTimer = 0;
 	private spread = 0;
@@ -296,7 +333,8 @@ export class WeaponSystem {
 	private reloading = false;
 	private reloadFromEmpty = false;
 	private reloadTimer = 0;
-	private readonly reloadDuration = 1.2;
+	private slideReleased = false;
+	private readonly reloadDuration = 1.35;
 	private clock = 0;
 	private disposables: Array<{ dispose: () => void }> = [];
 
@@ -320,9 +358,14 @@ export class WeaponSystem {
 	private readonly vb = new THREE.Vector3();
 	private readonly vc = new THREE.Vector3();
 	private readonly vd = new THREE.Vector3();
+	private readonly magSeat = new THREE.Vector3();
+	private readonly magAxis = new THREE.Vector3();
+	private readonly magPos = new THREE.Vector3();
 
 	/** World position of the muzzle on the frame of a shot, for a light in the world. */
 	onMuzzleFlash?: (pos: THREE.Vector3) => void;
+	/** The exact ray of every shot, once per shot. Hits follow the crosshair: spread only moves the reticle. */
+	onShotRay?: (origin: THREE.Vector3, dir: THREE.Vector3) => void;
 	/** A bullet, bat or saw met the building or its furniture. */
 	onSurfaceHit?: (pos: THREE.Vector3, normal: THREE.Vector3, surface: HitSurface) => void;
 
@@ -336,7 +379,15 @@ export class WeaponSystem {
 		const hemi = new THREE.HemisphereLight(0xf4faf7, 0x6d7f76, 0.45);
 		const key = new THREE.DirectionalLight(0xfffcf4, 1.3);
 		key.position.set(0.5, 2.6, 0.9);
+		this.studioLights = [hemi, key];
 		this.viewScene.add(hemi, key);
+		applySurfaces(this.magazine);
+		this.magazine.traverse((o) => {
+			o.frustumCulled = false;
+			const m = o as THREE.Mesh;
+			if (m.isMesh) this.disposables.push(m.geometry);
+		});
+		this.viewRoot.add(this.magazine);
 		this.scene.add(this.fx.group);
 
 		// Procedural weapons first until GLBs finish loading
@@ -417,9 +468,11 @@ export class WeaponSystem {
 			rig.updateMatrixWorld(true);
 			applySurfaces(rig);
 			for (const old of [this.leftArm, this.rightArm]) if (old) this.viewRoot.remove(old.group);
-			this.leftArm = HandRig.fromRig(rig, "Left", ["relaxed", "fist"], this.disposables);
-			this.rightArm = HandRig.fromRig(rig, "Right", ["relaxed", "fist", "trigger"], this.disposables);
+			this.leftArm = HandRig.fromRig(rig, "Left", this.disposables);
+			this.rightArm = HandRig.fromRig(rig, "Right", this.disposables);
 			for (const a of [this.leftArm, this.rightArm]) if (a) this.viewRoot.add(a.group);
+			this.stopHands?.();
+			if (this.leftArm && this.rightArm) this.stopHands = growHands({ Left: this.leftArm, Right: this.rightArm }, this.disposables);
 		}
 	}
 
@@ -448,11 +501,18 @@ export class WeaponSystem {
 		const heavy = this.chargeTime >= 0.24;
 		const ratio = this.getChargeRatio();
 		const fired = this.triggerAttack(heavy);
-		// The wind-up is already done, so the swing starts as far in as the charge went.
-		if (fired) this.attackTimer = this.attackDuration * (1 - SWING.windup * smooth01(ratio * 1.6));
+		// The wind-up happened while the button was down. What is left of it is short, so the bat moves on release.
+		if (fired) this.skipWindup(smooth01(ratio * 1.6));
 		this.charging = false;
 		this.chargeTime = 0;
 		return { fired, heavy };
+	}
+
+	private skipWindup(done: number): void {
+		const left = Math.min(SWING.windup * (1 - done), RELEASE_WINDUP / this.attackDuration);
+		this.swingStart = SWING.windup - left;
+		this.windupDepth = Math.max(0.6, done);
+		this.attackTimer = this.attackDuration * (1 - this.swingStart);
 	}
 
 	getSpread(): number {
@@ -474,7 +534,6 @@ export class WeaponSystem {
 		this.chargeTime = 0;
 		this.attackTimer = 0;
 		this.contactDone = true;
-		this.contactQueue.length = 0;
 		for (const k of WEAPON_KINDS) this.models[k].visible = k === kind;
 	}
 
@@ -486,14 +545,11 @@ export class WeaponSystem {
 		return this.aiming && this.equipped !== null;
 	}
 
-	/**
-	 * Run fn when the current bat or saw stroke lands. Returns false when there is no stroke to wait for,
-	 * and then fn is not used.
-	 */
-	whenContact(fn: () => void): boolean {
-		if (!this.equipped || this.equipped === "gun" || this.attackTimer <= 0 || this.contactDone) return false;
-		this.contactQueue.push(fn);
-		return true;
+	/** Seconds from now until the current bat or saw stroke lands; 0 for the gun and after contact. */
+	timeToContact(): number {
+		if (this.attackTimer <= 0 || this.contactDone) return 0;
+		const at = this.equipped === "bat" ? SWING.contact : SAW_CONTACT;
+		return Math.max(0, this.attackTimer - this.attackDuration * (1 - at));
 	}
 
 	getMuzzleWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
@@ -531,30 +587,15 @@ export class WeaponSystem {
 		this.onSurfaceHit?.(p, n, s);
 	}
 
-	/** Effects of a melee hit wait until the bat or saw is really there. */
-	private atContact(fn: () => void): void {
-		if (!this.whenContact(fn)) fn();
-	}
-
-	private flushContact(): void {
-		const q = this.contactQueue;
-		this.contactQueue = [];
-		this.contactDone = true;
-		for (const f of q) f();
-	}
-
+	/** The engine calls this on the frame that a stroke lands on someone, so it is also the signal to stop the weapon. */
 	spawnImpactSparks(worldPos: THREE.Vector3, heavy = false): void {
-		const p = worldPos.clone();
-		this.atContact(() => {
-			this.struck = true;
-			this.fx.sparks(p, heavy ? 14 : 8, heavy ? 2.8 : 2);
-			this.fx.puff(p, this.va.set(0, 0.15, 0), 0.08, 0.3, 0.5, heavy ? 0.3 : 0.2, 0xd9d5c8);
-		});
+		this.fx.sparks(worldPos, heavy ? 14 : 8, heavy ? 2.8 : 2);
+		this.fx.puff(worldPos, this.va.set(0, 0.15, 0), 0.08, 0.3, 0.5, heavy ? 0.3 : 0.2, 0xd9d5c8);
+		if (this.sinceContact < 0.05 && this.equipped !== "gun" && !this.struck) this.stopOnTarget();
 	}
 
 	spawnPaperBurst(worldPos: THREE.Vector3, count = 6): void {
-		const p = worldPos.clone();
-		this.atContact(() => this.fx.paper(p, count, 1.7, 2.3));
+		this.fx.paper(worldPos, count, 1.7, 2.3);
 	}
 
 	spawnSeveranceBurst(worldPos: THREE.Vector3): void {
@@ -601,6 +642,7 @@ export class WeaponSystem {
 		this.reloading = true;
 		this.reloadFromEmpty = this.ammo === 0;
 		this.reloadTimer = this.reloadDuration;
+		this.slideReleased = false;
 	}
 
 	triggerAttack(heavy = false): boolean {
@@ -627,6 +669,9 @@ export class WeaponSystem {
 		this.attackDuration = this.equipped === "saw" ? 0.3 : heavy ? 0.5 : 0.4;
 		this.attackTimer = this.attackDuration;
 		this.cooldown = this.attackDuration * 0.94;
+		this.swingStart = 0;
+		this.windupDepth = 1;
+		if (this.equipped === "bat" && !this.charging) this.skipWindup(0);
 		this.spread = Math.min(1, this.spread + (heavy ? 0.7 : 0.35));
 		return true;
 	}
@@ -645,6 +690,7 @@ export class WeaponSystem {
 		const muzzle = this.getMuzzleWorldPos(this.va);
 		this.onMuzzleFlash?.(muzzle);
 		const fwd = this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+		this.onShotRay?.(this.camera.position.clone(), fwd.clone());
 		for (let i = 0; i < 3; i++) {
 			this.vc.copy(fwd).multiplyScalar(0.9 - i * 0.3).add(this.vd.set((r() - 0.5) * 0.12, 0.05, (r() - 0.5) * 0.12));
 			this.fx.puff(muzzle, this.vc, 0.03, 0.16 + i * 0.05, 0.5 + i * 0.14, 0.16, 0xd4d6d4);
@@ -691,7 +737,7 @@ export class WeaponSystem {
 		const free = 1 - 0.82 * ads, calm = 0.3 + 0.7 * m.comfort;
 		const lagY = this.lagYaw.step(clamp(m.yawRate * 0.018, -0.13, 0.13), dt) * free * calm;
 		const lagP = this.lagPitch.step(clamp(m.pitchRate * 0.015, -0.1, 0.1), dt) * free * calm;
-		const dx = this.driftX.step(clamp(-m.velRight * 0.0036, -0.02, 0.02), dt) * free * calm;
+		const dx = this.driftX.step(clamp(-m.velRight * 0.0056, -0.02, 0.02), dt) * free * calm;
 		const dy = this.driftY.step(clamp(-m.velUp * 0.006, -0.03, 0.03), dt) * free * calm;
 		const dz = this.driftZ.step(clamp(m.velForward * 0.003, -0.012, 0.022), dt) * free * calm;
 		const g = m.gait * m.comfort * (1 - 0.86 * ads) * (1 + 0.7 * sprint);
@@ -728,28 +774,37 @@ export class WeaponSystem {
 		}
 		this.poseArms(eq, ads, sprint);
 
-		if (p > 0 && !this.contactDone && p >= (eq === "bat" ? SWING.contact : SAW_CONTACT)) this.meleeContact(eq!);
+		const landedLastFrame = this.sinceContact === 0;
+		this.sinceContact += dt;
+		if (landedLastFrame && !this.struck) this.strikeBuilding();
+		if (p > 0 && !this.contactDone && p >= (eq === "bat" ? SWING.contact : SAW_CONTACT)) {
+			this.contactDone = true;
+			this.struck = false;
+			this.sinceContact = 0;
+		}
 
 		if (!this.ejected && this.sinceShot >= EJECT_AT) { this.ejected = true; this.ejectShell(); }
 		this.updateFlash(dt);
 		this.fx.update(dt);
 	}
 
-	private meleeContact(eq: WeaponKind): void {
-		this.struck = false;
-		this.flushContact();
-		let solid: boolean = this.struck;
-		if (!solid && playerMotion.layout) {
-			const o = this.camera.position, d = this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
-			const hit = raycastLayout(playerMotion.layout, o.x, o.y, o.z, d.x, d.y, d.z, eq === "bat" ? 1.35 : 1.0);
-			if (hit) {
-				solid = true;
-				this.hitSurface(this.va.set(hit.x, hit.y, hit.z), this.vc.set(hit.nx, hit.ny, hit.nz), hit.surface, this.heavySwing ? 0.9 : 0.55, false);
-			}
-		}
-		if (!solid) return;
-		this.weaponHold = eq === "bat" ? (this.heavySwing ? 0.085 : 0.055) : 0.035;
-		this.kickPitch.kick(eq === "bat" ? 0.13 : 0.05);
+	/** Hit-stop and rebound. */
+	private stopOnTarget(): void {
+		const bat = this.equipped === "bat";
+		this.struck = true;
+		this.weaponHold = bat ? (this.heavySwing ? 0.085 : 0.055) : 0.035;
+		this.kickPitch.kick(bat ? 0.13 : 0.05);
+	}
+
+	/** One frame after contact: nobody was hit, so the building may be. */
+	private strikeBuilding(): void {
+		const l = playerMotion.layout;
+		if (!l) return;
+		const o = this.camera.position, d = this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+		const hit = raycastLayout(l, o.x, o.y, o.z, d.x, d.y, d.z, this.equipped === "bat" ? 1.35 : 1.0);
+		if (!hit) return;
+		this.hitSurface(this.va.set(hit.x, hit.y, hit.z), this.vc.set(hit.nx, hit.ny, hit.nz), hit.surface, this.heavySwing ? 0.9 : 0.55, false);
+		this.stopOnTarget();
 	}
 
 	private updateFlash(dt: number): void {
@@ -780,18 +835,21 @@ export class WeaponSystem {
 		this.lerpPose(GUN_SPRINT, smooth01(sprint));
 		this.lerpPose(GUN_WALL, wall * (1 - 0.6 * ads));
 		const r = this.reloading ? 1 - this.reloadTimer / this.reloadDuration : 0;
-		if (this.reloading) this.lerpPose(GUN_RELOAD, smooth01(r / 0.2) * smooth01((1 - r) / 0.2));
+		if (this.reloading) this.lerpPose(GUN_RELOAD, smooth01(r / 0.13) * smooth01((1 - r) / 0.14));
 		// The magazine seats with a push up into the grip.
-		const seat = this.reloading ? Math.exp(-Math.pow((r - 0.58) / 0.035, 2)) : 0;
+		const seat = this.reloading ? Math.exp(-Math.pow((r - RELOAD.seated) / 0.028, 2)) : 0;
 		this.pos.y += seat * 0.012 + kp * 0.06;
 		this.pos.z += kz;
 		this.quat.multiply(this.qa.setFromEuler(this.euler.set(kp + seat * 0.05, 0, kr)));
 
 		const s = this.sinceShot;
 		let back = s < 0.024 ? Math.sin((s / 0.024) * Math.PI * 0.5) : s < 0.038 ? 1 : s < 0.085 ? 1 - smooth01((s - 0.038) / 0.047) : 0;
-		if (this.reloading && this.reloadFromEmpty && s > 0.024) {
-			// Locked open on the empty magazine until the catch is released.
-			back = r < 0.78 ? 0.92 : 0.92 * (1 - smooth01((r - 0.78) / 0.05));
+		if (this.reloading) {
+			// Locked open if the last round is gone. Then the hand pulls the slide home and lets it fly.
+			const locked = this.reloadFromEmpty && s > 0.024 ? 0.88 : back;
+			const pull = smooth01((r - RELOAD.reach) / (RELOAD.pulled - RELOAD.reach));
+			back = r < RELOAD.release ? locked + (1 - locked) * pull : Math.max(0, 1 - (r - RELOAD.release) / 0.022);
+			if (r > RELOAD.release && !this.slideReleased) { this.slideReleased = true; this.kickPitch.kick(-0.03); this.kickZ.kick(-0.006); }
 		}
 		this.slide.position.z = back * SLIDE_TRAVEL;
 	}
@@ -808,10 +866,10 @@ export class WeaponSystem {
 			if (c > 0.4) this.pos.x += Math.sin(this.clock * 47) * 0.0016 * c;
 		} else if (p > 0) {
 			if (p < SWING.follow) {
-				const w = smooth01(p / SWING.windup);
+				const w = smooth01((p - this.swingStart) / Math.max(0.001, SWING.windup - this.swingStart));
 				this.pos.copy(this.swingFrom.pos);
 				this.quat.copy(this.swingFrom.quat);
-				this.batAt(BAT_WINDUP, w);
+				this.batAt(BAT_WINDUP, w * this.windupDepth);
 				if (p > SWING.windup) {
 					// The hips lead and the barrel whips through: slow start, greatest speed at contact.
 					const u = (p - SWING.windup) / (SWING.contact - SWING.windup);
@@ -857,13 +915,14 @@ export class WeaponSystem {
 		if (!L || !R) return;
 		const at = this.va, up = this.vb, fwd = this.vc, q = this.quat;
 		R.group.visible = L.group.visible = true;
+		if (eq !== "gun") this.magazine.visible = false;
 		if (eq === "bat") {
 			up.copy(UP).applyQuaternion(q);
 			// Top hand right, bottom hand left, thumbs towards the barrel. Both arms come from the chest.
 			at.copy(this.pos).addScaledVector(up, 0.044);
-			R.hold("fist", at, up, fwd.copy(at).sub(ELBOW_R), ELBOW_R);
+			R.hold("bat", at, up, fwd.copy(at).sub(ELBOW_R), ELBOW_R);
 			at.copy(this.pos).addScaledVector(up, -0.046);
-			L.hold("fist", at, up, fwd.copy(at).sub(ELBOW_L), ELBOW_L);
+			L.hold("bat", at, up, fwd.copy(at).sub(ELBOW_L), ELBOW_L);
 			return;
 		}
 		if (eq) {
@@ -871,17 +930,9 @@ export class WeaponSystem {
 			up.copy(h.up).applyQuaternion(q);
 			fwd.copy(h.forward).applyQuaternion(q);
 			at.copy(h.at).multiplyScalar(VIEW_SCALE[eq]).applyQuaternion(q).add(this.pos);
-			R.hold(eq === "gun" ? "trigger" : "fist", at, up, fwd, ELBOW_R);
+			R.hold(eq, at, up, fwd, ELBOW_R);
 			if (eq === "saw") { L.group.visible = false; return; }
-			// Support hand: wraps the firing hand from the left, leaves for the magazine, and hangs back in a sprint.
-			const r = this.reloading ? 1 - this.reloadTimer / this.reloadDuration : 0;
-			let away = smooth01(sprint);
-			if (this.reloading) away = r < 0.56 ? smooth01(r / 0.16) * (1 - smooth01((r - 0.36) / 0.2)) : 0;
-			at.addScaledVector(up, -0.012 - 0.03 * (this.reloading && r > 0.4 && r < 0.7 ? 1 : 0));
-			this.vd.set(0.004, 0, -0.018).applyQuaternion(q);
-			at.add(this.vd).lerp(this.vd.set(-0.16, -0.52, -0.30), away);
-			fwd.set(0.62, 0.02, -0.78).applyQuaternion(q);
-			L.hold("fist", at, up, fwd, ELBOW_L);
+			this.poseSupportHand(L, sprint);
 			return;
 		}
 		// Empty hands stay below the view, swing up with a run, and reach out to use something.
@@ -900,11 +951,85 @@ export class WeaponSystem {
 		this.viewScene.environmentIntensity = intensity;
 	}
 
+	/**
+	 * With the path tracer on, the overlay gets its light and reflections from the volume like everything else.
+	 * The studio lights and the generic reflections are only for the fallback. The muzzle light always stays.
+	 */
+	setTracedLighting(on: boolean): void {
+		if (on === this.traced) return;
+		this.traced = on;
+		if (on) {
+			this.viewScene.remove(...this.studioLights);
+			this.viewScene.environment = null;
+		} else this.viewScene.add(...this.studioLights);
+	}
+
 	private ensureEnvironment(renderer: THREE.WebGLRenderer): void {
-		if (this.viewScene.environment) return;
+		if (this.traced || this.viewScene.environment) return;
 		const target = officeEnvironment(renderer);
 		this.disposables.push(target);
 		this.setEnvironment(target.texture);
+	}
+
+	/** The left hand steadies the gun, changes the magazine, works the slide, and hangs back in a sprint. */
+	private poseSupportHand(L: HandRig, sprint: number): void {
+		const q = this.quat, at = this.va, up = this.vb, fwd = this.vc, h = GUN_HANDLE;
+		const r = this.reloading ? 1 - this.reloadTimer / this.reloadDuration : -1;
+		const gun = (x: number, y: number, z: number, out: THREE.Vector3) => out.set(x, y, z).applyQuaternion(q).add(this.pos);
+		// On the grip: over the fingers of the firing hand.
+		const onGrip = gun(-0.002, h.at.y - 0.012, h.at.z - 0.008, at);
+		up.copy(h.up).applyQuaternion(q);
+		fwd.set(0.34, h.forward.y, h.forward.z).applyQuaternion(q);
+		const mag = this.magazine;
+		mag.visible = false;
+		if (r < 0) {
+			onGrip.lerp(this.vd.set(-0.18, -0.55, -0.30), smooth01(sprint));
+			L.hold("support", at, up, fwd, ELBOW_L);
+			return;
+		}
+		// Seated centre of the magazine in the grip, and the direction in which it leaves.
+		const seat = gun(0, h.at.y - 0.022, h.at.z + 0.0055, this.magSeat), axis = this.magAxis.copy(h.up).applyQuaternion(q);
+		if (r >= RELOAD.out && r < RELOAD.entry - 0.06) {
+			// The old one slides out of the well, then falls free.
+			const t = (r - RELOAD.out) * this.reloadDuration, out = Math.min(MAG_TRAVEL, 0.35 * t + 4.9 * t * t);
+			const free = Math.max(0, t - 0.127);
+			mag.position.copy(seat).addScaledVector(axis, -out);
+			mag.position.y -= 0.9 * free + 4.9 * free * free;
+			mag.quaternion.copy(q).multiply(this.qa.setFromAxisAngle(this.vd.set(1, 0, 0), free * 2.2));
+			mag.visible = mag.position.y > -0.5;
+		}
+		if (r < RELOAD.fetch) {
+			at.lerp(this.vd.set(-0.17, -0.50, -0.33), smooth01(r / RELOAD.fetch));
+			L.hold("support", at, up, fwd, ELBOW_L);
+		} else if (r < RELOAD.seated + 0.04) {
+			// The new one comes up from the belt in the fist, lines up with the well, and is pushed home.
+			const lift = smooth01((r - RELOAD.fetch) / (RELOAD.entry - RELOAD.fetch)), push = smooth01((r - RELOAD.entry) / (RELOAD.seated - RELOAD.entry));
+			const target = this.vd.copy(seat).addScaledVector(axis, -MAG_TRAVEL * (1 - push));
+			this.magPos.set(-0.17, -0.50, -0.33).lerp(target, lift);
+			if (r > RELOAD.fetch + 0.1) {
+				mag.position.copy(this.magPos);
+				mag.quaternion.copy(q);
+				mag.visible = push < 0.98;
+			}
+			at.copy(this.magPos).addScaledVector(axis, -0.042);
+			L.hold("magazine", at, up, fwd, ELBOW_L);
+		} else {
+			// Over the top of the slide, pull, let go, and back to the grip.
+			const reach = smooth01((r - RELOAD.seated - 0.04) / (RELOAD.reach - RELOAD.seated - 0.04)), home = smooth01((r - RELOAD.release - 0.015) / (RELOAD.home - RELOAD.release - 0.015));
+			const top = gun(0, 0.0445, 0.052 + this.slide.position.z, this.vd);
+			if (r > RELOAD.release) top.addScaledVector(axis, 0.03 * smooth01((r - RELOAD.release) / 0.03));
+			if (home > 0.45) {
+				at.lerpVectors(top, onGrip.clone(), home);
+				L.hold("support", at, up, fwd, ELBOW_L);
+				return;
+			}
+			this.magPos.copy(seat).addScaledVector(axis, -0.042).x -= 0.05 * Math.sin(reach * Math.PI);
+			const grip = onGrip.clone();
+			at.lerpVectors(this.magPos, top, reach).lerp(grip, home);
+			up.lerp(this.magPos.set(0, 0, 1).applyQuaternion(q), reach).normalize();
+			fwd.lerp(this.magPos.set(1, -0.12, 0).applyQuaternion(q), reach).normalize();
+			L.hold(reach < 0.35 ? "magazine" : "slide", at, up, fwd, ELBOW_L);
+		}
 	}
 
 	/** Render depth-cleared first-person arms & weapon overlay on top of the post-processed scene. */
@@ -926,17 +1051,19 @@ export class WeaponSystem {
 		this.ensureEnvironment(renderer);
 		const vis = WEAPON_KINDS.map((k) => this.models[k].visible);
 		for (const k of WEAPON_KINDS) this.models[k].visible = true;
-		this.flash.visible = true;
+		this.flash.visible = this.magazine.visible = true;
+		this.leftArm?.showAll(true);
 		this.fx.setAllVisible(true);
 		renderer.compile(scene, camera);
 		renderer.compile(this.viewScene, this.viewCamera);
 		this.fx.setAllVisible(false);
-		this.flash.visible = false;
+		this.flash.visible = this.magazine.visible = false;
+		this.leftArm?.showAll(false);
 		WEAPON_KINDS.forEach((k, i) => { this.models[k].visible = vis[i]!; });
 	}
 
 	dispose(): void {
-		this.contactQueue.length = 0;
+		this.stopHands?.();
 		this.viewScene.remove(this.viewRoot);
 		this.scene.remove(this.fx.group);
 		for (const d of this.disposables) d.dispose();

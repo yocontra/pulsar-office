@@ -1,15 +1,23 @@
 import { type AABB, resolvePlayerCollision } from "../FloorLayout.ts";
 
-export const WALK_SPEED = 3.4;
-export const SPRINT_SPEED = 7.0;
-export const CROUCH_SPEED = 1.7;
+/** A brisk walk; most people do 1.4 m/s, but the corridor is long. */
+export const WALK_SPEED = 2.05;
+export const SPRINT_SPEED = 6.4;
+export const CROUCH_SPEED = 1.1;
 
-/** Ground response in 1/s. A sprint builds up slower than a walk; a stop is quicker than any start. */
-const WALK_RESPONSE = 12;
-const SPRINT_RESPONSE = 7.5;
-const STOP_RESPONSE = 10;
-/** Constant shoe friction in m/s^2: it makes a stop finish instead of creeping towards zero. */
-const STOP_FRICTION = 9;
+/** Response in 1/s along the wanted direction. The legs need most of a second to reach a full sprint. */
+const WALK_RESPONSE = 10;
+const SPRINT_RESPONSE = 3.6;
+/** Slowing from a run to a walk. */
+const EASE_RESPONSE = 3.4;
+/** Sideways response: how fast the feet turn old momentum into the new direction. */
+const TURN_RESPONSE = 8.5;
+/**
+ * A stop is nearly constant braking: 1.2 g from the shoes plus a little that grows with speed. A walk ends
+ * in 0.16 s, a full sprint in 0.43 s and 1.3 m.
+ */
+const STOP_RESPONSE = 1;
+const STOP_FRICTION = 12;
 const AIR_RESPONSE = 2.2;
 /** Longest move between two collision tests; far below the player radius, so no wall can be skipped. */
 const MAX_STEP = 0.1;
@@ -67,14 +75,20 @@ export function stepLocomotion(s: LocomotionState, i: MoveIntent, dt: number, ra
 	for (let k = 0; k < n; k++) {
 		let nx = s.x, nz = s.z;
 		if (moving || !i.grounded) {
-			const rate = !i.grounded ? AIR_RESPONSE : canSprint(i) ? SPRINT_RESPONSE : WALK_RESPONSE;
+			// Split the velocity along and across the wanted direction; each part has its own exact solution.
 			// Without input in the air, momentum is kept.
-			const gx = moving ? tx : s.vx, gz = moving ? tz : s.vz;
-			const e = Math.exp(-rate * h), a = (1 - e) / rate;
-			nx += gx * h + (s.vx - gx) * a;
-			nz += gz * h + (s.vz - gz) * a;
-			s.vx = gx + (s.vx - gx) * e;
-			s.vz = gz + (s.vz - gz) * e;
+			const v = Math.hypot(s.vx, s.vz);
+			const ux = moving ? tx / speed : v > 0 ? s.vx / v : 1, uz = moving ? tz / speed : v > 0 ? s.vz / v : 0;
+			const along = s.vx * ux + s.vz * uz, cross = s.vz * ux - s.vx * uz, goal = moving ? speed : along;
+			const kA = !i.grounded ? AIR_RESPONSE : along > goal + 0.15 ? EASE_RESPONSE : along < 0 ? WALK_RESPONSE : canSprint(i) ? SPRINT_RESPONSE : WALK_RESPONSE;
+			const kC = i.grounded ? TURN_RESPONSE : AIR_RESPONSE;
+			const eA = Math.exp(-kA * h), eC = Math.exp(-kC * h);
+			const dA = goal * h + ((along - goal) * (1 - eA)) / kA, dC = (cross * (1 - eC)) / kC;
+			const vA = goal + (along - goal) * eA, vC = cross * eC;
+			nx += ux * dA - uz * dC;
+			nz += uz * dA + ux * dC;
+			s.vx = ux * vA - uz * vC;
+			s.vz = uz * vA + ux * vC;
 		} else {
 			const v = Math.hypot(s.vx, s.vz);
 			if (v > 0) {
