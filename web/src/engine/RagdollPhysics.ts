@@ -125,13 +125,21 @@ let world: World | null = null;
 let loading: Promise<void> | null = null;
 let loadTries = 0;
 
+let rapier: Promise<typeof Rapier> | null = null;
+/** The physics library, loaded once for people and for rubble. A failed load can be tried again. */
+export function loadRapier(): Promise<typeof Rapier> {
+	return (rapier ??= import("@dimforge/rapier3d-compat").then(async (mod) => {
+		const R = (mod.default ?? mod) as typeof Rapier;
+		await R.init();
+		return R;
+	}).catch((e) => { rapier = null; throw e; }));
+}
+
 /** Loads Rapier in its own chunk. People who are hit before it is ready hold their pose and fall when it is. */
 export function loadRagdollPhysics(): Promise<void> {
 	return (loading ??= (async () => {
 		loadTries++;
-		const mod = await import("@dimforge/rapier3d-compat");
-		const R = (mod.default ?? mod) as typeof Rapier;
-		await R.init();
+		const R = await loadRapier();
 		const w = new R.World({ x: 0, y: -9.81, z: 0 });
 		w.timestep = STEP;
 		w.integrationParameters.numSolverIterations = 10;
