@@ -15,6 +15,17 @@ import {
 	type RoomSpec,
 	WALL_THICKNESS,
 } from "./FloorLayout.ts";
+import {
+	SURFACE_ALBEDO,
+	applySurface,
+	ceilingGeometry,
+	chamferBox,
+	floorGeometry,
+	type SurfaceAlbedoKind,
+	wallGeometry,
+} from "./materials/index.ts";
+import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, roundTop, rubberPlant } from "./materials/props.ts";
+import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
 /** Mesh node of each weapon GLB that the rack pegs carry, and the two hold points in that mesh's frame. */
@@ -351,78 +362,29 @@ export function buildArchitecture(
 	}
 
 	// --- Shared Severance PBR Materials ---
-	const wallMat = new THREE.MeshStandardMaterial({
-		color: 0xe3e7e3,
-		roughness: 0.86,
-		metalness: 0.02,
-		normalMap: cloneTextureRepeat(assets.textures.plaster.normal, 1.5, 1.5),
-		normalScale: new THREE.Vector2(0.24, 0.24),
-		roughnessMap: cloneTextureRepeat(assets.textures.plaster.roughness, 1.5, 1.5),
-	});
-	// Clinical sage-white hallway floor carpet
-	const corrCarpetMat = new THREE.MeshStandardMaterial({
-		color: 0xaab7b0,
-		roughness: 0.96,
-		metalness: 0.0,
-		envMapIntensity: 0.12,
-		normalMap: cloneTextureRepeat(assets.textures.fabric.normal, 12, 32),
-		normalScale: new THREE.Vector2(0.45, 0.45),
-		roughnessMap: cloneTextureRepeat(assets.textures.fabric.roughness, 12, 32),
-	});
-	// Iconic Severance MDR Kelly-Emerald Turf Carpet!
-	const roomCarpetMat = new THREE.MeshStandardMaterial({
-		color: 0x114d2f,
-		roughness: 0.96,
-		metalness: 0.0,
-		envMapIntensity: 0.12,
-		normalMap: cloneTextureRepeat(assets.textures.fabric.normal, 22, 22),
-		normalScale: new THREE.Vector2(0.65, 0.65),
-		roughnessMap: cloneTextureRepeat(assets.textures.fabric.roughness, 22, 22),
-	});
-	// Lobby polished terrazzo / architectural stone floor
-	const lobbyFloorMat = new THREE.MeshStandardMaterial({
-		color: 0xcbd2ce,
-		roughness: 0.20,
-		metalness: 0.06,
-		normalMap: cloneTextureRepeat(assets.textures.plaster.normal, 6, 6),
-		normalScale: new THREE.Vector2(0.08, 0.08),
-		envMapIntensity: 1.15,
-	});
-	const baseboardMat = new THREE.MeshStandardMaterial({
-		color: 0x222726,
-		roughness: 0.65,
-		metalness: 0.12,
-	});
-	const alumTrimMat = new THREE.MeshStandardMaterial({
-		color: 0xbec4c6,
-		roughness: 0.26,
-		metalness: 0.90,
-		envMapIntensity: 1.30,
-	});
-	const brassFrameMat = new THREE.MeshStandardMaterial({
-		color: 0xb89448,
-		roughness: 0.22,
-		metalness: 0.92,
-		envMapIntensity: 1.30,
-	});
-	const ceilingTileMat = new THREE.MeshStandardMaterial({
-		color: 0xe6ebe7,
-		roughness: 0.86,
-		metalness: 0.0,
-	});
-	// Emissive fluorescent diffuser panels — gentle luminance just past bloom threshold (no harsh glare)
-	const lightPanelMat = new THREE.MeshStandardMaterial({
-		color: 0xf4f8f6,
-		emissive: 0xe6f3ee,
-		emissiveIntensity: 1.18,
-		roughness: 0.45,
-	});
-	const corridorLightMat = new THREE.MeshStandardMaterial({
-		color: 0xf4f9fa,
-		emissive: 0xe4f1f4,
-		emissiveIntensity: 1.24,
-		roughness: 0.44,
-	});
+	const surf = assets.textures.surfaces;
+	const albedo = (kind: SurfaceAlbedoKind) => new THREE.Color().setRGB(...SURFACE_ALBEDO[kind], THREE.LinearSRGBColorSpace);
+	const wallMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("wall"), roughness: 0.62 }), "wall", surf);
+	const corrCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("corridorCarpet"), roughness: 0.97 }), "carpet", surf);
+	const roomCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("roomCarpet"), roughness: 0.97 }), "carpet", surf);
+	const terrazzoMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("terrazzo"), roughness: 0.2 }), "terrazzo", surf);
+	const baseboardMat = new THREE.MeshStandardMaterial({ color: albedo("baseboard"), roughness: 0.42 });
+	const alumTrimMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("aluminium"), roughness: 0.36, metalness: 0.9 }), "metal", surf);
+	const brassFrameMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("brass"), roughness: 0.3, metalness: 0.95 }), "metal", surf);
+	const ceilingTileMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("ceilingTile"), roughness: 0.94 }), "ceiling", surf);
+	// White-enamelled steel: T-bars, wall angle, troffer frames, grilles.
+	const ceilingGridMat = new THREE.MeshStandardMaterial({ color: albedo("ceilingGrid"), roughness: 0.38 });
+	// Emissive prismatic acrylic lenses.
+	const lightPanelMat = applySurface(
+		new THREE.MeshStandardMaterial({ color: albedo("lightLens"), emissive: 0xe6f3ee, emissiveIntensity: 1.18, roughness: 0.3 }),
+		"diffuser",
+		surf,
+	);
+	const corridorLightMat = applySurface(
+		new THREE.MeshStandardMaterial({ color: albedo("lightLens"), emissive: 0xe4f1f4, emissiveIntensity: 1.24, roughness: 0.3 }),
+		"diffuser",
+		surf,
+	);
 	const elevatorSteelMat = new THREE.MeshStandardMaterial({
 		color: 0x9aa2a4,
 		roughness: 0.26,
@@ -439,11 +401,12 @@ export function buildArchitecture(
 		wallMat,
 		corrCarpetMat,
 		roomCarpetMat,
-		lobbyFloorMat,
+		terrazzoMat,
 		baseboardMat,
 		alumTrimMat,
 		brassFrameMat,
 		ceilingTileMat,
+		ceilingGridMat,
 		lightPanelMat,
 		corridorLightMat,
 		elevatorSteelMat,
@@ -453,343 +416,168 @@ export function buildArchitecture(
 	// --- Floors ---
 	const lobbyW = layout.lobby.maxX - layout.lobby.minX;
 	const lobbyD = layout.lobby.maxZ - layout.lobby.minZ;
-	const lobbyFloor = new THREE.Mesh(new THREE.PlaneGeometry(lobbyW, lobbyD), lobbyFloorMat);
-	lobbyFloor.rotation.x = -Math.PI / 2;
-	lobbyFloor.position.set(0, 0, (layout.lobby.minZ + layout.lobby.maxZ) * 0.5);
-	lobbyFloor.receiveShadow = true;
-	group.add(lobbyFloor);
-
-	const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
-	const corrFloor = new THREE.Mesh(new THREE.PlaneGeometry(layout.corridor.width, corrLen), corrCarpetMat);
-	corrFloor.rotation.x = -Math.PI / 2;
-	corrFloor.position.set(0, 0, (layout.corridor.minZ + layout.corridor.maxZ) * 0.5);
-	corrFloor.receiveShadow = true;
-	group.add(corrFloor);
-
-	// Project room emerald turf carpets (UV-scaled so weave stays uniform from 9.8m to 45m+)
-	for (const room of layout.rooms) {
-		const rw = room.maxX - room.minX;
-		const rd = room.maxZ - room.minZ;
-		const floorGeo = new THREE.PlaneGeometry(rw, rd);
-		const uv = floorGeo.attributes.uv as THREE.BufferAttribute;
-		const su = rw / 11.4;
-		const sv = rd / 11.4;
-		for (let i = 0; i < uv.count; i++) {
-			uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
-		}
-		uv.needsUpdate = true;
-		disposables.push(floorGeo);
-		const floor = new THREE.Mesh(floorGeo, roomCarpetMat);
+	const addFloor = (
+		w: number,
+		d: number,
+		cx: number,
+		cz: number,
+		mat: THREE.Material,
+		wear?: readonly [number, number, number, number],
+	) => {
+		const floor = new THREE.Mesh(floorGeometry(w, d, wear), mat);
 		floor.rotation.x = -Math.PI / 2;
-		floor.position.set(room.center.x, 0, room.center.z);
+		floor.position.set(cx, 0, cz);
 		floor.receiveShadow = true;
 		group.add(floor);
+	};
+	addFloor(lobbyW, lobbyD, 0, (layout.lobby.minZ + layout.lobby.maxZ) * 0.5, terrazzoMat);
+	const corrLen = layout.corridor.maxZ - layout.corridor.minZ;
+	addFloor(layout.corridor.width, corrLen, 0, (layout.corridor.minZ + layout.corridor.maxZ) * 0.5, corrCarpetMat, [0, 0, -1, 0]);
+
+	// Project rooms: people walk from the door and round the desk block, so the pile is flat there.
+	for (const room of layout.rooms) {
+		const { x: cx, z: cz } = room.center;
+		const reach = (axis: "x" | "z", c: number) => Math.max(0, ...room.clusterCenters.map((p) => Math.abs(p[axis] - c))) + 1.7;
+		addFloor(room.maxX - room.minX, room.maxZ - room.minZ, cx, cz, roomCarpetMat, [
+			room.door.pos.x - cx,
+			cz - room.door.pos.z,
+			reach("x", cx),
+			reach("z", cz),
+		]);
 	}
 
-	// Boss's Office deep executive slate-emerald carpet
 	const boss = layout.bossOffice;
-	const bossCarpetMat = new THREE.MeshStandardMaterial({
-		color: 0x0f3b2c,
-		roughness: 0.94,
-		metalness: 0.0,
-		normalMap: cloneTextureRepeat(assets.textures.fabric.normal, 14, 16),
-		normalScale: new THREE.Vector2(0.55, 0.55),
-	});
-	disposables.push(bossCarpetMat);
-	const bossFloor = new THREE.Mesh(
-		new THREE.PlaneGeometry(boss.maxX - boss.minX, boss.maxZ - boss.minZ),
-		bossCarpetMat,
-	);
-	bossFloor.rotation.x = -Math.PI / 2;
-	bossFloor.position.set(boss.center.x, 0, boss.center.z);
-	bossFloor.receiveShadow = true;
-	group.add(bossFloor);
+	const bossCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("bossCarpet"), roughness: 0.97 }), "carpet", surf);
+	addFloor(boss.maxX - boss.minX, boss.maxZ - boss.minZ, boss.center.x, boss.center.z, bossCarpetMat, [
+		boss.door.pos.x - boss.center.x,
+		boss.center.z - boss.door.pos.z,
+		1.1,
+		1.6,
+	]);
 
-	// Weapons Room dark industrial slate tile floor
 	const weapons = layout.weaponsRoom;
-	const weaponsFloorMat = new THREE.MeshStandardMaterial({
-		color: 0x1b2122,
-		roughness: 0.62,
-		metalness: 0.15,
-		normalMap: cloneTextureRepeat(assets.textures.metal.normal, 8, 10),
-		normalScale: new THREE.Vector2(0.18, 0.18),
-	});
-	disposables.push(weaponsFloorMat);
-	const weaponsFloor = new THREE.Mesh(
-		new THREE.PlaneGeometry(weapons.maxX - weapons.minX, weapons.maxZ - weapons.minZ),
-		weaponsFloorMat,
-	);
-	weaponsFloor.rotation.x = -Math.PI / 2;
-	weaponsFloor.position.set(weapons.center.x, 0, weapons.center.z);
-	weaponsFloor.receiveShadow = true;
-	group.add(weaponsFloor);
+	const weaponsFloorMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("darkTerrazzo"), roughness: 0.34 }), "terrazzo", surf);
+	disposables.push(bossCarpetMat, weaponsFloorMat);
+	addFloor(weapons.maxX - weapons.minX, weapons.maxZ - weapons.minZ, weapons.center.x, weapons.center.z, weaponsFloorMat);
 
 	// --- Walls + Architectural Baseboards + Top Aluminum Shadow Gap (instanced trim) ---
 	const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 	disposables.push(boxGeo);
 	const trimDummy = new THREE.Object3D();
 	const baseboardMatrices: THREE.Matrix4[] = [];
-	const wallTrimMatrices: THREE.Matrix4[] = [];
-	const pushTrimBox = (target: THREE.Matrix4[], x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+	/** Box as an instance matrix. A turned box has its long axis on z. */
+	const pushBox = (target: THREE.Matrix4[], x: number, y: number, z: number, sx: number, sy: number, sz: number, turned90 = false) => {
 		trimDummy.position.set(x, y, z);
-		trimDummy.rotation.set(0, 0, 0);
+		trimDummy.rotation.set(0, turned90 ? Math.PI / 2 : 0, 0);
 		trimDummy.scale.set(sx, sy, sz);
 		trimDummy.updateMatrix();
 		target.push(trimDummy.matrix.clone());
 	};
+	const addInstances = (geo: THREE.BufferGeometry, mat: THREE.Material, matrices: THREE.Matrix4[], parent: THREE.Object3D = group) => {
+		if (matrices.length === 0) return null;
+		const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+		matrices.forEach((m, i) => inst.setMatrixAt(i, m));
+		inst.instanceMatrix.needsUpdate = true;
+		parent.add(inst);
+		return inst;
+	};
 
-	for (const w of layout.walls) {
+	layout.walls.forEach((w, wi) => {
 		const baseY = w.baseY ?? 0;
-		const isLintel = baseY > 0;
-		const mesh = new THREE.Mesh(boxGeo, wallMat);
-		mesh.scale.set(w.width, w.height, w.depth);
+		const mesh = new THREE.Mesh(wallGeometry(w.width, w.height, w.depth, baseY, wi), wallMat);
 		mesh.position.set(w.cx, baseY + w.height * 0.5, w.cz);
 		mesh.castShadow = true;
 		mesh.receiveShadow = true;
 		group.add(mesh);
+		if (baseY > 0) return;
+		// Vinyl cove base. The two directions differ by 4 mm in height so that corners do not z-fight.
+		if (w.width >= w.depth) pushBox(baseboardMatrices, w.cx, 0.052, w.cz, Math.max(0.05, w.width - 0.004), 0.104, w.depth + 0.018);
+		else pushBox(baseboardMatrices, w.cx, 0.05, w.cz, Math.max(0.05, w.depth - 0.004), 0.1, w.width + 0.018, true);
+	});
+	const baseGeo = coveBase();
+	disposables.push(baseGeo);
+	addInstances(baseGeo, baseboardMat, baseboardMatrices);
 
-		if (!isLintel) {
-			const horizX = w.width >= w.depth;
-			// Charcoal cove baseboard (instanced; inset length & staggered X/Z height so corners never Z-fight)
-			if (horizX) {
-				pushTrimBox(baseboardMatrices, w.cx, 0.056, w.cz, Math.max(0.05, w.width - 0.004), 0.112, w.depth + 0.026);
-				pushTrimBox(wallTrimMatrices, w.cx, 2.38, w.cz, Math.max(0.05, w.width - 0.004), 0.018, w.depth + 0.018);
-			} else {
-				pushTrimBox(baseboardMatrices, w.cx, 0.054, w.cz, w.width + 0.026, 0.108, Math.max(0.05, w.depth - 0.004));
-				pushTrimBox(wallTrimMatrices, w.cx, 2.38, w.cz, w.width + 0.014, 0.016, Math.max(0.05, w.depth - 0.004));
-			}
-
-			// Vertical brushed aluminum panel reveals every 1.6m along longer walls (recessed behind baseboard & rail)
-			const span = horizX ? w.width : w.depth;
-			if (span > 2.2) {
-				const count = Math.floor(span / 1.6);
-				for (let k = 1; k < count; k++) {
-					const offset = -span * 0.5 + (k * span) / count;
-					if (horizX) {
-						pushTrimBox(wallTrimMatrices, w.cx + offset, w.height * 0.5 + 0.05, w.cz, 0.016, w.height - 0.12, w.depth + 0.008);
-					} else {
-						pushTrimBox(wallTrimMatrices, w.cx, w.height * 0.5 + 0.05, w.cz + offset, w.width + 0.008, w.height - 0.12, 0.016);
-					}
-				}
-			}
-		}
-	}
-
-	if (baseboardMatrices.length > 0) {
-		const inst = new THREE.InstancedMesh(boxGeo, baseboardMat, baseboardMatrices.length);
-		baseboardMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
-		inst.instanceMatrix.needsUpdate = true;
-		group.add(inst);
-	}
-	if (wallTrimMatrices.length > 0) {
-		const inst = new THREE.InstancedMesh(boxGeo, alumTrimMat, wallTrimMatrices.length);
-		wallTrimMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
-		inst.instanceMatrix.needsUpdate = true;
-		group.add(inst);
-	}
-
-	// --- Luminous Grid Ceilings (grouped so Overview Cutaway mode toggles them cleanly) ---
+	// --- Suspended ceilings (grouped so Overview Cutaway mode toggles them cleanly) ---
 	const ceilingGroup = new THREE.Group();
 	ceilingGroup.name = "LumonCeilings";
 	group.add(ceilingGroup);
-	const ceilingBarMatrices: THREE.Matrix4[] = [];
+	const frameMatrices: THREE.Matrix4[] = [];
+	const grilleMatrices: THREE.Matrix4[] = [];
+	const lensMatrices = { room: [] as THREE.Matrix4[], corridor: [] as THREE.Matrix4[] };
+	/** Every luminous lens in world space, for light sampling. The lens faces down; w is along x and d along z. */
+	const lightPanels: Array<{ x: number; y: number; z: number; w: number; d: number; kind: "room" | "corridor" }> = [];
+	group.userData.lightPanels = lightPanels;
 
-	const buildCeilingGrid = (
-		minX: number,
-		maxX: number,
-		minZ: number,
-		maxZ: number,
-		cy: number,
-		panelMat: THREE.Material,
-		cellX: number,
-		cellZ: number,
-		lightEveryX: number,
-		lightEveryZ: number,
-	) => {
-		const w = maxX - minX;
-		const d = maxZ - minZ;
-		const backing = new THREE.Mesh(new THREE.PlaneGeometry(w, d), ceilingTileMat);
-		backing.rotation.x = Math.PI / 2;
-		backing.position.set((minX + maxX) * 0.5, cy + 0.024, (minZ + maxZ) * 0.5);
-		ceilingGroup.add(backing);
+	/**
+	 * Lay-in ceiling on a 0.6 m module: mineral-fibre tiles and 24 mm T-bars (both in the ceiling shader) and 2 x 2 module troffers.
+	 * Room troffers stand every fourth module, centred in the room. The corridor is luminous from end to end.
+	 */
+	const buildCeiling = (minX: number, maxX: number, minZ: number, maxZ: number, cy: number, kind: "room" | "corridor", grilles = false) => {
+		const w = maxX - minX, d = maxZ - minZ;
+		const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
+		const even = (v: number) => Math.max(2, Math.round(v / 1.2) * 2);
+		const nx = kind === "corridor" ? even(w) : Math.max(2, Math.round(w / 0.6));
+		const nz = kind === "corridor" ? even(d) : Math.max(2, Math.round(d / 0.6));
+		const sx = w / nx, sz = d / nz;
+		const tiles = new THREE.Mesh(ceilingGeometry(w, d, nx, nz), ceilingTileMat);
+		tiles.rotation.x = Math.PI / 2;
+		tiles.position.set(cx, cy, cz);
+		tiles.receiveShadow = true;
+		ceilingGroup.add(tiles);
 
-		const nx = Math.max(1, Math.round(w / cellX));
-		const nz = Math.max(1, Math.round(d / cellZ));
-		const sx = w / nx;
-		const sz = d / nz;
-		const panelGeo = new THREE.PlaneGeometry(sx * 0.86, sz * 0.86);
-		disposables.push(panelGeo);
-
-		const lightPositions: Array<[number, number]> = [];
-		for (let ix = 0; ix < nx; ix++) {
-			for (let iz = 0; iz < nz; iz++) {
-				const px = minX + (ix + 0.5) * sx;
-				const pz = minZ + (iz + 0.5) * sz;
-				if (ix % lightEveryX === 0 && iz % lightEveryZ === 0) {
-					lightPositions.push([px, pz]);
-				}
-			}
-		}
-		if (lightPositions.length > 0) {
-			const inst = new THREE.InstancedMesh(panelGeo, panelMat, lightPositions.length);
-			const dummy = new THREE.Object3D();
-			lightPositions.forEach(([px, pz], idx) => {
-				dummy.position.set(px, cy + 0.006, pz);
-				dummy.rotation.set(Math.PI / 2, 0, 0);
-				dummy.updateMatrix();
-				inst.setMatrixAt(idx, dummy.matrix);
-			});
-			inst.instanceMatrix.needsUpdate = true;
-			ceilingGroup.add(inst);
-		}
-		// Interior T-bar ribs
-		for (let ix = 1; ix < nx; ix++) {
-			const x = minX + ix * sx;
-			pushTrimBox(ceilingBarMatrices, x, cy - 0.002, (minZ + maxZ) * 0.5, 0.046, 0.036, d - 0.04);
-		}
-		for (let iz = 1; iz < nz; iz++) {
-			const z = minZ + iz * sz;
-			pushTrimBox(ceilingBarMatrices, (minX + maxX) * 0.5, cy + 0.002, z, w - 0.04, 0.032, 0.042);
-		}
-		// Flush perimeter wall-angle molding so ceiling grids never look like floating rafts
-		const pW = 0.05;
-		const pH = 0.038;
-		pushTrimBox(ceilingBarMatrices, minX + pW * 0.5, cy - 0.006, (minZ + maxZ) * 0.5, pW, pH, d - 0.01);
-		pushTrimBox(ceilingBarMatrices, maxX - pW * 0.5, cy - 0.006, (minZ + maxZ) * 0.5, pW, pH, d - 0.01);
-		pushTrimBox(ceilingBarMatrices, (minX + maxX) * 0.5, cy - 0.006, minZ + pW * 0.5, w - 0.01, pH, pW);
-		pushTrimBox(ceilingBarMatrices, (minX + maxX) * 0.5, cy - 0.006, maxZ - pW * 0.5, w - 0.01, pH, pW);
-	};
-
-	// Lobby ceiling (grand coffered luminous panels)
-	buildCeilingGrid(
-		layout.lobby.minX,
-		layout.lobby.maxX,
-		layout.lobby.minZ,
-		layout.lobby.maxZ,
-		layout.lobby.ceilingY,
-		lightPanelMat,
-		1.6,
-		1.6,
-		2,
-		2,
-	);
-	// Corridor continuous iconic Severance fluorescent light spine
-	buildCeilingGrid(
-		layout.corridor.minX,
-		layout.corridor.maxX,
-		layout.corridor.minZ,
-		layout.corridor.maxZ,
-		CORRIDOR_CEILING_Y,
-		corridorLightMat,
-		1.5,
-		2.2,
-		1,
-		1,
-	);
-	// Project rooms MDR ceiling grid
-	for (const room of layout.rooms) {
-		buildCeilingGrid(
-			room.minX,
-			room.maxX,
-			room.minZ,
-			room.maxZ,
-			ROOM_CEILING_Y,
-			lightPanelMat,
-			1.5,
-			1.5,
-			2,
-			2,
-		);
-	}
-	// Boss's Office coffered ceiling
-	buildCeilingGrid(
-		boss.minX,
-		boss.maxX,
-		boss.minZ,
-		boss.maxZ,
-		boss.ceilingY,
-		lightPanelMat,
-		1.5,
-		1.5,
-		2,
-		2,
-	);
-	// Weapons Room ceiling grid
-	buildCeilingGrid(
-		weapons.minX,
-		weapons.maxX,
-		weapons.minZ,
-		weapons.maxZ,
-		weapons.ceilingY,
-		lightPanelMat,
-		1.5,
-		1.5,
-		2,
-		2,
-	);
-	// Conference Room ceilings (all active conference rooms)
-	const conf = layout.conferenceRoom;
-	for (const cRoom of layout.conferenceRooms) {
-		buildCeilingGrid(
-			cRoom.minX,
-			cRoom.maxX,
-			cRoom.minZ,
-			cRoom.maxZ,
-			cRoom.ceilingY,
-			lightPanelMat,
-			1.6,
-			1.6,
-			2,
-			2,
-		);
-	}
-	// Coffee Room / Break Lounge ceiling (included before ceilingBarInst batch!)
-	const coffee = layout.coffeeRoom;
-	buildCeilingGrid(
-		coffee.minX,
-		coffee.maxX,
-		coffee.minZ,
-		coffee.maxZ,
-		coffee.ceilingY,
-		lightPanelMat,
-		1.6,
-		1.6,
-		2,
-		2,
-	);
-	// Ceiling HVAC return grilles (parented to ceilingGroup so [O] Overview hides them)
-	const hvacGeo = new THREE.BoxGeometry(0.56, 0.018, 0.56);
-	const hvacMat = new THREE.MeshStandardMaterial({ color: 0x3b4445, roughness: 0.62, metalness: 0.45 });
-	disposables.push(hvacGeo, hvacMat);
-	const hvacMatrices: THREE.Matrix4[] = [];
-	const pushHvacGrid = (minX: number, maxX: number, minZ: number, maxZ: number, cy: number, spacing: number) => {
-		for (let x = minX + 1.8; x < maxX - 1.2; x += spacing) {
-			for (let z = minZ + 1.8; z < maxZ - 1.2; z += spacing) {
+		const starts = (n: number) => {
+			if (kind === "corridor") return Array.from({ length: n / 2 }, (_, i) => i * 2);
+			const count = Math.max(1, Math.floor((n + 1) / 4));
+			const first = Math.max(0, Math.round((n - (count * 4 - 2)) / 2));
+			return Array.from({ length: count }, (_, i) => first + i * 4).filter((i) => i + 2 <= n);
+		};
+		const xs = starts(nx), zs = starts(nz);
+		const taken = (i: number, list: number[]) => list.some((a) => i > a && i < a + 2);
+		for (const ix of xs) {
+			for (const iz of zs) {
+				const x = minX + (ix + 1) * sx, z = minZ + (iz + 1) * sz;
+				const pw = sx * 2 - 0.024, pd = sz * 2 - 0.024;
+				pushBox(frameMatrices, x, cy - 0.012, z, pw, 1, pd);
 				trimDummy.position.set(x, cy - 0.012, z);
-				trimDummy.rotation.set(0, 0, 0);
-				trimDummy.scale.setScalar(1);
+				trimDummy.rotation.set(Math.PI / 2, 0, 0);
+				trimDummy.scale.set(pw - 0.06, pd - 0.06, 1);
 				trimDummy.updateMatrix();
-				hvacMatrices.push(trimDummy.matrix.clone());
+				lensMatrices[kind].push(trimDummy.matrix.clone());
+				lightPanels.push({ x, y: cy - 0.012, z, w: pw - 0.06, d: pd - 0.06, kind });
+			}
+		}
+		if (!grilles) return;
+		// Return-air grilles take the place of single tiles between the troffers.
+		for (let gx = 0; gx < xs.length - 1; gx += 2) {
+			for (let gz = 0; gz < zs.length; gz += 2) {
+				pushBox(grilleMatrices, minX + (xs[gx]! + 2.5) * sx, cy - 0.012, minZ + (zs[gz]! + 0.5) * sz, sx - 0.024, 1, sz - 0.024);
 			}
 		}
 	};
-	for (const room of layout.rooms) pushHvacGrid(room.minX, room.maxX, room.minZ, room.maxZ, ROOM_CEILING_Y, 4.8);
-	pushHvacGrid(boss.minX, boss.maxX, boss.minZ, boss.maxZ, boss.ceilingY, 4.2);
-	pushHvacGrid(coffee.minX, coffee.maxX, coffee.minZ, coffee.maxZ, coffee.ceilingY, 4.2);
-	for (const cRoom of layout.conferenceRooms) pushHvacGrid(cRoom.minX, cRoom.maxX, cRoom.minZ, cRoom.maxZ, cRoom.ceilingY, 4.4);
-	if (hvacMatrices.length > 0) {
-		const hvacInst = new THREE.InstancedMesh(hvacGeo, hvacMat, hvacMatrices.length);
-		hvacMatrices.forEach((m, i) => hvacInst.setMatrixAt(i, m));
-		hvacInst.instanceMatrix.needsUpdate = true;
-		ceilingGroup.add(hvacInst);
-	}
 
-	if (ceilingBarMatrices.length > 0) {
-		const barInst = new THREE.InstancedMesh(boxGeo, alumTrimMat, ceilingBarMatrices.length);
-		ceilingBarMatrices.forEach((m, i) => barInst.setMatrixAt(i, m));
-		barInst.instanceMatrix.needsUpdate = true;
-		ceilingGroup.add(barInst);
-	}
+	const { lobby, corridor } = layout;
+	const coffee = layout.coffeeRoom;
+	buildCeiling(lobby.minX, lobby.maxX, lobby.minZ, lobby.maxZ, lobby.ceilingY, "room");
+	buildCeiling(corridor.minX, corridor.maxX, corridor.minZ, corridor.maxZ, CORRIDOR_CEILING_Y, "corridor");
+	for (const r of layout.rooms) buildCeiling(r.minX, r.maxX, r.minZ, r.maxZ, ROOM_CEILING_Y, "room", true);
+	buildCeiling(boss.minX, boss.maxX, boss.minZ, boss.maxZ, boss.ceilingY, "room", true);
+	buildCeiling(weapons.minX, weapons.maxX, weapons.minZ, weapons.maxZ, weapons.ceilingY, "room");
+	for (const r of layout.conferenceRooms) buildCeiling(r.minX, r.maxX, r.minZ, r.maxZ, r.ceilingY, "room", true);
+	buildCeiling(coffee.minX, coffee.maxX, coffee.minZ, coffee.maxZ, coffee.ceilingY, "room", true);
+
+	const lensGeo = new THREE.PlaneGeometry(1, 1);
+	const frameGeo = trofferFrame();
+	const grilleGeo = returnGrille();
+	disposables.push(lensGeo, frameGeo, grilleGeo);
+	const roomLenses = addInstances(lensGeo, lightPanelMat, lensMatrices.room, ceilingGroup);
+	const corridorLenses = addInstances(lensGeo, corridorLightMat, lensMatrices.corridor, ceilingGroup);
+	if (roomLenses) roomLenses.name = "LightLensesRoom";
+	if (corridorLenses) corridorLenses.name = "LightLensesCorridor";
+	addInstances(frameGeo, ceilingGridMat, frameMatrices, ceilingGroup);
+	addInstances(grilleGeo, ceilingGridMat, grilleMatrices, ceilingGroup);
+
+	const conf = layout.conferenceRoom;
 
 	// Hallway micro-hardware (light switches, wall intercom boxes, red pull stations)
 	const pullRedMat = new THREE.MeshStandardMaterial({ color: 0xc92634, roughness: 0.36, metalness: 0.15 });
@@ -1079,11 +867,6 @@ export function buildArchitecture(
 	}
 
 	// --- Coffee Room / Break Lounge Architecture (terrazzo floor, espresso & melon bar, bistro tables, water cooler) ---
-	const coffeeFloorMat = new THREE.MeshStandardMaterial({
-		color: 0xd8e2dc,
-		roughness: 0.48,
-		metalness: 0.04,
-	});
 	const coffeeCreamMat = new THREE.MeshStandardMaterial({
 		color: 0xf1eee6,
 		roughness: 0.28,
@@ -1092,6 +875,7 @@ export function buildArchitecture(
 	const coffeeWalnutMat = new THREE.MeshStandardMaterial({
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
+		normalScale: new THREE.Vector2(0.35, 0.35),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
 		roughness: 0.44,
 		metalness: 0.04,
@@ -1100,11 +884,6 @@ export function buildArchitecture(
 		color: 0xd8dde0,
 		roughness: 0.14,
 		metalness: 0.92,
-	});
-	const coffeeMugMat = new THREE.MeshStandardMaterial({
-		color: 0x264c42,
-		roughness: 0.34,
-		metalness: 0.06,
 	});
 	const melonMat = new THREE.MeshStandardMaterial({
 		color: 0xc98a47,
@@ -1123,29 +902,22 @@ export function buildArchitecture(
 		metalness: 0.06,
 		clearcoat: 1.0,
 		clearcoatRoughness: 0.05,
+		transparent: true,
+		opacity: 0.6,
 		side: THREE.FrontSide,
 		envMapIntensity: 2.2,
 	});
-	disposables.push(coffeeFloorMat, coffeeCreamMat, coffeeWalnutMat, coffeeChromeMat, coffeeMugMat, melonMat, coffeeLedMat, jugMat);
+	disposables.push(coffeeCreamMat, coffeeWalnutMat, coffeeChromeMat, melonMat, coffeeLedMat, jugMat);
 
-	const coffeeFloor = new THREE.Mesh(
-		new THREE.PlaneGeometry(coffee.maxX - coffee.minX, coffee.maxZ - coffee.minZ),
-		coffeeFloorMat,
-	);
-	coffeeFloor.rotation.x = -Math.PI / 2;
-	coffeeFloor.position.set(coffee.center.x, 0, coffee.center.z);
-	coffeeFloor.receiveShadow = true;
-	group.add(coffeeFloor);
+	addFloor(coffee.maxX - coffee.minX, coffee.maxZ - coffee.minZ, coffee.center.x, coffee.center.z, terrazzoMat);
 
 	// Espresso & Melon Bar counter along east wall
-	const counterBase = new THREE.Mesh(boxGeo, coffeeWalnutMat);
-	counterBase.scale.set(0.76, 0.9, 5.0);
-	counterBase.position.set(coffee.counterPos.x, 0.45, coffee.counterPos.z);
+	const counterBase = new THREE.Mesh(cabinet(0.76, 0.9, 5.0, 8, false), coffeeWalnutMat);
+	counterBase.position.set(coffee.counterPos.x, 0, coffee.counterPos.z);
 	counterBase.castShadow = true;
 	counterBase.receiveShadow = true;
 	group.add(counterBase);
-	const counterTop = new THREE.Mesh(boxGeo, coffeeCreamMat);
-	counterTop.scale.set(0.86, 0.055, 5.14);
+	const counterTop = new THREE.Mesh(chamferBox(0.86, 0.055, 5.14, 0.005), coffeeCreamMat);
 	counterTop.position.set(coffee.counterPos.x - 0.02, 0.927, coffee.counterPos.z);
 	counterTop.castShadow = true;
 	counterTop.receiveShadow = true;
@@ -1157,19 +929,14 @@ export function buildArchitecture(
 	const espTopMat = new THREE.MeshStandardMaterial({ color: 0x1c2221, roughness: 0.65, metalness: 0.35 });
 	const tapRedMat = new THREE.MeshStandardMaterial({ color: 0xc92c38, roughness: 0.35 });
 	const tapBlueMat = new THREE.MeshStandardMaterial({ color: 0x2674c4, roughness: 0.35 });
-	const planterMat = new THREE.MeshStandardMaterial({ color: 0xe6e4dc, roughness: 0.72 });
-	const foliageMat = new THREE.MeshStandardMaterial({ color: 0x215437, roughness: 0.62 });
-	const soilMat = new THREE.MeshStandardMaterial({ color: 0x2c221b, roughness: 0.95 });
-	disposables.push(espTopMat, tapRedMat, tapBlueMat, planterMat, foliageMat, soilMat);
+	disposables.push(espTopMat, tapRedMat, tapBlueMat);
 
-	const espBody = new THREE.Mesh(boxGeo, coffeeChromeMat);
-	espBody.scale.set(0.38, 0.38, 0.58);
+	const espBody = new THREE.Mesh(chamferBox(0.38, 0.38, 0.58, 0.016), coffeeChromeMat);
 	espBody.position.set(espX + 0.06, 1.155, espZ);
 	espBody.castShadow = true;
 	group.add(espBody);
 	// Matte dark cup-warmer top tray + chrome rail
-	const espCap = new THREE.Mesh(boxGeo, espTopMat);
-	espCap.scale.set(0.40, 0.04, 0.60);
+	const espCap = new THREE.Mesh(chamferBox(0.4, 0.04, 0.6, 0.008), espTopMat);
 	espCap.position.set(espX + 0.06, 1.365, espZ);
 	group.add(espCap);
 	const espRail = new THREE.Mesh(boxGeo, coffeeChromeMat);
@@ -1177,8 +944,7 @@ export function buildArchitecture(
 	espRail.position.set(espX - 0.12, 1.40, espZ);
 	group.add(espRail);
 	// Front drip grate + twin group heads + angled portafilter handles + steam wand
-	const espDrip = new THREE.Mesh(boxGeo, espTopMat);
-	espDrip.scale.set(0.20, 0.045, 0.54);
+	const espDrip = new THREE.Mesh(chamferBox(0.2, 0.045, 0.54, 0.008), espTopMat);
 	espDrip.position.set(espX - 0.18, 0.978, espZ);
 	group.add(espDrip);
 	const headGeo = new THREE.CylinderGeometry(0.045, 0.042, 0.065, 16);
@@ -1286,30 +1052,9 @@ export function buildArchitecture(
 	group.add(melonInst);
 
 	// Floating walnut wall shelf behind espresso counter + handled ceramic mugs (shelf + tables)
-	const shelf = new THREE.Mesh(boxGeo, coffeeWalnutMat);
-	shelf.scale.set(0.24, 0.036, 3.6);
+	const shelf = new THREE.Mesh(chamferBox(0.24, 0.036, 3.6, 0.004), coffeeWalnutMat);
 	shelf.position.set(coffee.maxX - 0.13, 1.72, coffee.counterPos.z);
 	group.add(shelf);
-
-	const mugGeo = new THREE.CylinderGeometry(0.042, 0.037, 0.095, 16);
-	const mugHandleGeo = new THREE.TorusGeometry(0.025, 0.007, 8, 12, Math.PI * 1.15);
-	disposables.push(mugGeo, mugHandleGeo);
-	const mugMatrices: THREE.Matrix4[] = [];
-	const mugHandleMatrices: THREE.Matrix4[] = [];
-	const pushMug = (mx: number, my: number, mz: number, yaw = 0) => {
-		mDummy.position.set(mx, my, mz);
-		mDummy.rotation.set(0, yaw, 0);
-		mDummy.scale.setScalar(1);
-		mDummy.updateMatrix();
-		mugMatrices.push(mDummy.matrix.clone());
-		mDummy.position.set(mx + Math.cos(yaw) * 0.042, my + 0.002, mz - Math.sin(yaw) * 0.042);
-		mDummy.rotation.set(0, yaw, -Math.PI * 0.5);
-		mDummy.updateMatrix();
-		mugHandleMatrices.push(mDummy.matrix.clone());
-	};
-	for (let i = 0; i < 6; i++) {
-		pushMug(coffee.maxX - 0.15, 1.786, coffee.counterPos.z - 1.3 + i * 0.52, -Math.PI * 0.35 + i * 0.25);
-	}
 
 	// Framed wall sign above Coffee Room counter (2× HiDPI supersampled)
 	const { canvas: crCanvas, ctx: crCtx } = createHiDpiCanvas(768, 192);
@@ -1341,55 +1086,24 @@ export function buildArchitecture(
 	group.add(crSign);
 
 	// Two mid-century round walnut bistro tables with chrome pedestals, handled mugs, and 4 stools
-	const bTopGeo = new THREE.CylinderGeometry(0.52, 0.50, 0.042, 28);
-	const bPoleGeo = new THREE.CylinderGeometry(0.036, 0.042, 0.72, 16);
-	const bBaseGeo = new THREE.CylinderGeometry(0.28, 0.31, 0.028, 22);
-	const sSeatGeo = new THREE.CylinderGeometry(0.20, 0.19, 0.045, 20);
-	const sLegGeo = new THREE.CylinderGeometry(0.015, 0.018, 0.45, 10);
-	const sBaseGeo = new THREE.CylinderGeometry(0.17, 0.18, 0.018, 16);
-	disposables.push(bTopGeo, bPoleGeo, bBaseGeo, sSeatGeo, sLegGeo, sBaseGeo);
+	const bTopGeo = roundTop(0.52, 0.042);
+	const bLegGeo = pedestal(0.31, 0.034, 0.74);
+	disposables.push(bTopGeo, bLegGeo);
 	for (const tbl of coffee.tables) {
 		const top = new THREE.Mesh(bTopGeo, coffeeWalnutMat);
 		top.position.set(tbl.x, 0.76, tbl.z);
 		top.castShadow = true;
 		top.receiveShadow = true;
 		group.add(top);
-		const pole = new THREE.Mesh(bPoleGeo, coffeeChromeMat);
-		pole.position.set(tbl.x, 0.38, tbl.z);
-		group.add(pole);
-		const base = new THREE.Mesh(bBaseGeo, coffeeChromeMat);
-		base.position.set(tbl.x, 0.014, tbl.z);
-		group.add(base);
-		// Two sleek cafe stools per table
-		for (const sideSign of [-1, 1]) {
-			const sx = tbl.x + sideSign * 0.74;
-			const seat = new THREE.Mesh(sSeatGeo, coffeeWalnutMat);
-			seat.position.set(sx, 0.46, tbl.z);
-			seat.castShadow = true;
-			group.add(seat);
-			const leg = new THREE.Mesh(sLegGeo, coffeeChromeMat);
-			leg.position.set(sx, 0.23, tbl.z);
-			group.add(leg);
-			const sbase = new THREE.Mesh(sBaseGeo, coffeeChromeMat);
-			sbase.position.set(sx, 0.009, tbl.z);
-			group.add(sbase);
-		}
-		pushMug(tbl.x + 0.16, 0.828, tbl.z - 0.12, 0.4);
-		pushMug(tbl.x - 0.18, 0.828, tbl.z + 0.14, 2.2);
-	}
-	if (mugMatrices.length > 0) {
-		const mugInst = new THREE.InstancedMesh(mugGeo, coffeeMugMat, mugMatrices.length);
-		const handleInst = new THREE.InstancedMesh(mugHandleGeo, coffeeMugMat, mugHandleMatrices.length);
-		mugMatrices.forEach((m, i) => mugInst.setMatrixAt(i, m));
-		mugHandleMatrices.forEach((m, i) => handleInst.setMatrixAt(i, m));
-		mugInst.instanceMatrix.needsUpdate = true;
-		handleInst.instanceMatrix.needsUpdate = true;
-		group.add(mugInst, handleInst);
+		const leg = new THREE.Mesh(bLegGeo, coffeeChromeMat);
+		leg.position.set(tbl.x, 0, tbl.z);
+		leg.castShadow = true;
+		group.add(leg);
+		// Stools and mugs are physics props (props/PropPhysics.ts).
 	}
 
 	// Corner water cooler (sculpted cabinet + recess + twin spigots + drip tray + domed azure jug)
-	const coolerBody = new THREE.Mesh(boxGeo, coffeeCreamMat);
-	coolerBody.scale.set(0.38, 0.96, 0.38);
+	const coolerBody = new THREE.Mesh(chamferBox(0.38, 0.96, 0.38, 0.018), coffeeCreamMat);
 	coolerBody.position.set(coffee.coolerPos.x, 0.48, coffee.coolerPos.z);
 	coolerBody.castShadow = true;
 	group.add(coolerBody);
@@ -1397,8 +1111,7 @@ export function buildArchitecture(
 	coolerRecess.scale.set(0.28, 0.24, 0.06);
 	coolerRecess.position.set(coffee.coolerPos.x, 0.72, coffee.coolerPos.z + 0.17);
 	group.add(coolerRecess);
-	const coolerTray = new THREE.Mesh(boxGeo, coffeeChromeMat);
-	coolerTray.scale.set(0.30, 0.028, 0.14);
+	const coolerTray = new THREE.Mesh(chamferBox(0.3, 0.028, 0.14, 0.005), coffeeChromeMat);
 	coolerTray.position.set(coffee.coolerPos.x, 0.59, coffee.coolerPos.z + 0.20);
 	group.add(coolerTray);
 	const tapGeo = new THREE.BoxGeometry(0.026, 0.044, 0.036);
@@ -1420,39 +1133,14 @@ export function buildArchitecture(
 	jugDome.position.set(coffee.coolerPos.x, 1.36, coffee.coolerPos.z);
 	group.add(jug, jugDome);
 
-	// Shared architectural potted plant builder (fanned sculptural leaves instead of spheres)
-	const potGeo = new THREE.CylinderGeometry(0.24, 0.18, 0.42, 18);
-	const dirtGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.02, 16);
-	const stemGeo = new THREE.CylinderGeometry(0.018, 0.028, 0.56, 8);
-	const leafGeo = new THREE.SphereGeometry(0.14, 10, 8);
-	const foliageMatLight = new THREE.MeshStandardMaterial({ color: 0x2e6b46, roughness: 0.56 });
-	disposables.push(potGeo, dirtGeo, stemGeo, leafGeo, foliageMatLight);
+	// Rubber plants: all of them share two instanced draw calls, added when every room has placed its own.
+	const plantMatrices: THREE.Matrix4[] = [];
 	const addPottedPlant = (px: number, pz: number, scale = 1.0) => {
-		const pg = new THREE.Group();
-		pg.position.set(px, 0, pz);
-		pg.scale.setScalar(scale);
-		const pot = new THREE.Mesh(potGeo, planterMat);
-		pot.position.y = 0.21;
-		pot.castShadow = true;
-		pot.receiveShadow = true;
-		const dirt = new THREE.Mesh(dirtGeo, soilMat);
-		dirt.position.y = 0.415;
-		const stem = new THREE.Mesh(stemGeo, soilMat);
-		stem.position.y = 0.68;
-		pg.add(pot, dirt, stem);
-		for (let i = 0; i < 11; i++) {
-			const ang = i * 2.39996; // golden angle phyllotaxis
-			const tier = i / 10;
-			const leaf = new THREE.Mesh(leafGeo, i % 3 === 0 ? foliageMatLight : foliageMat);
-			const r = 0.06 + (1 - tier) * 0.14;
-			const y = 0.86 + tier * 0.48;
-			leaf.position.set(Math.cos(ang) * r, y, Math.sin(ang) * r);
-			leaf.rotation.set(0.55 - tier * 0.45, -ang + Math.PI * 0.5, 0);
-			leaf.scale.set(0.68, 0.12, 1.85 - tier * 0.55);
-			leaf.castShadow = true;
-			pg.add(leaf);
-		}
-		group.add(pg);
+		trimDummy.position.set(px, 0, pz);
+		trimDummy.rotation.set(0, plantMatrices.length * 2.1 + px, 0);
+		trimDummy.scale.setScalar(scale);
+		trimDummy.updateMatrix();
+		plantMatrices.push(trimDummy.matrix.clone());
 	};
 	addPottedPlant(coffee.maxX - 0.55, coffee.minZ + 0.65, 1.04);
 	addPottedPlant(coffee.maxX - 0.55, coffee.maxZ - 0.65, 0.96);
@@ -1615,14 +1303,12 @@ export function buildArchitecture(
 	};
 
 	for (const cRoom of layout.conferenceRooms) {
-		const confFloor = new THREE.Mesh(
-			new THREE.PlaneGeometry(cRoom.maxX - cRoom.minX, cRoom.maxZ - cRoom.minZ),
-			bossCarpetMat,
-		);
-		confFloor.rotation.x = -Math.PI / 2;
-		confFloor.position.set(cRoom.center.x, 0, cRoom.center.z);
-		confFloor.receiveShadow = true;
-		group.add(confFloor);
+		addFloor(cRoom.maxX - cRoom.minX, cRoom.maxZ - cRoom.minZ, cRoom.center.x, cRoom.center.z, bossCarpetMat, [
+			cRoom.door.pos.x - cRoom.center.x,
+			cRoom.center.z - cRoom.door.pos.z,
+			1.5,
+			2.9,
+		]);
 
 		const confTableGroup = new THREE.Group();
 		confTableGroup.position.set(cRoom.tablePos.x, 0, cRoom.tablePos.z);
@@ -1719,7 +1405,7 @@ export function buildArchitecture(
 			lastDoorKey: "",
 		};
 		renderConfBoard(handle, null);
-		const wbFrame = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.6, 0.08), brassFrameMat);
+		const wbFrame = new THREE.Mesh(pictureFrame(5.0, 2.42, 0.03), brassFrameMat);
 		wbFrame.position.set(cRoom.whiteboardPos.x, cRoom.whiteboardPos.y, cRoom.whiteboardPos.z);
 		wbFrame.rotation.y = cRoom.side === "west" ? Math.PI / 2 : cRoom.side === "east" ? -Math.PI / 2 : 0;
 		group.add(wbFrame);
@@ -1727,7 +1413,7 @@ export function buildArchitecture(
 			new THREE.PlaneGeometry(5.0, 2.42),
 			createEmissiveCanvasMat(wbTex, 0.9, 0.88),
 		);
-		wbScreen.position.z = 0.046;
+		wbScreen.position.z = 0.03;
 		wbFrame.add(wbScreen);
 		confHandles.push(handle);
 	}
@@ -2156,7 +1842,7 @@ export function buildArchitecture(
 	const { canvas: fbCanvas, ctx: fbCtx } = createHiDpiCanvas(FB_W, FB_H);
 	const fbTex = configureCanvasTex(new THREE.CanvasTexture(fbCanvas), maxAniso);
 	drawFleetBoard(fbCtx, FB_W, FB_H, layout, 0, 0);
-	const fbFrame = new THREE.Mesh(new THREE.BoxGeometry(3.05, 1.72, 0.09), brassFrameMat);
+	const fbFrame = new THREE.Mesh(pictureFrame(2.88, 1.56, 0.03), brassFrameMat);
 	fbFrame.position.set(
 		layout.lobby.fleetBoardPos.x,
 		layout.lobby.fleetBoardPos.y,
@@ -2168,7 +1854,7 @@ export function buildArchitecture(
 		new THREE.PlaneGeometry(2.88, 1.56),
 		createEmissiveCanvasMat(fbTex, 0.68, 0.16),
 	);
-	fbScreen.position.set(0, 0, 0.052);
+	fbScreen.position.set(0, 0, 0.03);
 	fbFrame.add(fbScreen);
 
 	// Framed gallery art in rooms + lobby (project rooms swap in real workspace assets dynamically)
@@ -2203,7 +1889,7 @@ export function buildArchitecture(
 		const pGroup = new THREE.Group();
 		pGroup.position.set(pos.x, pos.y, pos.z);
 		pGroup.rotation.y = yaw;
-		const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.14, h + 0.14, 0.07), brassFrameMat);
+		const frame = new THREE.Mesh(pictureFrame(w, h, 0.028, true), brassFrameMat);
 		frame.castShadow = true;
 		pGroup.add(frame);
 		const artMat = tex
@@ -2211,12 +1897,8 @@ export function buildArchitecture(
 			: new THREE.MeshStandardMaterial({ color: 0x24423b, roughness: 0.65 });
 		disposables.push(artMat);
 		const art = new THREE.Mesh(new THREE.PlaneGeometry(w, h), artMat);
-		art.position.z = 0.038;
+		art.position.z = 0.028;
 		pGroup.add(art);
-		// Classic brass gallery picture lamp bar above painting
-		const lamp = new THREE.Mesh(new THREE.BoxGeometry(w * 0.45, 0.035, 0.16), brassFrameMat);
-		lamp.position.set(0, h * 0.5 + 0.12, 0.10);
-		pGroup.add(lamp);
 		group.add(pGroup);
 		if (roomId) {
 			const list = roomArtSlots.get(roomId) ?? [];
@@ -2334,6 +2016,8 @@ export function buildArchitecture(
 	// Lobby hero painting on north-east lobby shoulder (clear of Boss's Office & Weapons Room doorways!)
 	mountPainting({ x: 3.35, y: 1.82, z: layout.lobby.minZ + 0.08 }, 0, 0, 2.35, 1.32);
 
+	const credenzaGeo = cabinet(0.46, 0.72, 2.2, 4);
+	disposables.push(credenzaGeo);
 	// Room paintings + architectural dressing (potted plants + walnut credenza)
 	for (const room of layout.rooms) {
 		for (const p of room.paintings) {
@@ -2342,9 +2026,8 @@ export function buildArchitecture(
 		const farX = room.side === "west" ? room.minX + 0.65 : room.maxX - 0.65;
 		addPottedPlant(farX, room.minZ + 0.65, 1.12);
 		addPottedPlant(farX, room.maxZ - 0.65, 0.96);
-		const cred = new THREE.Mesh(boxGeo, coffeeWalnutMat);
-		cred.scale.set(0.46, 0.72, 2.2);
-		cred.position.set(room.side === "west" ? room.minX + 0.25 : room.maxX - 0.25, 0.36, room.center.z);
+		const cred = new THREE.Mesh(credenzaGeo, coffeeWalnutMat);
+		cred.position.set(room.side === "west" ? room.minX + 0.25 : room.maxX - 0.25, 0, room.center.z);
 		cred.castShadow = true;
 		cred.receiveShadow = true;
 		group.add(cred);
@@ -2450,9 +2133,8 @@ export function buildArchitecture(
 	mountPainting({ x: boss.maxX - 0.06, y: 1.85, z: 0 }, -Math.PI / 2, 1, 2.7, 1.52);
 	addPottedPlant(boss.maxX - 0.65, boss.minZ + 0.68, 1.18);
 	addPottedPlant(boss.maxX - 0.65, boss.maxZ - 0.68, 1.05);
-	const bossCredenza = new THREE.Mesh(boxGeo, bossWalnutMat);
-	bossCredenza.scale.set(0.48, 0.74, 2.4);
-	bossCredenza.position.set(boss.maxX - 0.26, 0.37, 0);
+	const bossCredenza = new THREE.Mesh(cabinet(0.48, 0.74, 2.4, 4), bossWalnutMat);
+	bossCredenza.position.set(boss.maxX - 0.26, 0, 0);
 	bossCredenza.castShadow = true;
 	bossCredenza.receiveShadow = true;
 	group.add(bossCredenza);
@@ -2781,11 +2463,7 @@ export function buildArchitecture(
 		group.add(l);
 	}
 
-	const jambW = 0.048;
-	const portalDepth = WALL_THICKNESS + 0.036;
-	const portalJambGeo = new THREE.BoxGeometry(jambW, 2.36 - jambW - 0.006, portalDepth);
-	disposables.push(portalJambGeo);
-
+	const doorFrames = new Map<number, THREE.BufferGeometry>();
 	const allDoors: Array<{ spec: DoorSpec; special?: "boss" | "weapons" | "conference" | "coffee" }> = [
 		...layout.rooms.map((r) => ({ spec: r.door })),
 		{ spec: boss.door, special: "boss" },
@@ -2812,28 +2490,12 @@ export function buildArchitecture(
 		doorGroup.position.set(d.pos.x, 0, d.pos.z);
 		doorGroup.rotation.y = d.yaw;
 
-		// Minimal open brushed-aluminum portal frame strictly INSIDE doorway opening (zero wall/baseboard Z-fighting!)
-		const halfW = d.width * 0.5;
-		const frameZ = -WALL_THICKNESS * 0.5;
-		const jambH = d.height - jambW - 0.006;
-		const leftJamb = new THREE.Mesh(portalJambGeo, alumTrimMat);
-		leftJamb.position.set(-(halfW - jambW * 0.5), 0.006 + jambH * 0.5, frameZ);
-		doorGroup.add(leftJamb);
-		const rightJamb = new THREE.Mesh(portalJambGeo, alumTrimMat);
-		rightJamb.position.set(halfW - jambW * 0.5, 0.006 + jambH * 0.5, frameZ);
-		doorGroup.add(rightJamb);
-		const lintelGeo = new THREE.BoxGeometry(d.width - 0.004, jambW, portalDepth + 0.004);
-		disposables.push(lintelGeo);
-		const lintel = new THREE.Mesh(lintelGeo, alumTrimMat);
-		lintel.position.set(0, d.height - jambW * 0.5, frameZ);
-		doorGroup.add(lintel);
-
-		// Flush brushed-aluminum threshold sill cleanly between left & right jambs
-		const thresholdGeo = new THREE.BoxGeometry(d.width - jambW * 2 - 0.004, 0.004, WALL_THICKNESS);
-		disposables.push(thresholdGeo);
-		const threshold = new THREE.Mesh(thresholdGeo, alumTrimMat);
-		threshold.position.set(0, 0.002, frameZ);
-		doorGroup.add(threshold);
+		// Pressed-steel frame; its casing laps the wall and the cove base.
+		let frameGeoD = doorFrames.get(d.width);
+		if (!frameGeoD) doorFrames.set(d.width, (frameGeoD = doorFrame(d.width, d.height, WALL_THICKNESS, 0.048)));
+		const doorFrameMesh = new THREE.Mesh(frameGeoD, alumTrimMat);
+		doorFrameMesh.receiveShadow = true;
+		doorGroup.add(doorFrameMesh);
 
 		// Protruding double-sided hallway blade sign ONLY (flat wall-mounted lightboxes removed)
 		const BLADE_W = 384;
@@ -2967,6 +2629,17 @@ export function buildArchitecture(
 			lastBusyCount: busyCount,
 			isAlert: hasAlert,
 		});
+	}
+
+	const plant = rubberPlant();
+	const leafTex = leafTexture();
+	const potMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
+	const leafMat = new THREE.MeshStandardMaterial({ color: albedo("foliage").multiplyScalar(1.7), map: leafTex, vertexColors: true, roughness: 0.34, side: THREE.DoubleSide });
+	disposables.push(plant.pot, plant.leaves, leafTex, potMat, leafMat);
+	for (const inst of [addInstances(plant.pot, potMat, plantMatrices), addInstances(plant.leaves, leafMat, plantMatrices)]) {
+		if (!inst) continue;
+		inst.castShadow = true;
+		inst.receiveShadow = true;
 	}
 
 	const fleetBoard: FleetBoardController = {

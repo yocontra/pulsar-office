@@ -50,7 +50,7 @@ export function IntercomBar({ agents, messages, projects, onSend, onJumpAgent, o
 						<button type="button" style={{ whiteSpace: "nowrap" }} className={`hud-key-btn ${tab === "log" ? "is-active-tab" : ""}`} onClick={() => setTab("log")}>
 							TUBE LOG ({messages.length})
 						</button>
-						<button type="button" className="lumon-btn is-ghost" style={{ whiteSpace: "nowrap" }} onClick={onClose}>ESC</button>
+						<button type="button" className="lumon-btn is-ghost" style={{ whiteSpace: "nowrap" }} onClick={onClose}>Close</button>
 					</div>
 				</div>
 

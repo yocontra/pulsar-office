@@ -1,11 +1,22 @@
 import * as THREE from "three";
-import { resolvePlayerCollision, type FloorLayout, type Vec3 } from "./FloorLayout.ts";
+import { resolvePlayerCollision, type AABB, type FloorLayout, type Vec3 } from "./FloorLayout.ts";
 
 /**
  * 14-node articulated Verlet / PBD ragdoll physics tuned for Rocketbox humanoid rigs.
- * Replaces stiff plank falls with real gravity collapse, wall/desk collision, joint
- * limits, hit-zone impulses, floor impact SFX callbacks, and clean bone transfer.
+ * Supports hit-location-driven impulse reactions (head whip-back, shoulder spin,
+ * chest blowback, stomach jackknife fold, and leg sweep!), 3 substeps × 8 PBD
+ * iterations, per-node velocity clamping, anatomical limits, wall/desk collision,
+ * and floor impact SFX callbacks.
  */
+export type RagdollHitZone =
+	| "head"
+	| "chest"
+	| "stomach"
+	| "lShoulder"
+	| "rShoulder"
+	| "lLeg"
+	| "rLeg";
+
 export type RagdollNodeName =
 	| "pelvis"
 	| "spine"
@@ -103,6 +114,8 @@ export interface RagdollInstance {
 	restPelvisWorldQuat: THREE.Quaternion;
 	/** Pose at the moment of the hit: the skeleton leaves it over the first frames instead of jumping. */
 	startQuats: Array<{ bone: THREE.Bone; quat: THREE.Quaternion }>;
+	/** Chair seat under a seated person: it carries the hips until they slide off. */
+	seat: { x: number; z: number; y: number } | null;
 	posed: boolean;
 }
 
@@ -144,23 +157,23 @@ const NODE_RADIUS: Record<RagdollNodeName, number> = {
 const BONE_PAIRS: Array<[RagdollNodeName, RagdollNodeName, number]> = [
 	["pelvis", "spine", 1.0],
 	["spine", "chest", 1.0],
-	["chest", "head", 0.95],
-	["chest", "lShoulder", 0.95],
-	["lShoulder", "lElbow", 0.95],
-	["lElbow", "lHand", 0.95],
-	["chest", "rShoulder", 0.95],
-	["rShoulder", "rElbow", 0.95],
-	["rElbow", "rHand", 0.95],
+	["chest", "head", 0.98],
+	["chest", "lShoulder", 0.96],
+	["lShoulder", "lElbow", 0.96],
+	["lElbow", "lHand", 0.96],
+	["chest", "rShoulder", 0.96],
+	["rShoulder", "rElbow", 0.96],
+	["rElbow", "rHand", 0.96],
 	["pelvis", "lKnee", 1.0],
-	["lKnee", "lFoot", 0.95],
+	["lKnee", "lFoot", 0.96],
 	["pelvis", "rKnee", 1.0],
-	["rKnee", "rFoot", 0.95],
-	// Cross structural braces keep ribcage/shoulders from folding flat like paper
-	["lShoulder", "rShoulder", 0.85],
-	["lShoulder", "pelvis", 0.65],
-	["rShoulder", "pelvis", 0.65],
-	["spine", "lShoulder", 0.65],
-	["spine", "rShoulder", 0.65],
+	["rKnee", "rFoot", 0.96],
+	// Cross structural braces keep ribcage/shoulders coherent under strong hits
+	["lShoulder", "rShoulder", 0.90],
+	["lShoulder", "pelvis", 0.72],
+	["rShoulder", "pelvis", 0.72],
+	["spine", "lShoulder", 0.72],
+	["spine", "rShoulder", 0.72],
 ];
 
 const _tmpV = new THREE.Vector3();
@@ -179,8 +192,11 @@ const _tmpRestBasisQ = new THREE.Quaternion();
 const _tmpTargetBasisQ = new THREE.Quaternion();
 const _tmpVecLerp = new THREE.Vector3();
 const _hingeFwd = new THREE.Vector3();
+const TABLE_TOP = /^(desk-|conference-table|coffee-table)/;
+/** Height of desk and table tops in metres. */
+const TOP_Y = 0.75;
 /** Fixed solver step: a Verlet velocity is a distance per step, so the step must not follow the frame rate. */
-const STEP = 1 / 180;
+export const STEP = 1 / 180;
 
 function buildOrthonormalBasis(
 	pelvis: THREE.Vector3,
@@ -239,7 +255,6 @@ export function createRagdollFromActor(
 			const f = fallbackOffset[name];
 			p.set(f.x, f.y, f.z).applyMatrix4(root.matrixWorld);
 		}
-		// Never spawn buried below carpet
 		p.y = Math.max(NODE_RADIUS[name] + 0.01, p.y);
 		pos.push(p);
 		prev.push(velocity ? p.clone().addScaledVector(velocity, -STEP) : p.clone());
@@ -254,7 +269,6 @@ export function createRagdollFromActor(
 		constraints.push({ a, b, rest: dist, stiffness });
 	}
 
-	// Anatomical anti-collapse / anti-hyperextension distance limits
 	const pairDist = (aName: RagdollNodeName, bName: RagdollNodeName) =>
 		Math.max(0.12, pos[NODE_INDEX[aName]]!.distanceTo(pos[NODE_INDEX[bName]]!));
 	const limits: LimitConstraint[] = [
@@ -278,6 +292,14 @@ export function createRagdollFromActor(
 		{ a: NODE_INDEX.spine, b: NODE_INDEX.rHand, minDist: 0.19, maxDist: 1.3, stiffness: 0.5 },
 		{ a: NODE_INDEX.lHand, b: NODE_INDEX.rHand, minDist: 0.1, maxDist: 2, stiffness: 0.4 },
 	];
+
+	// A seated or crouched body starts inside some of these limits. They begin at the present distance and close
+	// slowly; a sudden correction would throw the person into the air.
+	for (const lim of limits) {
+		const d = pos[lim.a]!.distanceTo(pos[lim.b]!);
+		lim.minDist = Math.min(lim.minDist, d);
+		lim.maxDist = Math.max(lim.maxDist, d);
+	}
 
 	const restPelvisWorldQuat = new THREE.Quaternion();
 	const pelvisBone = getBoneEntry(bones, "Bip01 Pelvis");
@@ -309,61 +331,47 @@ export function createRagdollFromActor(
 		restPelvisWorldQuat,
 		startQuats: [...bones.values()].map((e) => ({ bone: e.bone, quat: e.bone.quaternion.clone() })),
 		posed: false,
+		seat: null,
 	};
 }
 
+/** Momentum in kg m/s that each weapon leaves in the body. A 1 kg bat at 7 m/s that rebounds a little gives about 9; the rest is follow-through of the arms. */
+const MOMENTUM = { "bat-light": 11, "bat-heavy": 17, saw: 7, gun: 4, headshot: 5 } as const;
+
+/** Where the push goes: the struck node takes most of it, its neighbours the rest. */
+const HIT_SHARE: Record<RagdollHitZone, Array<[RagdollNodeName, number]>> = {
+	head: [["head", 0.55], ["chest", 0.45]],
+	lShoulder: [["lShoulder", 0.4], ["lElbow", 0.15], ["chest", 0.45]],
+	rShoulder: [["rShoulder", 0.4], ["rElbow", 0.15], ["chest", 0.45]],
+	chest: [["chest", 0.7], ["spine", 0.3]],
+	stomach: [["spine", 0.55], ["pelvis", 0.45]],
+	lLeg: [["lKnee", 0.75], ["lFoot", 0.25]],
+	rLeg: [["rKnee", 0.75], ["rFoot", 0.25]],
+};
+
+/** Push the body at the place of the hit. The fall itself comes from the loss of muscle tone, not from the weapon. */
 export function applyRagdollImpulse(
 	rd: RagdollInstance,
 	hitDirWorld: THREE.Vector3,
-	kind: "bat-light" | "bat-heavy" | "saw" | "gun" | "headshot",
+	kind: keyof typeof MOMENTUM,
+	hitZone: RagdollHitZone = kind === "headshot" ? "head" : "chest",
 ): void {
-	const dir = _tmpV.copy(hitDirWorld);
-	dir.y = 0;
+	const dir = _tmpV.copy(hitDirWorld).setY(0);
 	if (dir.lengthSq() < 1e-4) dir.set(0, 0, -1);
 	dir.normalize();
-	// Perpendicular sideways torque component for natural asymmetric spin/roll
-	const sideX = -dir.z;
-	const sideZ = dir.x;
-	const kick = (name: RagdollNodeName, vx: number, vy: number, vz: number) => {
-		const i = NODE_INDEX[name];
-		const dtRef = STEP;
-		rd.prev[i]!.x -= vx * dtRef;
-		rd.prev[i]!.y -= vy * dtRef;
-		rd.prev[i]!.z -= vz * dtRef;
-	};
 	rd.settled = false;
 	rd.posed = false;
-	if (kind === "headshot") {
-		kick("head", dir.x * 7.8 + sideX * 1.6, 2.8, dir.z * 7.8 + sideZ * 1.6);
-		kick("chest", dir.x * 4.2 + sideX * 0.9, 1.4, dir.z * 4.2 + sideZ * 0.9);
-		kick("spine", dir.x * 2.4, 0.8, dir.z * 2.4);
-		kick("lHand", sideX * 1.8, 2.2, sideZ * 1.8);
-		kick("rHand", -sideX * 1.8, 2.0, -sideZ * 1.8);
-	} else if (kind === "bat-heavy") {
-		kick("pelvis", dir.x * 5.8, 3.0, dir.z * 5.8);
-		kick("spine", dir.x * 6.0 + sideX * 1.4, 3.2, dir.z * 6.0 + sideZ * 1.4);
-		kick("chest", dir.x * 6.4 + sideX * 1.8, 3.4, dir.z * 6.4 + sideZ * 1.8);
-		kick("head", dir.x * 6.6 + sideX * 2.0, 3.6, dir.z * 6.6 + sideZ * 2.0);
-		kick("lKnee", dir.x * 4.4, 2.2, dir.z * 4.4);
-		kick("rKnee", dir.x * 4.6, 2.4, dir.z * 4.6);
-		kick("lFoot", dir.x * 2.8, 2.0, dir.z * 2.8);
-		kick("rFoot", dir.x * 3.0, 2.2, dir.z * 3.0);
-		kick("lHand", dir.x * 4.8 + sideX * 1.6, 2.8, dir.z * 4.8 + sideZ * 1.6);
-		kick("rHand", dir.x * 4.8 - sideX * 1.4, 2.6, dir.z * 4.8 - sideZ * 1.4);
-	} else if (kind === "bat-light") {
-		kick("chest", dir.x * 4.4 + sideX * 1.2, 2.0, dir.z * 4.4 + sideZ * 1.2);
-		kick("head", dir.x * 4.6 + sideX * 1.4, 2.1, dir.z * 4.6 + sideZ * 1.4);
-		kick("pelvis", dir.x * 3.6, 1.8, dir.z * 3.6);
-		kick("lKnee", dir.x * 2.6, 1.4, dir.z * 2.6);
-		kick("rKnee", dir.x * 2.8, 1.4, dir.z * 2.8);
-	} else if (kind === "saw") {
-		kick("chest", dir.x * 3.8 + sideX * 2.4, 1.0, dir.z * 3.8 + sideZ * 2.4);
-		kick("spine", dir.x * 2.8 - sideX * 1.2, 0.6, dir.z * 2.8 - sideZ * 1.2);
-		kick("head", dir.x * 4.2, 1.2, dir.z * 4.2);
-	} else {
-		kick("chest", dir.x * 4.8 + sideX * 0.8, 1.4, dir.z * 4.8 + sideZ * 0.8);
-		kick("spine", dir.x * 3.2, 0.8, dir.z * 3.2);
-		kick("pelvis", dir.x * 2.2, 0.5, dir.z * 2.2);
+	for (const [name, share] of HIT_SHARE[hitZone]) {
+		const i = NODE_INDEX[name];
+		// A light node such as the head must not leave the body: 4 m/s is the limit for a push.
+		const v = Math.min(4, MOMENTUM[kind] * share * rd.invMass[i]!);
+		rd.prev[i]!.addScaledVector(dir, -v * STEP);
+	}
+	// The knees give way: they go forward and the weight follows them down.
+	const face = _tmpA.crossVectors(_tmpB.subVectors(rd.pos[NODE_INDEX.lShoulder]!, rd.pos[NODE_INDEX.rShoulder]!), _tmpUp.set(0, 1, 0)).setY(0);
+	if (face.lengthSq() > 1e-5) {
+		face.normalize();
+		for (const name of ["lKnee", "rKnee"] as const) rd.prev[NODE_INDEX[name]]!.addScaledVector(face, -0.7 * STEP);
 	}
 }
 
@@ -404,17 +412,27 @@ export function stepRagdoll(
 	// Muscles and carpet take the last energy out of the body, so it comes to rest instead of creeping.
 	const calm = Math.max(0, Math.min(1, (rd.elapsed - 0.9) / 1.2));
 	const airDrag = 0.9965 - calm * 0.05;
+	// No node may move faster than 11 m/s: a guard for the constraint solver.
+	const maxStepDist = 11 * STEP;
+	const maxStepDistSq = maxStepDist * maxStepDist;
 
 	let maxSpeedSq = 0;
 
 	for (let step = 0; step < substeps; step++) {
-		// 1. Verlet integration
+		// 1. Velocity-clamped Verlet integration
 		for (let i = 0; i < NODE_LIST.length; i++) {
 			const p = rd.pos[i]!;
 			const pr = rd.prev[i]!;
-			const vx = (p.x - pr.x) * airDrag;
-			const vy = (p.y - pr.y) * airDrag;
-			const vz = (p.z - pr.z) * airDrag;
+			let vx = (p.x - pr.x) * airDrag;
+			let vy = (p.y - pr.y) * airDrag;
+			let vz = (p.z - pr.z) * airDrag;
+			const vSq = vx * vx + vy * vy + vz * vz;
+			if (vSq > maxStepDistSq) {
+				const k = maxStepDist / Math.sqrt(vSq);
+				vx *= k;
+				vy *= k;
+				vz *= k;
+			}
 			pr.copy(p);
 			p.x += vx;
 			p.y += vy + gravity * sdt * sdt;
@@ -425,7 +443,8 @@ export function stepRagdoll(
 
 		// 2. Constraint relaxation (5 PBD iterations)
 		buildOrthonormalBasis(rd.pos[NODE_INDEX.pelvis]!, rd.pos[NODE_INDEX.chest]!, rd.pos[NODE_INDEX.lShoulder]!, rd.pos[NODE_INDEX.rShoulder]!, _tmpMat4);
-		_hingeFwd.copy(_tmpFwd);
+		// The basis points to the back of the body (up x left).
+		_hingeFwd.copy(_tmpFwd).negate();
 		for (let iter = 0; iter < 7; iter++) {
 			limitHinge(rd, NODE_INDEX.pelvis, NODE_INDEX.lKnee, NODE_INDEX.lFoot, _hingeFwd, 1);
 			limitHinge(rd, NODE_INDEX.pelvis, NODE_INDEX.rKnee, NODE_INDEX.rFoot, _hingeFwd, 1);
@@ -477,7 +496,8 @@ export function stepRagdoll(
 			}
 		}
 
-		// 3. Floor & wall/desk collision + impact SFX detection
+		// 3. Floor & wall/desk collision + progressive carpet friction + impact SFX detection
+		const settleFriction = rd.elapsed > 0.65 ? 0.25 : 0.45;
 		for (let i = 0; i < NODE_LIST.length; i++) {
 			const name = NODE_LIST[i]!;
 			const rad = NODE_RADIUS[name];
@@ -488,11 +508,10 @@ export function stepRagdoll(
 				const vy = (p.y - pr.y) / sdt;
 				const impactSpd = -vy;
 				p.y = rad;
-				// Carpet bounce damping + strong tangential friction
-				const bounce = impactSpd > 2.2 ? 0.14 : 0.0;
+				const bounce = impactSpd > 2.4 ? 0.12 : 0.0;
 				pr.y = p.y + impactSpd * bounce * sdt;
-				pr.x = p.x - (p.x - pr.x) * 0.48;
-				pr.z = p.z - (p.z - pr.z) * 0.48;
+				pr.x = p.x - (p.x - pr.x) * settleFriction;
+				pr.z = p.z - (p.z - pr.z) * settleFriction;
 				if (
 					(name === "pelvis" || name === "chest" || name === "head") &&
 					impactSpd > 1.8 &&
@@ -505,13 +524,40 @@ export function stepRagdoll(
 				}
 			}
 
+			if (rd.seat && name === "pelvis") {
+				if (Math.hypot(p.x - rd.seat.x, p.z - rd.seat.z) > 0.2) rd.seat = null;
+				else if (p.y < rd.seat.y) {
+					p.y = rd.seat.y;
+					pr.y = p.y;
+					pr.x += (p.x - pr.x) * 0.012;
+					pr.z += (p.z - pr.z) * 0.012;
+				}
+			}
+
 			if (layout) {
-				const safe = resolvePlayerCollision({ x: p.x, y: p.y, z: p.z }, rad + 0.04, layout.colliders);
+				// A desk or table is a top on legs: arms and head rest on it, legs go under it. All other boxes are solid.
+				let solid: AABB[] | null = null;
+				for (const box of layout.colliders) {
+					if (p.x < box.minX - 0.3 || p.x > box.maxX + 0.3 || p.z < box.minZ - 0.3 || p.z > box.maxZ + 0.3) continue;
+					if (!TABLE_TOP.test(box.label ?? "")) {
+						(solid ??= []).push(box);
+						continue;
+					}
+					if (p.x < box.minX || p.x > box.maxX || p.z < box.minZ || p.z > box.maxZ) continue;
+					if (pr.y >= TOP_Y - 0.02 && p.y < TOP_Y + rad * 0.6) {
+						p.y = TOP_Y + rad * 0.6;
+						pr.y = p.y;
+						pr.x += (p.x - pr.x) * 0.2;
+						pr.z += (p.z - pr.z) * 0.2;
+					} else if (pr.y < TOP_Y - 0.02 && p.y > pr.y && p.y > TOP_Y - 0.06) p.y = pr.y;
+				}
+				if (!solid) continue;
+				const safe = resolvePlayerCollision({ x: p.x, y: p.y, z: p.z }, rad + 0.04, solid);
 				if (Math.abs(safe.x - p.x) > 1e-4 || Math.abs(safe.z - p.z) > 1e-4) {
 					p.x = safe.x;
 					p.z = safe.z;
-					pr.x = p.x - (p.x - pr.x) * 0.4;
-					pr.z = p.z - (p.z - pr.z) * 0.4;
+					pr.x = p.x - (p.x - pr.x) * 0.35;
+					pr.z = p.z - (p.z - pr.z) * 0.35;
 				}
 			}
 		}
@@ -560,26 +606,22 @@ export function applyRagdollToSkeleton(
 	const pelvis = rd.pos[NODE_INDEX.pelvis]!;
 	const spine = rd.pos[NODE_INDEX.spine]!;
 	const chest = rd.pos[NODE_INDEX.chest]!;
-	const head = rd.pos[NODE_INDEX.head]!;
 	const lSh = rd.pos[NODE_INDEX.lShoulder]!;
 	const rSh = rd.pos[NODE_INDEX.rShoulder]!;
 
-	// Keep root grounded directly beneath pelvis so contactShadow & raycasts stay flush on the carpet!
+	// Keep root grounded beneath pelvis so contactShadow & raycasts stay flush on the carpet
 	root.position.set(pelvis.x, 0, pelvis.z);
 	root.rotation.set(0, root.rotation.y, 0);
 	root.updateMatrixWorld(true);
 
-	// Reset bones to rest first so segment world directions are consistent & twist-free
 	for (const entry of bones.values()) entry.bone.quaternion.copy(entry.restQuat);
 	root.updateMatrixWorld(true);
 
 	const bPelvis = getBoneEntry(bones, "Bip01 Pelvis")?.bone;
 	if (bPelvis && bPelvis.parent) {
-		// Place pelvis bone at exact ragdoll pelvis world position (falls cleanly onto floor!)
 		_tmpB.copy(pelvis);
 		bPelvis.parent.worldToLocal(_tmpB);
 		bPelvis.position.copy(_tmpB);
-		// Apply torso basis delta RELATIVE to rest orientation (prevents Biped Z-up twist!)
 		buildOrthonormalBasis(pelvis, chest, lSh, rSh, _tmpMat4);
 		_tmpTargetBasisQ.setFromRotationMatrix(_tmpMat4);
 		_tmpRestBasisQ.setFromRotationMatrix(rd.restPelvisBasisInv);

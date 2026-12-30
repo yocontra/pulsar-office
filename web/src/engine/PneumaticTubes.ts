@@ -19,6 +19,7 @@ interface ActiveCapsule {
 	toLabel: string;
 	body: string;
 	urgent: boolean;
+	color: number;
 }
 
 interface FloatingMemo {
@@ -145,6 +146,9 @@ function buildFilletedPipeCurve(rawPoints: Vec3[], bendRadius = 0.34): THREE.Cur
 
 export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): PneumaticTubeSystem {
 	const group = new THREE.Group();
+	// These lights always exist: a new light would make the GPU recompile every lit shader (a 400 ms freeze at launch).
+	const capsuleLights = [0, 1].map(() => new THREE.PointLight(0xffffff, 0, 6, 1.8));
+	group.add(...capsuleLights);
 	group.name = "PneumaticTubes";
 
 	const glassMat = new THREE.MeshPhysicalMaterial({
@@ -332,9 +336,6 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			end.position.z = sz;
 			cap.add(end);
 		}
-		// Add small dynamic glow point light
-		const pLight = new THREE.PointLight(color, 5.2, 6.0, 1.8);
-		cap.add(pLight);
 
 		const startPt = curve.getPoint(0);
 		cap.position.copy(startPt);
@@ -351,11 +352,19 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			toLabel,
 			body,
 			urgent,
+			color,
 		});
 	};
 
 	const update = (dt: number) => {
 		pulseElapsed += dt;
+		capsuleLights.forEach((l, k) => {
+			const c = activeCapsules[activeCapsules.length - 1 - k];
+			l.intensity = c ? 5.2 : 0;
+			if (!c) return;
+			l.position.copy(c.mesh.position);
+			l.color.setHex(c.color);
+		});
 		handoffMat.emissiveIntensity = 1.2 + Math.sin(pulseElapsed * 4.2) * 0.75;
 		handoffMat.opacity = 0.52 + Math.sin(pulseElapsed * 4.2) * 0.22;
 		for (let i = activeCapsules.length - 1; i >= 0; i--) {

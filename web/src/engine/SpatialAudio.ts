@@ -1,13 +1,55 @@
-import type { Vec3 } from "./FloorLayout.ts";
+import type { FloorLayout, Vec3 } from "./FloorLayout.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
+import { acousticSpaceAt, allSpaces, makeSpace, spaceKey } from "./audio/acoustics.ts";
+import { RoomBeds } from "./audio/beds.ts";
+import { planStep, PlayerFoley, STEP_LEVEL } from "./audio/foley.ts";
+import { IdleQueue, MixGraph, SampleLibrary, type SampleKey } from "./audio/mix.ts";
+import { computePropagation, OPEN_LOWPASS_HZ, sameSpace } from "./audio/propagation.ts";
+import { pickVariant } from "./audio/rng.ts";
+import { IMPACT_VARIANTS, STEP_VARIANTS, type FloorSurface, type PropMaterial } from "./audio/synth.ts";
+import { VoicePool, type Voice } from "./audio/voices.ts";
+
+export type { PropMaterial } from "./audio/synth.ts";
 
 export type AudioZone = "wing" | "coffee" | "hall" | "lobby" | "boss" | "conf" | "weapons";
 
 const VOLUME_STORAGE_KEY = "pulsar-office.audio-volume";
 const MUTED_STORAGE_KEY = "pulsar-office.audio-muted";
 
+/** What the engine calls the floors. "stone" is the terrazzo of the lobby. */
+type StepSurface = "carpet" | "stone" | "tile";
+const FLOOR: Record<StepSurface, FloorSurface> = { carpet: "carpet", stone: "terrazzo", tile: "tile" };
+
+/** Direct sound to room sound. 1 would be the exact physical ratio, which is wetter than a close game mix wants. */
+const REVERB_TRIM = 0.6;
+/** One-shot voices at the same time. The least important and oldest one gives way. */
+const MAX_VOICES = 28;
+/** The older one-shots give their wet part as a small number; this one means "as the room does it". */
+const NATURAL_WET = 0.16;
+
+/** Peak level of a 4 m/s hit, at the reference distance. */
+const IMPACT_LEVEL: Record<PropMaterial, number> = { ceramic: 0.42, paper: 0.2, plastic: 0.3, metal: 0.42, wood: 0.4, glass: 0.4 };
+const AGENT_STEP = 0.8;
+
+interface OneShot extends Voice {
+	input: GainNode;
+	nodes: AudioNode[];
+}
+
+interface SpotOptions {
+	ref?: number;
+	max?: number;
+	rolloff?: number;
+	/** Seconds until the voice can be cleaned up. */
+	dur: number;
+	priority?: number;
+	wet?: number;
+}
+
 interface AgentAudioChannel {
 	panner: PannerNode;
+	send: GainNode;
+	propagated: string;
 	filter: BiquadFilterNode;
 	gain: GainNode;
 	analyser: AnalyserNode;
@@ -38,27 +80,46 @@ function readStoredMuted(): boolean {
 }
 
 export class SpatialAudio {
-	private ctx: AudioContext | null = null;
+	private ctx: BaseAudioContext | null = null;
 	private busSum: GainNode | null = null;
-	private reverbNode: ConvolverNode | null = null;
-	private reverbReturn: GainNode | null = null;
+	private mix: MixGraph | null = null;
+	private queue: IdleQueue | null = null;
+	private lib: SampleLibrary | null = null;
+	private beds: RoomBeds | null = null;
+	private foley: PlayerFoley | null = null;
+	private layout: FloorLayout | null = null;
+	private offline = false;
+	private listener: Vec3 = { x: 0, y: 1.68, z: 0 };
+	private listenerDir: Vec3 = { x: 0, y: 0, z: -1 };
+	private lastListenerAt = 0;
+	private lastSpaceAt = 0;
+	private spaceKeyNow = "";
+	private noiseTurn = 0;
+	private readonly lastVariant = new Map<string, number>();
+	private readonly voices = new VoicePool<OneShot>(
+		MAX_VOICES,
+		(v) => {
+			// Fade for 10 ms, so that a stolen voice does not click.
+			const t = this.ctx?.currentTime ?? 0;
+			v.input.gain.cancelScheduledValues(t);
+			v.input.gain.setTargetAtTime(0, t, 0.003);
+			setTimeout(() => v.nodes.forEach((n) => n.disconnect()), 60);
+		},
+		(v) => v.nodes.forEach((n) => n.disconnect()),
+	);
 	private sfxBuffers = new Map<string, AudioBuffer>();
 	private sfxLoading = false;
+	/** Settles when every recorded sample is decoded or has failed. */
+	sfxReady: Promise<void> = Promise.resolve();
 	private sfxRoundRobin = new Map<string, number>();
 	private master: GainNode | null = null;
-	private ambienceGain: GainNode | null = null;
-	private zoneGains: Partial<Record<"ballast" | "serverFan" | "hvac" | "coffeeBoiler" | "bossRoom" | "confHum" | "armoryDrone", GainNode>> = {};
 	private currentZone: AudioZone = "lobby";
-	private zoneTickTimer: ReturnType<typeof setInterval> | null = null;
-	private clockTickFlip = false;
 	private channels = new Map<string, AgentAudioChannel>();
-	private activeSources = new Set<AudioNode>();
 	private muted = readStoredMuted();
 	private started = false;
 	private volume = readStoredVolume();
 	private currentSpeakingId: string | null = null;
 	private currentVoiceSource: AudioBufferSourceNode | null = null;
-	private stepFlip = false;
 	private agentStepAt = new Map<string, number>();
 
 	get isMuted(): boolean {
@@ -73,59 +134,70 @@ export class SpatialAudio {
 		return this.ctx !== null && this.ctx.state === "running";
 	}
 
+	/** True when a new sound can start now. */
+	private get live(): boolean {
+		return this.ctx !== null && !this.muted && (this.offline || this.ctx.state === "running");
+	}
+
 	unlock(): void {
 		if (!this.ctx) {
 			const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 			if (!Ctor) return;
-			this.ctx = new Ctor();
-
-			// Clean loud two-stage bus:
-			// busSum -> glueCompressor -> makeupGain (1.25) -> master (volume) -> brickwall safety limiter -> destination
-			this.busSum = this.ctx.createGain();
-			this.busSum.gain.value = 1.0;
-
-			const glue = this.ctx.createDynamicsCompressor();
-			glue.threshold.value = -16;
-			glue.knee.value = 18;
-			glue.ratio.value = 4.5;
-			glue.attack.value = 0.005;
-			glue.release.value = 0.16;
-
-			const makeup = this.ctx.createGain();
-			makeup.gain.value = 1.25;
-
-			this.master = this.ctx.createGain();
-			this.master.gain.value = this.muted ? 0 : this.volume;
-
-			const limiter = this.ctx.createDynamicsCompressor();
-			limiter.threshold.value = -1.5;
-			limiter.knee.value = 0;
-			limiter.ratio.value = 20;
-			limiter.attack.value = 0.001;
-			limiter.release.value = 0.05;
-
-			this.busSum.connect(glue);
-			glue.connect(makeup);
-			makeup.connect(this.master);
-			this.master.connect(limiter);
-			limiter.connect(this.ctx.destination);
-
-			// Shared procedural office acoustic room impulse response (0.42 s carpeted early reflections)
-			this.reverbNode = this.ctx.createConvolver();
-			this.reverbNode.buffer = this.createOfficeImpulse(0.42);
-			this.reverbReturn = this.ctx.createGain();
-			this.reverbReturn.gain.value = 0.16;
-			this.reverbNode.connect(this.reverbReturn);
-			this.reverbReturn.connect(this.busSum);
-
-			this.startAmbience();
-			this.setZone(this.currentZone);
-			this.preloadSfx();
-			this.started = true;
+			this.start(new Ctor());
 		}
-		if (this.ctx.state === "suspended") {
-			void this.ctx.resume().catch(() => {});
+		if (!this.offline && this.ctx?.state === "suspended") {
+			void (this.ctx as AudioContext).resume().catch(() => {});
 		}
+	}
+
+	/** Runs the same graph in an OfflineAudioContext (scripts/audio/render-scenes.ts). */
+	startOffline(ctx: OfflineAudioContext): void {
+		this.offline = true;
+		this.start(ctx);
+	}
+
+	private start(ctx: BaseAudioContext): void {
+		this.ctx = ctx;
+		this.queue = new IdleQueue(this.offline);
+		this.lib = new SampleLibrary(ctx);
+		this.mix = new MixGraph(ctx, this.queue, this.muted ? 0 : this.volume);
+		this.master = this.mix.master;
+		this.busSum = this.mix.fx;
+		this.beds = new RoomBeds(ctx, this.mix.beds, this.lib, (key, pos, o) => this.playBuffer(key, pos, o));
+		this.foley = new PlayerFoley(ctx, this.mix.foley, this.lib, (key, shot) => this.playOwn(key, shot));
+		this.started = true;
+		if (this.layout) this.setLayout(this.layout);
+		else this.setZone(this.currentZone);
+		this.queue.add(this.lib.warm());
+		this.preloadSfx();
+	}
+
+	/**
+	 * Give the floor plan after each rebuild. It drives the room acoustics, the doorway paths, and the places of
+	 * the ballasts and tubes. Without it everything still plays, with default room sizes and no doorway paths.
+	 */
+	setLayout(layout: FloorLayout): void {
+		this.layout = layout;
+		this.spaceKeyNow = "";
+		if (!this.mix) return;
+		this.beds?.setLayout(layout);
+		this.updateSpace();
+		for (const s of allSpaces(layout)) this.mix.reverb.prepare(s);
+		for (const ch of this.channels.values()) ch.propagated = "";
+	}
+
+	/** Positions of the light panels, when they differ from the ceiling grid. */
+	setLightPanels(panels: readonly Vec3[]): void {
+		this.beds?.setLightPanels(panels);
+	}
+
+	private updateSpace(): void {
+		if (!this.layout || !this.mix) return;
+		const space = acousticSpaceAt(this.layout, this.listener.x, this.listener.z), key = spaceKey(space);
+		if (key === this.spaceKeyNow) return;
+		this.spaceKeyNow = key;
+		this.mix.reverb.setSpace(space);
+		this.beds?.setZone(space.kind);
 	}
 
 	setMuted(muted: boolean): void {
@@ -151,48 +223,102 @@ export class SpatialAudio {
 
 	setZone(zone: AudioZone): void {
 		this.currentZone = zone;
-		if (!this.ctx || !this.ambienceGain) return;
-		const t = this.ctx.currentTime;
-		const targets: Record<keyof typeof this.zoneGains, number> = {
-			ballast: zone === "wing" ? 0.36 : zone === "hall" || zone === "lobby" ? 0.24 : 0.08,
-			serverFan: zone === "wing" ? 0.48 : zone === "conf" ? 0.14 : 0.04,
-			hvac: zone === "hall" || zone === "lobby" ? 0.52 : zone === "wing" ? 0.18 : 0.12,
-			coffeeBoiler: zone === "coffee" ? 0.58 : 0.0,
-			bossRoom: zone === "boss" ? 0.30 : 0.0,
-			confHum: zone === "conf" ? 0.34 : 0.0,
-			armoryDrone: zone === "weapons" ? 0.38 : 0.0,
-		};
-		for (const [key, g] of Object.entries(this.zoneGains)) {
-			if (g) g.gain.setTargetAtTime(targets[key as keyof typeof targets] ?? 0, t, 0.35);
-		}
+		if (!this.mix || this.layout) return; // the floor plan knows better, and it knows the size
+		this.mix.reverb.setSpace(makeSpace(zone));
+		this.beds?.setZone(zone);
 	}
 
-	private createOfficeImpulse(durationSec = 0.42): AudioBuffer {
-		const sr = this.ctx!.sampleRate;
-		const len = Math.floor(sr * durationSec);
-		const buf = this.ctx!.createBuffer(2, len, sr);
-		for (let ch = 0; ch < 2; ch++) {
-			const data = buf.getChannelData(ch);
-			for (let i = 0; i < len; i++) {
-				const t = i / sr;
-				data[i] = (Math.random() * 2 - 1) * Math.exp(-6.9 * t / durationSec) * 0.45;
+	/** Voice that starts at a place. Returns the node to feed, or null when more important sounds fill the pool. */
+	private makeSpot(pos: Vec3 | null, o: SpotOptions): GainNode | null {
+		if (!this.ctx || !this.mix || !this.live) return null;
+		const now = this.ctx.currentTime, priority = o.priority ?? 3;
+		if (!this.voices.canPlay(priority, now)) return null;
+		const input = this.ctx.createGain(), send = this.ctx.createGain();
+		const nodes: AudioNode[] = [input, send];
+		const wet = (REVERB_TRIM * (o.wet ?? NATURAL_WET)) / NATURAL_WET;
+		if (pos) {
+			const ref = o.ref ?? 2, p = this.layout ? computePropagation(this.layout, this.listener, pos) : null;
+			let tail: AudioNode = input;
+			if (p && p.walls > 0) {
+				const lp = this.ctx.createBiquadFilter(), g = this.ctx.createGain();
+				lp.type = "lowpass"; lp.Q.value = 0.5; lp.frequency.value = p.lowpassHz; g.gain.value = p.directGain;
+				input.connect(lp); lp.connect(g); tail = g; nodes.push(lp, g);
 			}
-			// Carpeted-office early reflections
-			const taps: Array<[number, number]> = ch === 0
-				? [[0.0085, 0.55], [0.017, 0.36], [0.029, 0.24], [0.044, 0.14]]
-				: [[0.0102, 0.52], [0.0195, 0.34], [0.032, 0.22], [0.047, 0.13]];
-			for (const [sec, amp] of taps) {
-				const idx = Math.floor(sr * sec);
-				if (idx < len) data[idx] = (data[idx] ?? 0) + amp;
-			}
+			const panner = this.makePanner(p?.virtualPos ?? pos, ref, o.max ?? 26, o.rolloff ?? 1);
+			tail.connect(panner); panner.connect(this.mix.fx); tail.connect(send); nodes.push(panner);
+			send.gain.value = wet * ref * this.wetFactor(pos, p?.pathLength ?? 0);
+		} else {
+			// On the player: about 0.8 m from the ears.
+			input.connect(this.mix.fx); input.connect(send);
+			send.gain.value = wet * 0.8;
 		}
-		return buf;
+		send.connect(this.mix.reverb.input);
+		return this.voices.add({ priority, startedAt: now, endsAt: now + o.dur + 0.05, input, nodes }) ? input : null;
+	}
+
+	/** Sound from another room comes in through the door, so only what is left at the door excites this room. */
+	private wetFactor(pos: Vec3, pathLength: number): number {
+		if (!this.layout || sameSpace(this.layout, this.listener, pos)) return 1;
+		return Math.min(1, 1.6 / Math.max(1, pathLength));
+	}
+
+	/** Voice inside the channel of an agent, so that it moves and is occluded with the agent. */
+	private channelVoice(ch: AgentAudioChannel, dur: number, priority: number): GainNode | null {
+		if (!this.ctx || !this.live) return null;
+		const now = this.ctx.currentTime;
+		if (!this.voices.canPlay(priority, now)) return null;
+		const input = this.ctx.createGain();
+		input.connect(ch.filter);
+		return this.voices.add({ priority, startedAt: now, endsAt: now + dur + 0.05, input, nodes: [input] }) ? input : null;
+	}
+
+	private playBuffer(key: SampleKey, pos: Vec3, o: { gain: number; ref: number; max: number; priority: number; rate?: number; lowpassHz?: number; wet?: number }): void {
+		if (!this.ctx || !this.lib || !this.live) return;
+		const buffer = this.lib.get(key), rate = o.rate ?? 1;
+		const out = this.makeSpot(pos, { ref: o.ref, max: o.max, dur: buffer.duration / rate, priority: o.priority, wet: o.wet });
+		if (!out) return;
+		out.gain.value = o.gain;
+		const src = this.ctx.createBufferSource();
+		src.buffer = buffer; src.playbackRate.value = rate;
+		this.connectBright(src, out, o.lowpassHz);
+		src.start();
+	}
+
+	/** A sound on the player's body: a little left or right, and into the room like every other sound. */
+	private playOwn(key: SampleKey, o: { gain: number; delay?: number; rate?: number; pan?: number; lowpassHz?: number; priority: number; wet?: number }): void {
+		if (!this.ctx || !this.mix || !this.lib || !this.live) return;
+		const now = this.ctx.currentTime, buffer = this.lib.get(key), rate = o.rate ?? 1, delay = o.delay ?? 0;
+		if (!this.voices.canPlay(o.priority, now)) return;
+		const input = this.ctx.createGain(), pan = this.ctx.createStereoPanner(), send = this.ctx.createGain();
+		input.gain.value = o.gain; pan.pan.value = o.pan ?? 0;
+		send.gain.value = REVERB_TRIM * 1.6 * (o.wet ?? 1); // the shoes are 1.6 m below the ears
+		input.connect(pan); pan.connect(this.mix.foley); input.connect(send); send.connect(this.mix.reverb.input);
+		if (!this.voices.add({ priority: o.priority, startedAt: now, endsAt: now + delay + buffer.duration / rate + 0.05, input, nodes: [input, pan, send] })) return;
+		const src = this.ctx.createBufferSource();
+		src.buffer = buffer; src.playbackRate.value = rate;
+		this.connectBright(src, input, o.lowpassHz);
+		src.start(now + delay);
+	}
+
+	private connectBright(src: AudioNode, out: AudioNode, lowpassHz?: number): void {
+		if (!lowpassHz || !this.ctx || lowpassHz > 15000) { src.connect(out); return; }
+		const lp = this.ctx.createBiquadFilter();
+		lp.type = "lowpass"; lp.frequency.value = lowpassHz; lp.Q.value = 0.5;
+		src.connect(lp); lp.connect(out);
+	}
+
+	/** Shared noise with a smooth start and end. The older sounds used to fill a new buffer for each click. */
+	private noise(sec: number): AudioBufferSourceNode {
+		this.noiseTurn = (this.noiseTurn + 1) % 4;
+		const n = this.ctx!.createBufferSource();
+		n.buffer = this.lib!.get(`hann:${Math.round(sec * 1000)}:${this.noiseTurn}`);
+		return n;
 	}
 
 	private preloadSfx(): void {
 		if (this.sfxLoading || !this.ctx) return;
 		this.sfxLoading = true;
-		const base = import.meta.env.BASE_URL || "./";
+		const base = import.meta.env?.BASE_URL || "./";
 		const prefix = `${base.endsWith("/") ? base : `${base}/`}sfx/`;
 		const names = [
 			"bat-swing-0", "bat-swing-1", "bat-swing-2",
@@ -205,22 +331,22 @@ export class SpatialAudio {
 			"hit-confirm", "headshot-ding",
 			"body-thud-0", "body-thud-1", "chair-kick",
 		];
-		for (const name of names) {
-			void fetch(`${prefix}${name}.mp3`)
+		this.sfxReady = Promise.all(names.map((name) =>
+			fetch(`${prefix}${name}.mp3`)
 				.then((r) => (r.ok ? r.arrayBuffer() : null))
 				.then((ab) => (ab && this.ctx ? this.ctx.decodeAudioData(ab) : null))
 				.then((decoded) => {
 					if (decoded) this.sfxBuffers.set(name, decoded);
 				})
-				.catch(() => {});
-		}
+				.catch(() => {}),
+		)).then(() => {});
 	}
 
 	private playSample(
 		pool: string[],
 		opts?: { pos?: Vec3; gain?: number; pitchJitter?: number; gainJitterDb?: number; wet?: number; rate?: number; refDist?: number; maxDist?: number },
 	): boolean {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return false;
+		if (!this.ctx || !this.live) return false;
 		const available = pool.filter((n) => this.sfxBuffers.has(n));
 		if (available.length === 0) return false;
 		const rrKey = pool[0]!;
@@ -229,254 +355,59 @@ export class SpatialAudio {
 		const buf = this.sfxBuffers.get(available[idx]!);
 		if (!buf) return false;
 
+		const pj = opts?.pitchJitter ?? 0.035;
+		const rate = Math.max(0.75, Math.min(1.35, (opts?.rate ?? 1.0) * (1 + (Math.random() * 2 - 1) * pj)));
+		const out = this.makeSpot(opts?.pos ?? null, { ref: opts?.refDist ?? 2.2, max: opts?.maxDist ?? 28, dur: buf.duration / rate, priority: 4, wet: opts?.wet });
+		if (!out) return true;
+		const gj = opts?.gainJitterDb ?? 1.2;
+		out.gain.value = (opts?.gain ?? 0.8) * Math.pow(10, ((Math.random() * 2 - 1) * gj) / 20);
 		const src = this.ctx.createBufferSource();
 		src.buffer = buf;
-		const pj = opts?.pitchJitter ?? 0.035;
-		const rate = (opts?.rate ?? 1.0) * (1 + (Math.random() * 2 - 1) * pj);
-		src.playbackRate.value = Math.max(0.75, Math.min(1.35, rate));
-
-		const gj = opts?.gainJitterDb ?? 1.2;
-		const jitterGain = Math.pow(10, ((Math.random() * 2 - 1) * gj) / 20);
-		const g = this.ctx.createGain();
-		g.gain.value = (opts?.gain ?? 0.8) * jitterGain;
-		src.connect(g);
-
-		const wet = opts?.wet ?? 0.14;
-		if (opts?.pos) {
-			const panner = this.makePanner(opts.pos, opts.refDist ?? 2.2, opts.maxDist ?? 28, 1.0);
-			g.connect(panner);
-			panner.connect(this.busSum);
-			if (this.reverbNode && wet > 0) {
-				const send = this.ctx.createGain();
-				send.gain.value = wet;
-				g.connect(send);
-				send.connect(this.reverbNode);
-				src.onended = () => {
-					panner.disconnect();
-					send.disconnect();
-				};
-			} else {
-				src.onended = () => panner.disconnect();
-			}
-		} else {
-			g.connect(this.busSum);
-			if (this.reverbNode && wet > 0) {
-				const send = this.ctx.createGain();
-				send.gain.value = wet;
-				g.connect(send);
-				send.connect(this.reverbNode);
-				src.onended = () => send.disconnect();
-			}
-		}
+		src.playbackRate.value = rate;
+		src.connect(out);
 		src.start();
 		return true;
-	}
-
-	private createPinkNoiseBuffer(seconds = 2): AudioBuffer {
-		const len = Math.floor(this.ctx!.sampleRate * seconds);
-		const buf = this.ctx!.createBuffer(1, len, this.ctx!.sampleRate);
-		const d = buf.getChannelData(0);
-		let b0 = 0;
-		for (let i = 0; i < len; i++) {
-			const white = Math.random() * 2 - 1;
-			b0 = 0.99 * b0 + white * 0.055;
-			d[i] = b0 * 0.9;
-		}
-		return buf;
-	}
-
-	private startAmbience(): void {
-		if (!this.ctx || !this.busSum) return;
-		const g = this.ctx.createGain();
-		g.gain.value = 0.085;
-		g.connect(this.busSum);
-		this.ambienceGain = g;
-
-		const noiseBuf = this.createPinkNoiseBuffer(2.5);
-
-		// 1. Fluorescent ballast hum (60 Hz + 120 Hz)
-		const ballast = this.ctx.createGain();
-		ballast.gain.value = 0.24;
-		ballast.connect(g);
-		const hum = this.ctx.createOscillator();
-		hum.type = "triangle";
-		hum.frequency.value = 60;
-		const humLp = this.ctx.createBiquadFilter();
-		humLp.type = "lowpass";
-		humLp.frequency.value = 135;
-		const humSub = this.ctx.createGain();
-		humSub.gain.value = 0.42;
-		hum.connect(humLp);
-		humLp.connect(humSub);
-		humSub.connect(ballast);
-		hum.start();
-		const h2 = this.ctx.createOscillator();
-		h2.type = "sine";
-		h2.frequency.value = 120;
-		const h2g = this.ctx.createGain();
-		h2g.gain.value = 0.14;
-		h2.connect(h2g);
-		h2g.connect(ballast);
-		h2.start();
-		this.zoneGains.ballast = ballast;
-
-		// 2. Wing CRT / server rack fan whirr
-		const serverFan = this.ctx.createGain();
-		serverFan.gain.value = 0.04;
-		serverFan.connect(g);
-		const sSrc = this.ctx.createBufferSource();
-		sSrc.buffer = noiseBuf;
-		sSrc.loop = true;
-		const sBp = this.ctx.createBiquadFilter();
-		sBp.type = "bandpass";
-		sBp.frequency.value = 950;
-		sBp.Q.value = 1.1;
-		sSrc.connect(sBp);
-		sBp.connect(serverFan);
-		sSrc.start();
-		this.zoneGains.serverFan = serverFan;
-
-		// 3. Corridor / Lobby HVAC duct air bed
-		const hvac = this.ctx.createGain();
-		hvac.gain.value = 0.52;
-		hvac.connect(g);
-		const hSrc = this.ctx.createBufferSource();
-		hSrc.buffer = noiseBuf;
-		hSrc.loop = true;
-		const hBp = this.ctx.createBiquadFilter();
-		hBp.type = "bandpass";
-		hBp.frequency.value = 460;
-		hBp.Q.value = 0.55;
-		hSrc.connect(hBp);
-		hBp.connect(hvac);
-		hSrc.start();
-		this.zoneGains.hvac = hvac;
-
-		// 4. Coffee Room warm espresso boiler hum
-		const coffeeBoiler = this.ctx.createGain();
-		coffeeBoiler.gain.value = 0;
-		coffeeBoiler.connect(g);
-		const cSrc = this.ctx.createBufferSource();
-		cSrc.buffer = noiseBuf;
-		cSrc.loop = true;
-		const cLp = this.ctx.createBiquadFilter();
-		cLp.type = "lowpass";
-		cLp.frequency.value = 240;
-		cLp.Q.value = 0.7;
-		cSrc.connect(cLp);
-		cLp.connect(coffeeBoiler);
-		cSrc.start();
-		const cThrob = this.ctx.createOscillator();
-		cThrob.type = "sine";
-		cThrob.frequency.value = 95;
-		const cTg = this.ctx.createGain();
-		cTg.gain.value = 0.25;
-		cThrob.connect(cTg);
-		cTg.connect(coffeeBoiler);
-		cThrob.start();
-		this.zoneGains.coffeeBoiler = coffeeBoiler;
-
-		// 5. Boss's Office deep damped walnut room tone
-		const bossRoom = this.ctx.createGain();
-		bossRoom.gain.value = 0;
-		bossRoom.connect(g);
-		const bSrc = this.ctx.createBufferSource();
-		bSrc.buffer = noiseBuf;
-		bSrc.loop = true;
-		const bLp = this.ctx.createBiquadFilter();
-		bLp.type = "lowpass";
-		bLp.frequency.value = 190;
-		bLp.Q.value = 0.6;
-		bSrc.connect(bLp);
-		bLp.connect(bossRoom);
-		bSrc.start();
-		this.zoneGains.bossRoom = bossRoom;
-
-		// 6. Conference Room tight HVAC/projector hum
-		const confHum = this.ctx.createGain();
-		confHum.gain.value = 0;
-		confHum.connect(g);
-		const cfOsc = this.ctx.createOscillator();
-		cfOsc.type = "triangle";
-		cfOsc.frequency.value = 180;
-		const cfLp = this.ctx.createBiquadFilter();
-		cfLp.type = "lowpass";
-		cfLp.frequency.value = 260;
-		const cfOg = this.ctx.createGain();
-		cfOg.gain.value = 0.22;
-		cfOsc.connect(cfLp);
-		cfLp.connect(cfOg);
-		cfOg.connect(confHum);
-		cfOsc.start();
-		this.zoneGains.confHum = confHum;
-
-		// 7. Armory muted low metallic drone
-		const armoryDrone = this.ctx.createGain();
-		armoryDrone.gain.value = 0;
-		armoryDrone.connect(g);
-		const aOsc = this.ctx.createOscillator();
-		aOsc.type = "sawtooth";
-		aOsc.frequency.value = 55;
-		const aLp = this.ctx.createBiquadFilter();
-		aLp.type = "lowpass";
-		aLp.frequency.value = 160;
-		const aOg = this.ctx.createGain();
-		aOg.gain.value = 0.28;
-		aOsc.connect(aLp);
-		aLp.connect(aOg);
-		aOg.connect(armoryDrone);
-		aOsc.start();
-		this.zoneGains.armoryDrone = armoryDrone;
-
-		// Periodic diegetic room ticks (Boss's Office wall clock tick + rare Coffee Room ceramic clink)
-		this.zoneTickTimer = setInterval(() => {
-			if (!this.ctx || !this.ambienceGain || this.muted || this.ctx.state !== "running") return;
-			const now = this.ctx.currentTime;
-			if (this.currentZone === "boss") {
-				this.clockTickFlip = !this.clockTickFlip;
-				const osc = this.ctx.createOscillator();
-				osc.type = "triangle";
-				osc.frequency.value = this.clockTickFlip ? 1850 : 1620;
-				const tg = this.ctx.createGain();
-				tg.gain.setValueAtTime(0.055, now);
-				tg.gain.exponentialRampToValueAtTime(0.001, now + 0.016);
-				osc.connect(tg);
-				tg.connect(this.ambienceGain);
-				osc.start(now);
-				osc.stop(now + 0.02);
-			} else if (this.currentZone === "coffee" && Math.random() < 0.16) {
-				for (const [f, d] of [[2650, 0], [3420, 0.05]] as Array<[number, number]>) {
-					const osc = this.ctx.createOscillator();
-					osc.type = "sine";
-					osc.frequency.value = f + Math.random() * 140;
-					const tg = this.ctx.createGain();
-					tg.gain.setValueAtTime(0.001, now + d);
-					tg.gain.linearRampToValueAtTime(0.065, now + d + 0.004);
-					tg.gain.exponentialRampToValueAtTime(0.001, now + d + 0.055);
-					osc.connect(tg);
-					tg.connect(this.ambienceGain);
-					osc.start(now + d);
-					osc.stop(now + d + 0.06);
-				}
-			}
-		}, 1000);
 	}
 
 	updateListener(pos: Vec3, forward: Vec3, up: Vec3): void {
 		if (!this.ctx || !this.started) return;
 		const L = this.ctx.listener;
-		const t = this.ctx.currentTime;
+		const t = this.ctx.currentTime, was = this.listener, dir = this.listenerDir;
+		const moved = { x: pos.x - was.x, y: pos.y - was.y, z: pos.z - was.z };
+		const turn = Math.hypot(forward.x - dir.x, forward.y - dir.y, forward.z - dir.z);
 		if (L.positionX) {
-			L.positionX.setValueAtTime(pos.x, t);
-			L.positionY.setValueAtTime(pos.y, t);
-			L.positionZ.setValueAtTime(pos.z, t);
-			L.forwardX.setValueAtTime(forward.x, t);
-			L.forwardY.setValueAtTime(forward.y, t);
-			L.forwardZ.setValueAtTime(forward.z, t);
-			L.upX.setValueAtTime(up.x, t);
-			L.upY.setValueAtTime(up.y, t);
-			L.upZ.setValueAtTime(up.z, t);
+			// Only when something changed: a still player adds no automation events.
+			if (Math.abs(moved.x) + Math.abs(moved.y) + Math.abs(moved.z) > 1e-4 || this.lastListenerAt === 0) {
+				L.positionX.setValueAtTime(pos.x, t);
+				L.positionY.setValueAtTime(pos.y, t);
+				L.positionZ.setValueAtTime(pos.z, t);
+			}
+			if (turn > 1e-4 || this.lastListenerAt === 0) {
+				L.forwardX.setValueAtTime(forward.x, t);
+				L.forwardY.setValueAtTime(forward.y, t);
+				L.forwardZ.setValueAtTime(forward.z, t);
+				L.upX.setValueAtTime(up.x, t);
+				L.upY.setValueAtTime(up.y, t);
+				L.upZ.setValueAtTime(up.z, t);
+			}
+		} else {
+			(L as unknown as { setPosition(x: number, y: number, z: number): void }).setPosition(pos.x, pos.y, pos.z);
+			(L as unknown as { setOrientation(...v: number[]): void }).setOrientation(forward.x, forward.y, forward.z, up.x, up.y, up.z);
 		}
+		const dt = t - this.lastListenerAt;
+		if (dt < 0.004) return; // the audio clock moves in blocks; wait for a real step
+		this.listener = { x: pos.x, y: pos.y, z: pos.z };
+		this.listenerDir = { x: forward.x, y: forward.y, z: forward.z };
+		const first = this.lastListenerAt === 0;
+		this.lastListenerAt = t;
+		if (t - this.lastSpaceAt > 0.1 || first) {
+			this.lastSpaceAt = t;
+			this.updateSpace();
+			this.voices.reap(t);
+		}
+		this.mix?.reverb.update(t);
+		if (!this.muted) this.beds?.update(t, this.listener);
+		if (!first) this.foley?.update(t, Math.min(0.1, dt), moved, turn / dt);
 	}
 
 	private makePanner(pos: Vec3, refDist = 1.8, maxDist = 24.0, rolloff = 1.15): PannerNode {
@@ -508,10 +439,16 @@ export class SpatialAudio {
 			analyser.connect(filter);
 			filter.connect(gain);
 			gain.connect(panner);
-			panner.connect(this.busSum);
+			panner.connect(this.mix!.voice);
+			const send = this.ctx.createGain();
+			send.gain.value = REVERB_TRIM * 1.8;
+			gain.connect(send);
+			send.connect(this.mix!.reverb.input);
 
 			ch = {
 				panner,
+				send,
+				propagated: "",
 				filter,
 				gain,
 				analyser,
@@ -523,41 +460,70 @@ export class SpatialAudio {
 			};
 			this.channels.set(agentId, ch);
 		}
-		ch.position = pos;
-		const t = this.ctx.currentTime;
-		ch.panner.positionX.setValueAtTime(pos.x, t);
-		ch.panner.positionY.setValueAtTime(pos.y, t);
-		ch.panner.positionZ.setValueAtTime(pos.z, t);
+		this.placeChannel(ch, pos);
 		return ch;
 	}
 
 	updateAgentPosition(agentId: string, pos: Vec3): void {
 		const ch = this.channels.get(agentId);
 		if (!ch || !this.ctx) return;
-		ch.position = pos;
-		const t = this.ctx.currentTime;
-		ch.panner.positionX.setValueAtTime(pos.x, t);
-		ch.panner.positionY.setValueAtTime(pos.y, t);
-		ch.panner.positionZ.setValueAtTime(pos.z, t);
+		this.placeChannel(ch, pos);
 	}
 
+	private placeChannel(ch: AgentAudioChannel, pos: Vec3): void {
+		if (!this.ctx) return;
+		ch.position = pos;
+		const L = this.listener;
+		// 5 cm steps: below that no ear hears a difference, and most agents sit still.
+		const key = `${Math.round(pos.x * 20)},${Math.round(pos.y * 20)},${Math.round(pos.z * 20)},${Math.round(L.x * 20)},${Math.round(L.z * 20)}`;
+		if (key === ch.propagated) return;
+		const first = ch.propagated === "";
+		ch.propagated = key;
+		if (!this.layout) { this.moveChannel(ch, pos, first); return; }
+		const p = computePropagation(this.layout, L, pos);
+		this.applyPropagation(ch, p.directGain, p.lowpassHz, p.virtualPos, this.wetFactor(pos, p.pathLength), first);
+	}
+
+	private applyPropagation(ch: AgentAudioChannel, directGain: number, lowpassHz: number, virtualPos: Vec3, wet: number, snap = false): void {
+		if (!this.ctx) return;
+		const t = this.ctx.currentTime, tau = snap ? 0.001 : 0.06;
+		ch.filter.frequency.setTargetAtTime(Math.min(OPEN_LOWPASS_HZ, lowpassHz), t, tau);
+		ch.gain.gain.setTargetAtTime(directGain, t, tau);
+		ch.send.gain.setTargetAtTime(REVERB_TRIM * 1.8 * wet, t, tau);
+		this.moveChannel(ch, virtualPos, snap);
+	}
+
+	private moveChannel(ch: AgentAudioChannel, p: Vec3, snap: boolean): void {
+		const t = this.ctx!.currentTime;
+		for (const [param, v] of [[ch.panner.positionX, p.x], [ch.panner.positionY, p.y], [ch.panner.positionZ, p.z]] as const) {
+			if (snap) param.setValueAtTime(v, t);
+			else param.setTargetAtTime(v, t, 0.04);
+		}
+	}
+
+	/** Set the path of an agent's sound by hand. With a floor plan the game does this itself for each move. */
+	setPropagation(agentId: string, p: { directGain: number; lowpassHz: number; virtualPos: Vec3 }): void {
+		const ch = this.channels.get(agentId);
+		if (ch) this.applyPropagation(ch, p.directGain, p.lowpassHz, p.virtualPos, p.directGain);
+	}
+
+	/** Yes/no occlusion for callers without a floor plan. With a floor plan the doorway path replaces it. */
 	setOcclusion(agentId: string, occluded: boolean): void {
 		const ch = this.channels.get(agentId);
-		if (!ch || !this.ctx) return;
-		const targetFreq = occluded ? 720 : 18000;
-		const targetGain = occluded ? 0.34 : 1.0;
-		ch.filter.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.08);
-		ch.gain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.08);
+		if (!ch || this.layout) return;
+		this.applyPropagation(ch, occluded ? 0.34 : 1, occluded ? 720 : OPEN_LOWPASS_HZ, ch.position, occluded ? 0.34 : 1);
 	}
 
 	/** Heavy vintage Data General Dasher D2 mechanical keystroke synthesized spatially. */
 	playKeystroke(agentId: string, pos: Vec3, distanceToPlayer: number, kind: "key" | "space" | "return" = "key"): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		if (distanceToPlayer > 13.5 || this.activeSources.size > 14) return;
+		if (!this.ctx || !this.live) return;
+		if (distanceToPlayer > 13.5) return;
 		const ch = this.ensureChannel(agentId, pos);
 		if (!ch) return;
 		const now = this.ctx.currentTime;
 		if (now - ch.lastTypeAt < 0.036) return;
+		const out = this.channelVoice(ch, 0.07, 1);
+		if (!out) return;
 		ch.lastTypeAt = now;
 
 		const click = this.ctx.createOscillator();
@@ -570,9 +536,7 @@ export class SpatialAudio {
 		cGain.gain.setValueAtTime(vol, now);
 		cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
 		click.connect(cGain);
-		cGain.connect(ch.filter);
-		this.activeSources.add(click);
-		click.onended = () => this.activeSources.delete(click);
+		cGain.connect(out);
 		click.start(now);
 		click.stop(now + 0.03);
 
@@ -585,7 +549,7 @@ export class SpatialAudio {
 			rGain.gain.setValueAtTime(0.15, now);
 			rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
 			ret.connect(rGain);
-			rGain.connect(ch.filter);
+			rGain.connect(out);
 			ret.start(now);
 			ret.stop(now + 0.065);
 		} else if (kind === "space" || Math.random() < 0.15) {
@@ -597,7 +561,7 @@ export class SpatialAudio {
 			tGain.gain.setValueAtTime(0.12, now);
 			tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
 			thock.connect(tGain);
-			tGain.connect(ch.filter);
+			tGain.connect(out);
 			thock.start(now);
 			thock.stop(now + 0.056);
 		}
@@ -605,12 +569,14 @@ export class SpatialAudio {
 
 	/** Subtle hydraulic/leather swivel creak when a seated agent turns to face the operator. */
 	playChairSwivel(agentId: string, pos: Vec3, distanceToPlayer: number): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		if (distanceToPlayer > 11.0 || this.activeSources.size > 16) return;
+		if (!this.ctx || !this.live) return;
+		if (distanceToPlayer > 11.0) return;
 		const ch = this.ensureChannel(agentId, pos);
 		if (!ch) return;
 		const now = this.ctx.currentTime;
 		if (now - ch.lastSwivelAt < 1.8) return;
+		const out = this.channelVoice(ch, 0.17, 1);
+		if (!out) return;
 		ch.lastSwivelAt = now;
 
 		const squeak = this.ctx.createOscillator();
@@ -628,18 +594,11 @@ export class SpatialAudio {
 		sg.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
 		squeak.connect(bp);
 		bp.connect(sg);
-		sg.connect(ch.filter);
+		sg.connect(out);
 		squeak.start(now);
 		squeak.stop(now + 0.16);
 
-		const len = Math.floor(this.ctx.sampleRate * 0.11);
-		const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-		const d = buf.getChannelData(0);
-		for (let i = 0; i < len; i++) {
-			d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-		}
-		const n = this.ctx.createBufferSource();
-		n.buffer = buf;
+		const n = this.noise(0.11);
 		const nbp = this.ctx.createBiquadFilter();
 		nbp.type = "bandpass";
 		nbp.frequency.value = 900;
@@ -648,7 +607,7 @@ export class SpatialAudio {
 		ng.gain.value = 0.095;
 		n.connect(nbp);
 		nbp.connect(ng);
-		ng.connect(ch.filter);
+		ng.connect(out);
 		n.start(now);
 	}
 
@@ -728,31 +687,23 @@ export class SpatialAudio {
 		deHarsh.connect(voiceGain);
 		voiceGain.connect(ch.analyser);
 
-		if (this.reverbNode) {
-			const revSend = this.ctx.createGain();
-			revSend.gain.value = 0.12;
-			deHarsh.connect(revSend);
-			revSend.connect(this.reverbNode);
-			src.addEventListener("ended", () => revSend.disconnect(), { once: true });
-		}
-
-		if (this.ambienceGain) {
-			this.ambienceGain.gain.setTargetAtTime(0.032, this.ctx.currentTime, 0.08);
-		}
+		this.mix?.duckBeds(true);
 		ch.speaking = true;
 		this.currentSpeakingId = agentId;
 		this.currentVoiceSource = src;
 
 		return new Promise((resolve) => {
 			src.onended = () => {
+				if (this.currentVoiceSource && this.currentVoiceSource !== src && this.currentSpeakingId === agentId) {
+					resolve(); // the same agent already says the next line
+					return;
+				}
 				ch.speaking = false;
 				if (this.currentSpeakingId === agentId) {
 					this.currentSpeakingId = null;
 					this.currentVoiceSource = null;
 				}
-				if (this.ambienceGain && this.ctx) {
-					this.ambienceGain.gain.setTargetAtTime(0.085, this.ctx.currentTime, 0.25);
-				}
+				if (!this.currentSpeakingId) this.mix?.duckBeds(false);
 				resolve();
 			};
 			src.start();
@@ -771,9 +722,7 @@ export class SpatialAudio {
 			if (ch) ch.speaking = false;
 			this.currentSpeakingId = null;
 		}
-		if (this.ambienceGain && this.ctx) {
-			this.ambienceGain.gain.setTargetAtTime(0.085, this.ctx.currentTime, 0.18);
-		}
+		this.mix?.duckBeds(false);
 	}
 
 	getSpeakingAmplitude(agentId: string): number {
@@ -790,9 +739,9 @@ export class SpatialAudio {
 
 	/** Two-tone Lumon attention chime. */
 	playAlertChime(pos: Vec3, urgent = true): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const panner = this.makePanner(pos, 2.2, 28, 0.9);
-		panner.connect(this.busSum);
+		if (!this.ctx || !this.live) return;
+		const panner = this.makeSpot(pos, { ref: 2.2, max: 28, rolloff: 0.9, dur: 0.8, priority: 5 });
+		if (!panner) return;
 		const now = this.ctx.currentTime;
 		const notes = urgent ? [523.25, 392.0] : [587.33, 880.0];
 		notes.forEach((freq, idx) => {
@@ -816,9 +765,9 @@ export class SpatialAudio {
 
 	/** Elevator chime + sliding stainless-steel door swoosh on arrival/departure. */
 	playElevator(kind: "arrive" | "depart", pos: Vec3): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const panner = this.makePanner(pos, 2.5, 28, 0.85);
-		panner.connect(this.busSum);
+		if (!this.ctx || !this.live) return;
+		const panner = this.makeSpot(pos, { ref: 2.5, max: 28, rolloff: 0.85, dur: 1.2, priority: 5 });
+		if (!panner) return;
 		const now = this.ctx.currentTime;
 		const notes = kind === "arrive" ? [659.25, 880.0] : [523.25, 392.0];
 		notes.forEach((freq, idx) => {
@@ -835,14 +784,7 @@ export class SpatialAudio {
 			osc.start(t0);
 			osc.stop(t0 + 0.95);
 		});
-		const len = Math.floor(this.ctx.sampleRate * 0.52);
-		const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-		const d = buf.getChannelData(0);
-		for (let i = 0; i < len; i++) {
-			d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-		}
-		const swoosh = this.ctx.createBufferSource();
-		swoosh.buffer = buf;
+		const swoosh = this.noise(0.52);
 		const bp = this.ctx.createBiquadFilter();
 		bp.type = "bandpass";
 		bp.Q.value = 1.2;
@@ -860,9 +802,9 @@ export class SpatialAudio {
 
 	/** Pneumatic tube launch whoosh with brass latch snap. */
 	playTubeWhoosh(pos: Vec3): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const panner = this.makePanner(pos, 2.0, 24, 1.0);
-		panner.connect(this.busSum);
+		if (!this.ctx || !this.live) return;
+		const panner = this.makeSpot(pos, { ref: 2.0, max: 24, rolloff: 1.0, dur: 0.5, priority: 5 });
+		if (!panner) return;
 		const now = this.ctx.currentTime;
 		const latch = this.ctx.createOscillator();
 		latch.type = "triangle";
@@ -876,14 +818,7 @@ export class SpatialAudio {
 		latch.start(now);
 		latch.stop(now + 0.04);
 
-		const len = Math.floor(this.ctx.sampleRate * 0.48);
-		const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-		const d = buf.getChannelData(0);
-		for (let i = 0; i < len; i++) {
-			d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-		}
-		const src = this.ctx.createBufferSource();
-		src.buffer = buf;
+		const src = this.noise(0.48);
 		const bp = this.ctx.createBiquadFilter();
 		bp.type = "bandpass";
 		bp.frequency.setValueAtTime(280, now);
@@ -899,79 +834,66 @@ export class SpatialAudio {
 		src.start(now);
 	}
 
-	private playFootstepLayer(
-		target: AudioNode,
-		surface: "carpet" | "stone" | "tile",
-		sprinting: boolean,
-		volumeScale = 1.0,
-	): void {
-		if (!this.ctx) return;
-		const now = this.ctx.currentTime;
-		this.stepFlip = !this.stepFlip;
-		const jitter = this.stepFlip ? 1.06 : 0.94;
-
-		const thud = this.ctx.createOscillator();
-		thud.type = surface === "carpet" ? "sine" : "triangle";
-		const baseFreq = surface === "carpet" ? 86 : surface === "stone" ? 112 : 138;
-		thud.frequency.setValueAtTime(baseFreq * jitter, now);
-		thud.frequency.exponentialRampToValueAtTime(36, now + 0.075);
-		const tg = this.ctx.createGain();
-		const thudVol = (sprinting ? 0.34 : 0.24) * volumeScale;
-		tg.gain.setValueAtTime(thudVol, now);
-		tg.gain.exponentialRampToValueAtTime(0.001, now + 0.088);
-		thud.connect(tg);
-		tg.connect(target);
-		this.activeSources.add(thud);
-		thud.onended = () => this.activeSources.delete(thud);
-		thud.start(now);
-		thud.stop(now + 0.095);
-
-		const dur = surface === "carpet" ? 0.055 : 0.04;
-		const len = Math.max(128, Math.floor(this.ctx.sampleRate * dur));
-		const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-		const d = buf.getChannelData(0);
-		for (let i = 0; i < len; i++) {
-			d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-		}
-		const noise = this.ctx.createBufferSource();
-		noise.buffer = buf;
-		const bp = this.ctx.createBiquadFilter();
-		bp.type = "bandpass";
-		bp.frequency.value = (surface === "carpet" ? 650 : surface === "stone" ? 1900 : 2400) * jitter;
-		bp.Q.value = surface === "carpet" ? 0.9 : 1.8;
-		const ng = this.ctx.createGain();
-		ng.gain.value = (sprinting ? 0.23 : 0.15) * volumeScale * (surface === "carpet" ? 0.72 : 1.0);
-		noise.connect(bp);
-		bp.connect(ng);
-		ng.connect(target);
-		noise.start(now);
+	/** One step of the player: heel, then toe, left and right in turn. `speed` in m/s; by default the real speed. */
+	playFootstep(surface: StepSurface = "carpet", sprinting = false, speed?: number): void {
+		const v = speed ?? (this.foley && this.foley.speed > 0.4 ? this.foley.speed : sprinting ? 7.2 : 3.4);
+		this.foley?.step(FLOOR[surface], v);
 	}
 
-	playFootstep(surface: "carpet" | "stone" | "tile" = "carpet", sprinting = false): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		this.playFootstepLayer(this.busSum, surface, sprinting, 1.0);
+	playJump(surface: StepSurface = "carpet"): void {
+		this.foley?.jump(FLOOR[surface]);
 	}
 
-	playJump(surface: "carpet" | "stone" | "tile" = "carpet"): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const now = this.ctx.currentTime;
-		const push = this.ctx.createOscillator();
-		push.type = "sine";
-		push.frequency.setValueAtTime(surface === "carpet" ? 90 : 112, now);
-		push.frequency.exponentialRampToValueAtTime(165, now + 0.08);
-		const pg = this.ctx.createGain();
-		pg.gain.setValueAtTime(0.16, now);
-		pg.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-		push.connect(pg);
-		pg.connect(this.busSum);
-		push.start(now);
-		push.stop(now + 0.1);
+	playLand(surface: StepSurface = "carpet", impactSpeed = 4.6): void {
+		this.foley?.land(FLOOR[surface], impactSpeed);
 	}
 
-	playLand(surface: "carpet" | "stone" | "tile" = "carpet", impactSpeed = 4.6): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const k = Math.max(0.45, Math.min(1.25, impactSpeed / 4.8));
-		this.playFootstepLayer(this.busSum, surface, true, 1.1 * k);
+	/** Tell the foley what the player holds, so that steps and landings also move the object. */
+	setHeldWeapon(kind: WeaponKind | null): void {
+		this.foley?.setHeld(kind);
+	}
+
+	/** A prop hits something. `speed` in m/s. */
+	playImpact(pos: Vec3, speed: number, material: PropMaterial): void {
+		if (speed < 0.25) return;
+		const v = Math.min(1.5, speed / 4), level = IMPACT_LEVEL[material];
+		this.playBuffer(`impact:${material}:${this.variant(material, IMPACT_VARIANTS)}`, pos, {
+			gain: level * v ** 1.2, ref: 1.6, max: 26, priority: 3, rate: 0.93 + Math.random() * 0.14, lowpassHz: 1800 + 3400 * speed,
+		});
+	}
+
+	/** Mains off: the contactor drops, the air handler runs down, ballasts, tubes and machines stop. */
+	playPowerDown(): void {
+		this.beds?.setPowered(false);
+		this.playPower(false);
+	}
+
+	/** Mains on: contactor, the fan runs up, then the ballasts strike. */
+	playPowerUp(): void {
+		this.beds?.setPowered(true);
+		this.playPower(true);
+	}
+
+	private playPower(up: boolean): void {
+		const L = this.listener;
+		this.playRelayClunk({ x: L.x + 2.5, y: 2.6, z: L.z + 3.5 });
+		this.playBuffer(up ? "power:up" : "power:down", { x: L.x, y: 4.2, z: L.z - 0.5 }, { gain: 0.3, ref: 2.5, max: 30, priority: 6 });
+	}
+
+	/** One light panel dies. Its ballast stays silent until the power comes back. */
+	playLightFail(pos: Vec3): void {
+		this.beds?.failLight(pos);
+		this.playBuffer(`lightfail:${this.variant("lightfail", 3)}`, pos, { gain: 0.34, ref: 2, max: 30, priority: 5, rate: 0.95 + Math.random() * 0.1 });
+	}
+
+	playRelayClunk(pos: Vec3): void {
+		this.playBuffer(`relay:${this.variant("relay", 3)}`, pos, { gain: 0.62, ref: 2.6, max: 45, priority: 5, rate: 0.94 + Math.random() * 0.1 });
+	}
+
+	private variant(pool: string, count: number): number {
+		const v = pickVariant(count, this.lastVariant.get(pool) ?? -1);
+		this.lastVariant.set(pool, v);
+		return v;
 	}
 
 	playAgentFootstep(
@@ -981,32 +903,36 @@ export class SpatialAudio {
 		sprinting: boolean,
 		distanceToPlayer: number,
 	): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		if (distanceToPlayer > 18 || this.activeSources.size > 16) return;
+		if (!this.ctx || !this.live) return;
+		if (!this.lib || distanceToPlayer > 18) return;
 		const now = this.ctx.currentTime;
 		const prev = this.agentStepAt.get(agentId) ?? 0;
 		if (now - prev < 0.22) return;
 		this.agentStepAt.set(agentId, now);
 		const ch = this.ensureChannel(agentId, pos);
 		if (!ch) return;
-		this.playFootstepLayer(ch.filter, surface, sprinting, 0.70);
+		const floor = FLOOR[surface], step = planStep(sprinting ? 6 : 1.4), dur = 0.3;
+		const out = this.channelVoice(ch, dur, 2);
+		if (!out) return;
+		for (const [part, gain, at] of [["heel", step.heel, 0], ["toe", step.toe, step.gap]] as const) {
+			const src = this.ctx.createBufferSource(), g = this.ctx.createGain();
+			src.buffer = this.lib.get(`step:${floor}:${part}:${this.variant(`agent-${floor}-${part}`, STEP_VARIANTS)}`);
+			src.playbackRate.value = 0.9 + Math.random() * 0.16;
+			g.gain.value = AGENT_STEP * STEP_LEVEL[floor] * gain;
+			src.connect(g);
+			g.connect(out);
+			src.start(now + at);
+		}
 	}
 
 	/** Crisp paper rustle (2D UI for dossier open, or 3D spatial on delivery). */
 	playPaperRustle(pos?: Vec3): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const target: AudioNode = pos ? this.makePanner(pos, 2.0, 26, 1.0) : this.busSum;
-		if (pos) target.connect(this.busSum);
+		if (!this.ctx || !this.live) return;
+		const target = this.makeSpot(pos ?? null, { ref: 2.0, max: 26, dur: 0.16 });
+		if (!target) return;
 		const now = this.ctx.currentTime;
 		for (const [offset, dur] of [[0, 0.075], [0.055, 0.095]] as Array<[number, number]>) {
-			const len = Math.floor(this.ctx.sampleRate * dur);
-			const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-			const d = buf.getChannelData(0);
-			for (let i = 0; i < len; i++) {
-				d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-			}
-			const n = this.ctx.createBufferSource();
-			n.buffer = buf;
+			const n = this.noise(dur);
 			const bp = this.ctx.createBiquadFilter();
 			bp.type = "bandpass";
 			bp.frequency.setValueAtTime(1600, now + offset);
@@ -1024,7 +950,7 @@ export class SpatialAudio {
 
 	/** Subtle CRT terminal relay click for inspector open/tab/close. */
 	playCrtClick(kind: "open" | "tab" | "close" = "tab"): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
+		if (!this.ctx || !this.live) return;
 		const now = this.ctx.currentTime;
 		const osc = this.ctx.createOscillator();
 		osc.type = kind === "open" ? "square" : "triangle";
@@ -1040,16 +966,16 @@ export class SpatialAudio {
 		g.gain.exponentialRampToValueAtTime(0.001, now + 0.024);
 		osc.connect(lp);
 		lp.connect(g);
-		g.connect(this.busSum);
+		g.connect(this.busSum!);
 		osc.start(now);
 		osc.stop(now + 0.03);
 	}
 
 	/** Crisp muted paper folder thud + rustle when an agent sets work output onto the Boss's walnut desk. */
 	playFolderDrop(pos: Vec3): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const panner = this.makePanner(pos, 2.0, 28, 1.0);
-		panner.connect(this.busSum);
+		if (!this.ctx || !this.live) return;
+		const panner = this.makeSpot(pos, { ref: 2.0, max: 28, rolloff: 1.0, dur: 0.15, priority: 5 });
+		if (!panner) return;
 		const now = this.ctx.currentTime;
 		const osc = this.ctx.createOscillator();
 		osc.type = "triangle";
@@ -1073,8 +999,9 @@ export class SpatialAudio {
 
 	/** Distinct weapon equip foley per weapon. */
 	playEquipWeapon(kind: WeaponKind): void {
+		this.foley?.setHeld(kind);
 		if (this.playSample([`equip-${kind}`], { gain: 0.56, wet: 0.14 })) return;
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
+		if (!this.ctx || !this.live) return;
 		const now = this.ctx.currentTime;
 		const osc = this.ctx.createOscillator();
 		osc.type = "triangle";
@@ -1083,7 +1010,7 @@ export class SpatialAudio {
 		g.gain.setValueAtTime(0.16, now);
 		g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
 		osc.connect(g);
-		g.connect(this.busSum);
+		g.connect(this.busSum!);
 		osc.start(now);
 		osc.stop(now + 0.09);
 	}
@@ -1156,9 +1083,9 @@ export class SpatialAudio {
 
 	/** Descending Lumon termination chime + CRT power-down sweep when an agent is severed. */
 	playSeveranceChime(pos: Vec3): void {
-		if (!this.ctx || !this.busSum || this.muted || this.ctx.state !== "running") return;
-		const panner = this.makePanner(pos, 2.2, 28, 0.9);
-		panner.connect(this.busSum);
+		if (!this.ctx || !this.live) return;
+		const panner = this.makeSpot(pos, { ref: 2.2, max: 28, rolloff: 0.9, dur: 0.65, priority: 5 });
+		if (!panner) return;
 		const now = this.ctx.currentTime;
 		const notes = [523.25, 440.0, 329.63];
 		notes.forEach((freq, idx) => {
@@ -1190,12 +1117,12 @@ export class SpatialAudio {
 	}
 
 	dispose(): void {
-		if (this.zoneTickTimer) {
-			clearInterval(this.zoneTickTimer);
-			this.zoneTickTimer = null;
-		}
 		this.stopCurrentVoice();
-		void this.ctx?.close();
+		this.queue?.dispose();
+		this.beds?.dispose();
+		this.foley?.dispose();
+		if (this.ctx && !this.offline) void (this.ctx as AudioContext).close().catch(() => {});
 		this.ctx = null;
+		this.mix = null;
 	}
 }

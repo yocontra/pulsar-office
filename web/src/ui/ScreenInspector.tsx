@@ -61,7 +61,7 @@ function MediaItemView({
 				style={{ width: "100%", display: "block", maxHeight: maxH, background: "#000" }}
 			/>
 		) : (
-			<div style={{ height: large ? 260 : 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 12 }}>
+			<div style={{ height: large ? 260 : 180, display: "grid", placeItems: "center", color: "#a9dcc6", fontFamily: "var(--font-mono)", fontSize: 12 }}>
 				LOADING VIDEO...
 			</div>
 		);
@@ -75,7 +75,7 @@ function MediaItemView({
 				onExpand={onExpandModel ? () => onExpandModel(item, src) : undefined}
 			/>
 		) : (
-			<div style={{ height: large ? 360 : 250, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 12, background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)" }}>
+			<div style={{ height: large ? 360 : 250, display: "grid", placeItems: "center", color: "#a9dcc6", fontFamily: "var(--font-mono)", fontSize: 12, background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)" }}>
 				LOADING 3D MODEL...
 			</div>
 		);
@@ -89,7 +89,7 @@ function MediaItemView({
 			/>
 		</a>
 	) : (
-		<div style={{ height: large ? 260 : 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 12 }}>
+		<div style={{ height: large ? 260 : 180, display: "grid", placeItems: "center", color: "#a9dcc6", fontFamily: "var(--font-mono)", fontSize: 12 }}>
 			LOADING IMAGE...
 		</div>
 	);
@@ -115,7 +115,7 @@ function SvgChartCard({ chart, large = false }: { chart: WorkChart; large?: bool
 	}
 	const span = Math.max(0.01, (maxVal - minVal) * 1.15);
 	const yFor = (val: number) => padT + ph - ((val - minVal) / span) * ph;
-	const palette = ["#5ef2c2", "#ffbe5c", "#74b9ff", "#ff5c6a"];
+	const palette = ["#a9dcc6", "#ffbe5c", "#74b9ff", "#ff5c6a"];
 
 	return (
 		<div
@@ -136,7 +136,7 @@ function SvgChartCard({ chart, large = false }: { chart: WorkChart; large?: bool
 				}}
 			>
 				<span style={{ color: "#d8ffee", fontWeight: 700 }}>{chart.title.toUpperCase()}</span>
-				<span style={{ color: "#5ef2c2" }}>
+				<span style={{ color: "#a9dcc6" }}>
 					{chart.series[0]?.points.at(-1)?.y}
 					{chart.unit}
 					{chart.target !== undefined ? ` (budget ${chart.target}${chart.unit})` : ""}
@@ -162,7 +162,7 @@ function SvgChartCard({ chart, large = false }: { chart: WorkChart; large?: bool
 								textAnchor="end"
 								fill="#70bfa6"
 								fontSize={10}
-								fontFamily="SF Mono, monospace"
+								fontFamily="var(--font-sans)"
 							>
 								{val >= 10 ? val.toFixed(0) : val.toFixed(2)}
 							</text>
@@ -232,7 +232,7 @@ function SvgChartCard({ chart, large = false }: { chart: WorkChart; large?: bool
 						textAnchor="middle"
 						fill="#70bfa6"
 						fontSize={10}
-						fontFamily="SF Mono, monospace"
+						fontFamily="var(--font-sans)"
 					>
 						{pt.x}
 					</text>
@@ -389,7 +389,7 @@ export function ScreenInspector({
 										fontFamily: "var(--font-mono)",
 										fontSize: isReport ? 11 : 10,
 										letterSpacing: "0.1em",
-										color: "#5ef2c2",
+										color: "#a9dcc6",
 										marginRight: 10,
 									}}
 								>
@@ -415,7 +415,7 @@ export function ScreenInspector({
 											<div style={{ fontFamily: "var(--font-mono)", fontSize: isReport ? 26 : 20, fontWeight: 700, marginTop: 4 }}>
 												{m.value}{" "}
 												{m.delta && (
-													<span style={{ fontSize: isReport ? 13 : 11, color: m.status === "bad" ? "#ff7c87" : "#5ef2c2" }}>
+													<span style={{ fontSize: isReport ? 13 : 11, color: m.status === "bad" ? "#ff7c87" : "#a9dcc6" }}>
 														{m.delta}
 													</span>
 												)}
@@ -446,7 +446,7 @@ export function ScreenInspector({
 												onExpandModel={(m, resolvedSrc) => setExpandedModel({ item: m, src: resolvedSrc })}
 											/>
 											<div style={{ padding: isReport ? "10px 14px" : "8px 10px", fontFamily: "var(--font-mono)", fontSize: isReport ? 12 : 11 }}>
-												<strong style={{ color: "#5ef2c2" }}>{item.kind.toUpperCase()}</strong>{" "}
+												<strong style={{ color: "#a9dcc6" }}>{item.kind.toUpperCase()}</strong>{" "}
 												· {item.title}
 												{item.caption && (
 													<div style={{ color: "#80c4ae", fontSize: isReport ? 11 : 10, marginTop: 3 }}>{item.caption}</div>
@@ -518,7 +518,7 @@ export function ScreenInspector({
 						<div className="lumon-panel-head">
 							<span className="lumon-panel-title">3D MODEL · {expandedModel.item.title}</span>
 							<button type="button" className="lumon-btn is-ghost" onClick={() => setExpandedModel(null)}>
-								ESC CLOSE
+								Close
 							</button>
 						</div>
 						<ModelPreview3D

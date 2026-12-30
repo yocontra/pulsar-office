@@ -603,7 +603,7 @@ export default definePlugin<OfficePluginConfig>({
 			},
 		});
 
-		// Also contribute a view tab to the built-in Pulsar Web UI.
+		// Also contribute a full-screen view entry to the built-in Pulsar Web UI (desktop & mobile).
 		ctx.contribute(WEB_EXTENSION, {
 			views: [
 				{
@@ -612,6 +612,8 @@ export default definePlugin<OfficePluginConfig>({
 					icon: "building",
 					order: 25,
 					iframeUrl: "/p/office/",
+					// Keep compatible with pulsar@2.9.1 types until peer SDK declarations bump.
+					...({ fullscreen: true } as Record<string, boolean>),
 				},
 			],
 		});

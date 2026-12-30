@@ -72,6 +72,10 @@ bun run preview
 | `L` | Call a cross-project **Project Leads Sync** |
 | `G` | Jump straight to the next blocked agent |
 | `O` | Toggle cutaway roof-off floor overview |
+| `B` | Open or close the main breaker (emergency lighting) |
+| `H` / `?` | Tap to show the toolbar and all controls, hold to look at them |
+| `Esc` | Free the pointer and show the toolbar |
+| `U` | Hide or show the whole interface |
 | `Tab` | Open interactive floorplan map |
 | `Cmd/Ctrl + K` | Quick-Jump command palette (agents, wings, meetings, Boss Inbox) |
 | `C` | Broadcast intercom & pneumatic tube comms log |

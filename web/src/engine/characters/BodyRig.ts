@@ -52,6 +52,7 @@ const qp = new THREE.Quaternion();
 const r0 = new THREE.Quaternion();
 const r1 = new THREE.Quaternion();
 const r2 = new THREE.Quaternion();
+const r2q = new THREE.Quaternion();
 const X = new THREE.Vector3(1, 0, 0);
 /** Fingertip joint over the home row, in the frame of a seated person (scripts/blender/lib/specs.py). */
 const KEY_TIP_Y = 0.822;
@@ -127,6 +128,9 @@ export interface BodyInput {
 	typing: boolean;
 	/** Close enough for planted feet to matter. */
 	near: boolean;
+	/** A cup in the right hand, and 0..1 on its way to the mouth. */
+	cup: boolean;
+	sip: number;
 }
 
 export class BodyRig {
@@ -144,7 +148,12 @@ export class BodyRig {
 	private keys = 0;
 	private readonly layers: Array<{ bone: THREE.Bone; clean: THREE.Quaternion }> = [];
 	private readonly pelvis: THREE.Bone;
+	private readonly head: THREE.Bone | null;
 	private readonly pelvisClean = new THREE.Vector3();
+	private cupHeld = 0;
+	/** Cup in the frame of the right hand: centre in metres, and the turn from the hand frame to the cup frame (Y = up, Z = fingers). */
+	private readonly cupAt = new THREE.Vector3();
+	private readonly cupTurn = new THREE.Quaternion();
 	private readonly lastRoot = new THREE.Vector3(1e9, 0, 0);
 
 	static create(modelRoot: THREE.Object3D, bones: BoneMap, typing: THREE.AnimationClip | null, seed: number): BodyRig | null {
@@ -156,6 +165,7 @@ export class BodyRig {
 	private constructor(modelRoot: THREE.Object3D, bones: BoneMap, typing: THREE.AnimationClip | null, seed: number) {
 		const g = (n: string) => bones.get(`bip01_${n}`)!.bone;
 		this.pelvis = g("pelvis");
+		this.head = bones.get("bip01_head")?.bone ?? null;
 		this.pelvisClean.copy(this.pelvis.position);
 		this.postureTimer = 3 + (seed % 11);
 		this.shiftTimer = 1 + (seed % 7) * 0.8;
@@ -196,6 +206,73 @@ export class BodyRig {
 			for (const b of [g(`${s}_thigh`), g(`${s}_calf`), g(`${s}_foot`), arm.clav, up, fore, hand, ...arm.loose.map((l) => l.bone)]) this.layers.push({ bone: b, clean: b.quaternion.clone() });
 		}
 		for (const n of ["pelvis", "spine1", "spine2", "neck", "head"]) if (bones.has(`bip01_${n}`)) this.layers.push({ bone: g(n), clean: g(n).quaternion.clone() });
+	}
+
+	/** Put a cup of this radius against the palm, upright between thumb and fingers, and make it a child of the hand. */
+	gripCup(cup: THREE.Object3D, radius: number): boolean {
+		const arm = this.arms[1]!;
+		const hand = arm.limb.c;
+		const [index, , , little] = arm.fingers;
+		const thumb = arm.loose[0]?.bone;
+		if (!index || !little || !thumb) return false;
+		const local = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3()).sub(hand.getWorldPosition(scratch)).applyQuaternion(qa);
+		hand.getWorldQuaternion(qa).invert();
+		const i = local(index.base);
+		const l = local(little.base);
+		const knuckles = i.clone().add(l).multiplyScalar(0.5);
+		const out = knuckles.clone().normalize();
+		const up = i.clone().sub(l).addScaledVector(out, -i.clone().sub(l).dot(out)).normalize();
+		const palm = up.clone().cross(out).normalize();
+		// The thumb root is on the palm side.
+		if (palm.dot(local(thumb.children[0] ?? thumb).sub(knuckles.clone().multiplyScalar(0.3))) < 0) palm.negate();
+		this.cupAt.copy(knuckles).multiplyScalar(0.94).addScaledVector(palm, radius + 0.014).addScaledVector(up, -0.004);
+		// Cup frame in hand space: Y up, Z along the hand, X = Y x Z.
+		const m = new THREE.Matrix4().makeBasis(up.clone().cross(out), up, out);
+		this.cupTurn.setFromRotationMatrix(m);
+		cup.quaternion.copy(this.cupTurn);
+		const s = hand.getWorldScale(new THREE.Vector3());
+		cup.scale.set(1 / s.x, 1 / s.y, 1 / s.z);
+		cup.position.copy(this.cupAt).divide(s);
+		// The handle points away from the palm, over the back of the fingers' tips.
+		cup.rotateY(palm.dot(up.clone().cross(out)) > 0 ? 0.5 : Math.PI - 0.5);
+		hand.add(cup);
+		return true;
+	}
+
+	/** Carry the cup level in front of the ribs, or bring it to the mouth. */
+	private holdCup(input: BodyInput, modelRoot: THREE.Object3D): void {
+		const arm = this.arms[1]!;
+		const k = this.cupHeld;
+		const sip = input.sip * input.sip * (3 - 2 * input.sip);
+		const tall = modelRoot.scale.y;
+		worldQuat(modelRoot, qb);
+		// Place of the cup: beside the ribs, forearm level; then in front of the lips.
+		T.set(-0.17, 1.12, 0.33).multiplyScalar(tall).applyQuaternion(qb).add(A.setFromMatrixPosition(modelRoot.matrixWorld));
+		const head = this.head;
+		if (head && sip > 0) {
+			worldQuat(head, qa);
+			B.set(0, -0.045, 0.15).applyQuaternion(qb).add(A.setFromMatrixPosition(head.matrixWorld));
+			T.lerp(B, sip);
+		}
+		// Cup frame in the world: up stays up, the hand points forward and inward; it tips toward the face to drink.
+		qc.copy(qb).multiply(r0.setFromAxisAngle(axis0.set(0, 1, 0), 0.62 + sip * 0.5)).multiply(r1.setFromAxisAngle(axis1.set(1, 0, 0), -sip * 0.5));
+		qc.multiply(r0.copy(this.cupTurn).invert());
+		// Wrist position from the cup position.
+		T.sub(scratch.copy(this.cupAt).applyQuaternion(qc));
+		C.setFromMatrixPosition(arm.limb.c.matrixWorld);
+		T.lerp(C, 1 - k);
+		const goal = r2q.copy(qc);
+		// Elbow low and a little out.
+		reach(arm.limb, T);
+		worldQuat(arm.limb.b, qa).invert();
+		arm.limb.c.quaternion.slerp(qa.multiply(goal), k);
+		for (const f of arm.fingers) {
+			const base = arm.loose.find((x) => x.bone === f.base)?.rest;
+			const mid = arm.loose.find((x) => x.bone === f.mid)?.rest;
+			if (base) f.base.quaternion.slerp(r0.copy(base).multiply(r1.setFromAxisAngle(f.axisA, 0.62)), k);
+			if (mid) f.mid.quaternion.slerp(r0.copy(mid).multiply(r1.setFromAxisAngle(f.axisB, 0.8)), k);
+		}
+		arm.limb.c.updateWorldMatrix(false, true);
 	}
 
 	restore(): void {
@@ -286,10 +363,12 @@ export class BodyRig {
 			arm.clav.updateWorldMatrix(false, true);
 		}
 
+		this.cupHeld += ((input.cup ? 1 : 0) - this.cupHeld) * (1 - Math.exp(-dt * 6));
 		const wantFree = input.moving && !input.carrying ? 1 : 0;
 		this.free += (wantFree - this.free) * (1 - Math.exp(-dt * 7));
 		if (this.free > 0.01) this.swingArms(input.sprinting);
 		else if (input.holdHands) for (const arm of this.arms) reach(arm.limb, arm.want);
+		if (this.cupHeld > 0.01) this.holdCup(input, modelRoot);
 
 		for (const arm of this.arms) {
 			for (const f of arm.fingers) {

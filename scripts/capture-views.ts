@@ -4,7 +4,7 @@
  */
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView } from "./lib-harness.ts";
+import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, settleLight, setView } from "./lib-harness.ts";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const ROOT = join(import.meta.dir, "..");
@@ -21,9 +21,20 @@ const t0 = performance.now();
 try {
 	const page = await openOffice(browser, `http://127.0.0.1:${server.port}`, w, h, Number(arg("dpr", "1")), errors);
 	console.log(`ready ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+	if (process.argv.includes("--bench")) console.log("gi bench", JSON.stringify(await page.evaluate(() => { const t = (window as any).__H.realNow(); const b = (window as any).__PULSAR_OFFICE_DEBUG__.benchmarkGi?.(); return { ...b, ms: (window as any).__H.realNow() - t }; })));
 	if (!process.argv.includes("--hud")) await page.keyboard.press("u");
+	if (process.argv.includes("--blackout")) {
+		await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.togglePower());
+		await page.evaluate(() => (window as any).__H.pump(480));
+	}
 	const picked = Object.entries(await getViews(page)).filter(([n]) => !only.length || only.includes(n)).filter((_, i) => i % shards === shard - 1);
-	for (const [name, view] of picked) {
+	// Wait until the traced light is final, so that captures compare finished light only.
+	console.log(`light settled after ${await settleLight(page)} frames`);
+	const looksArg = process.argv.indexOf("--looks");
+	const looks = looksArg > 0 ? process.argv[looksArg + 1]!.split(",").map((l) => l.split(":").map(Number)) : [null];
+	for (const look of looks) for (const [base, view] of picked) {
+		const name = look ? `${base}@${look.join("-")}` : base;
+		if (look) await page.evaluate((l: number[]) => (window as any).__PULSAR_OFFICE_DEBUG__.setLook(l[0], l[1]), look as number[]);
 		await setView(page, view);
 		// Multiples of 3 keep the captured frame on the shadow-refresh frame.
 		await page.evaluate(() => (window as any).__H.pump(30));
