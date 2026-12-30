@@ -4,13 +4,16 @@ export const CHARACTER_CLIPS = {
 	"fps": 30,
 	"clips": {
 		"SeatedTyping": {
-			"duration": 4.0
+			"duration": 5.0
 		},
 		"SeatedIdle": {
 			"duration": 8.0
 		},
 		"SeatedAlertWave": {
 			"duration": 2.0
+		},
+		"SeatedTalking": {
+			"duration": 4.0
 		},
 		"WalkCarryFolder": {
 			"duration": 0.93333
@@ -20,6 +23,12 @@ export const CHARACTER_CLIPS = {
 		},
 		"StandAtBossDesk": {
 			"duration": 8.0
+		},
+		"StandTalking": {
+			"duration": 4.0
+		},
+		"StandCoffeeHold": {
+			"duration": 5.0
 		}
 	},
 	"walkSpeed": 1.4,

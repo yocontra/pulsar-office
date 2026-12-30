@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { HDRLoader } from "three/examples/jsm/loaders/HDRLoader.js";
+import type { SurfaceTextures } from "./materials/surfaceShader.ts";
 
 export interface PbrTextureSet {
 	albedo?: THREE.Texture;
@@ -26,11 +27,10 @@ export interface OfficeAssets {
 		refiners: Array<GLTF | null>;
 	};
 	textures: {
-		carpet: PbrTextureSet;
-		plaster: PbrTextureSet;
+		/** Packed maps of the large planes, see assets-src/scripts/build_surface_maps.py. */
+		surfaces: SurfaceTextures;
 		walnut: PbrTextureSet;
 		metal: PbrTextureSet;
-		fabric: PbrTextureSet;
 		paintings: Array<THREE.Texture | null>;
 	};
 }
@@ -71,8 +71,8 @@ export async function loadOfficeAssets(
 	const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
 	let completed = 0;
-	// 1 HDRI + 17 GLBs + 5 PBR texture sets + 4 paintings
-	const total = 27;
+	// 1 HDRI + 17 GLBs + 3 PBR texture sets + 4 paintings
+	const total = 25;
 	const tick = (label: string) => {
 		completed++;
 		onProgress?.(Math.min(100, Math.round((completed / total) * 100)), label);
@@ -120,6 +120,18 @@ export async function loadOfficeAssets(
 		return { albedo, normal, roughness };
 	};
 
+	const loadSurfaces = async (): Promise<SurfaceTextures> => {
+		const [ceiling, paint, carpet, terrazzo, macro] = await Promise.all([
+			loadTex("textures/surfaces/ceiling.jpg", false),
+			loadTex("textures/surfaces/paint.jpg", false),
+			loadTex("textures/surfaces/carpet.jpg", false),
+			loadTex("textures/surfaces/terrazzo.jpg", true),
+			loadTex("textures/surfaces/macro.jpg", false),
+		]);
+		tick("textures/surfaces");
+		return { ceiling, paint, carpet, terrazzo, macro };
+	};
+
 	const loadEnv = async (): Promise<THREE.Texture | null> => {
 		try {
 			const hdr = await hdrLoader.loadAsync(`${base}textures/hdri/office-env.hdr`);
@@ -157,11 +169,9 @@ export async function loadOfficeAssets(
 		refiner5,
 		refiner6,
 		refiner7,
-		carpet,
-		plaster,
+		surfaces,
 		walnut,
 		metal,
-		fabric,
 		p0,
 		p1,
 		p2,
@@ -185,11 +195,9 @@ export async function loadOfficeAssets(
 		loadGlb("models/refiner-5.glb"),
 		loadGlb("models/refiner-6.glb"),
 		loadGlb("models/refiner-7.glb"),
-		loadSet("carpet", false),
-		loadSet("plaster", true),
+		loadSurfaces(),
 		loadSet("walnut", true),
 		loadSet("metal", true),
-		loadSet("fabric", false),
 		loadTex("textures/paintings/painting-coastal.jpg", true).then((t) => {
 			tick("painting-coastal");
 			return t ?? null;
@@ -226,11 +234,9 @@ export async function loadOfficeAssets(
 			refiners: [refiner0, refiner1, refiner2, refiner3, refiner4, refiner5, refiner6, refiner7],
 		},
 		textures: {
-			carpet,
-			plaster,
+			surfaces,
 			walnut,
 			metal,
-			fabric,
 			paintings: [p0, p1, p2, p3],
 		},
 	};

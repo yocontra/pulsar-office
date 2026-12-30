@@ -31,12 +31,15 @@ FOLDER_SIZE = (0.28, 0.028, 0.22)
 
 # Loop length of every baked clip, in frames at FPS (frame N repeats frame 0).
 CLIP_FRAMES = {
-    "SeatedTyping": 120,
+    "SeatedTyping": 150,
     "SeatedIdle": 240,
     "SeatedAlertWave": 60,
+    "SeatedTalking": 120,
     "WalkCarryFolder": WALK_FRAMES,
     "SprintCarryFolder": SPRINT_FRAMES,
     "StandAtBossDesk": 240,
+    "StandTalking": 120,
+    "StandCoffeeHold": 150,
 }
 CLIP_NAMES = tuple(CLIP_FRAMES)
 
