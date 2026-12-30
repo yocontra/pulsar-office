@@ -37,6 +37,7 @@ export class Batch {
 	}
 
 	get empty(): boolean { return this.idx.length === 0; }
+	get vertices(): number { return this.pos.length / 3; }
 
 	geometry(): THREE.BufferGeometry {
 		const g = new THREE.BufferGeometry();
@@ -50,6 +51,37 @@ export class Batch {
 	}
 }
 
+export interface RoomRect { minX: number; maxX: number; minZ: number; maxZ: number }
+
+/**
+ * Cuts a floor-wide merged geometry into one index range per room. All parts share the vertex data, and each
+ * has its own bounds, so the camera and the room culling can skip the rooms that nobody sees.
+ */
+export function splitByRoom(g: THREE.BufferGeometry, rooms: readonly RoomRect[]): THREE.BufferGeometry[] {
+	const p = g.attributes.position!, ix = g.index!;
+	const lists: number[][] = rooms.map(() => []);
+	for (let i = 0; i < ix.count; i += 3) {
+		const a = ix.getX(i), b = ix.getX(i + 1), c = ix.getX(i + 2);
+		const x = (p.getX(a) + p.getX(b) + p.getX(c)) / 3, z = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3;
+		let best = 0, dist = Infinity;
+		for (let k = 0; k < rooms.length; k++) {
+			const r = rooms[k]!, d = Math.max(r.minX - x, x - r.maxX, r.minZ - z, z - r.maxZ);
+			if (d < dist) { dist = d; best = k; }
+		}
+		lists[best]!.push(a, b, c);
+	}
+	const v = new THREE.Vector3();
+	return lists.filter((l) => l.length > 0).map((l) => {
+		const part = new THREE.BufferGeometry();
+		for (const [name, attr] of Object.entries(g.attributes)) part.setAttribute(name, attr);
+		part.setIndex(p.count > 65535 ? new THREE.Uint32BufferAttribute(l, 1) : new THREE.Uint16BufferAttribute(l, 1));
+		part.boundingBox = new THREE.Box3();
+		for (const i of l) part.boundingBox.expandByPoint(v.fromBufferAttribute(p, i));
+		part.boundingSphere = part.boundingBox.getBoundingSphere(new THREE.Sphere());
+		return part;
+	});
+}
+
 const EULER = new THREE.Euler();
 const QUAT = new THREE.Quaternion();
 /** Position + YXZ euler + scale. */
@@ -59,7 +91,9 @@ export function mat(x: number, y: number, z: number, ry = 0, rx = 0, rz = 0, s: 
 }
 
 /** Surface of revolution. The winding follows the profile, so it is turned to face out whatever way the points run. */
-export function lathe(pts: Array<[number, number]>, seg = 24): THREE.LatheGeometry {
+export function lathe(pts: Array<[number, number]>, seg = 24, closed = true): THREE.LatheGeometry {
+	// An open shell (the inside of a mug) keeps the order of its points: bottom to top faces out, top to bottom faces in.
+	if (!closed) return new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), seg);
 	let area = 0;
 	for (let i = 0; i < pts.length; i++) { const a = pts[i]!, b = pts[(i + 1) % pts.length]!; area += a[0] * b[1] - b[0] * a[1]; }
 	const list = area < 0 ? [...pts].reverse() : pts;
@@ -68,6 +102,7 @@ export function lathe(pts: Array<[number, number]>, seg = 24): THREE.LatheGeomet
 export const tube = (pts: Array<[number, number, number]>, r: number, seg = 18, sides = 6) =>
 	new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), seg, r, sides);
 
+const PRINT_TALL = 3584;
 type Draw = (c: CanvasRenderingContext2D, w: number, h: number) => void;
 
 class Atlas {
@@ -75,8 +110,12 @@ class Atlas {
 	readonly texture: THREE.CanvasTexture;
 	private readonly ctx: CanvasRenderingContext2D;
 	private x = 4; private y = 4; private row = 0;
-	constructor(private readonly size: number, aniso: number) {
-		this.canvas.width = this.canvas.height = size;
+	private first: Rect | null = null;
+	/** Rows of pixels in use, for the fill check. */
+	get used(): number { return this.y + this.row; }
+	constructor(private readonly size: number, aniso: number, private readonly tall = size) {
+		this.canvas.width = size;
+		this.canvas.height = tall;
 		this.ctx = this.canvas.getContext("2d")!;
 		this.texture = new THREE.CanvasTexture(this.canvas);
 		this.texture.colorSpace = THREE.SRGBColorSpace;
@@ -84,15 +123,21 @@ class Atlas {
 	}
 	cell(w: number, h: number, draw: Draw): Rect {
 		if (this.x + w + 4 > this.size) { this.x = 4; this.y += this.row + 6; this.row = 0; }
-		const { ctx, x, y, size } = this;
-		if (y + h > size) throw new Error("prop atlas is full");
+		const { ctx, x, y, size, tall } = this;
+		if (y + h > tall) {
+			// A wrong label is better than no office.
+			console.warn("[office] prop atlas is full");
+			return this.first ?? { u: 0, v: 0, w: 0, h: 0 };
+		}
 		ctx.save();
 		ctx.beginPath(); ctx.rect(x - 2, y - 2, w + 4, h + 4); ctx.clip();
 		ctx.translate(x, y);
 		draw(ctx, w, h);
 		ctx.restore();
 		this.x += w + 6; this.row = Math.max(this.row, h);
-		return { u: x / size, v: 1 - (y + h) / size, w: w / size, h: h / size };
+		const rect = { u: x / size, v: 1 - (y + h) / tall, w: w / size, h: h / tall };
+		this.first ??= rect;
+		return rect;
 	}
 }
 
@@ -108,7 +153,7 @@ function fit(c: CanvasRenderingContext2D, text: string, x: number, y: number, ma
 }
 
 export function buildPrintAtlas(aniso: number, plates: string[]) {
-	const a = new Atlas(2048, aniso);
+	const a = new Atlas(2048, aniso, PRINT_TALL);
 	const page = (head: string, seed: number, form: boolean): Draw => (c, w, h) => {
 		c.fillStyle = "#f3f0e6"; c.fillRect(-2, -2, w + 4, h + 4);
 		c.fillStyle = "#23302c"; c.font = `700 20px ${SANS}`; c.fillText(head, 34, 48);
@@ -182,9 +227,67 @@ export function buildPrintAtlas(aniso: number, plates: string[]) {
 	const plate = new Map<string, Rect>();
 	for (const p of plates) plate.set(p, a.cell(240, 48, (c, w, h) => { c.fillStyle = "#3a2a1a"; c.fillRect(-2, -2, w + 4, h + 4); c.strokeStyle = "#b08f45"; c.lineWidth = 2; c.strokeRect(3, 3, w - 6, h - 6); c.fillStyle = "#e6cf93"; c.textAlign = "center"; c.font = `600 24px ${SANS}`; c.fillText(p, w / 2, 33, w - 20); }));
 	const white = a.cell(12, 12, (c) => { c.fillStyle = "#fff"; c.fillRect(-2, -2, 16, 16); });
+	const story = storyCells(a);
 	a.texture.needsUpdate = true;
-	return { texture: a.texture, pages, certs, sticky, mags, exit, notices, calendar, extinguisher, spine, plate, white };
+	return { texture: a.texture, fill: a.used / PRINT_TALL, pages, certs, sticky, mags, exit, notices, calendar, extinguisher, spine, plate, white, story };
 }
+const LABELS = [
+	"A - A", "A - A (CONT.)", "MISC.", "B - Z", "IN", "OUT", "YOU", "LOBBY", "CORRIDOR", "ANNEX", "LOCKER 1", "LOCKER 2", "LOCKER 3", "LOCKER 4", "DO NOT OPEN",
+	"UNREAD 1974", "UNREAD 1975", "UNREAD (URGENT)", "THIS ROOM > THIS ROOM", "FRAGILE-ISH", "BOX OF BOXES", "TODAY'S MAIL (1 OF 9)", "RETURN TO: US", "TICKET 4,112", "TICKET 4,113", "OUT OF ORDER SINCE 09:00",
+];
+
+/** Print for the room stories (RoomStories.ts). */
+function storyCells(a: Atlas) {
+	const paper = (c: CanvasRenderingContext2D, w: number, h: number, col = "#efeade") => { c.fillStyle = col; c.fillRect(-2, -2, w + 4, h + 4); };
+	const vending = a.cell(400, 640, (c, w, h) => {
+		c.fillStyle = "#17191a"; c.fillRect(-2, -2, w + 4, h + 4);
+		c.fillStyle = "#c9b98c"; c.fillRect(0, 0, w, 92); c.fillStyle = "#4a2d1c"; c.textAlign = "center"; c.font = `800 46px ${SANS}`; c.fillText("SNACK", w / 2, 50); c.font = `600 17px ${SANS}`; c.fillText("ONE FLAVOUR. NO QUESTIONS.", w / 2, 78);
+		for (let r = 0; r < 5; r++) {
+			const y = 108 + r * 105;
+			for (let i = 0; i < 6; i++) {
+				const x = 14 + i * 63;
+				if ((r * 5 + i * 3) % 11 === 4) { c.strokeStyle = "#5b605f"; c.lineWidth = 2; for (let k = 0; k < 4; k++) { c.beginPath(); c.ellipse(x + 27, y + 24 + k * 14, 17, 6, 0, 0, 7); c.stroke(); } continue; }
+				const g = c.createLinearGradient(x, 0, x + 54, 0); g.addColorStop(0, "#8d7c58"); g.addColorStop(0.35, "#cdbb91"); g.addColorStop(1, "#97865f"); c.fillStyle = g; c.fillRect(x, y, 54, 76);
+				c.fillStyle = "#5b3a24"; c.fillRect(x, y + 22, 54, 26); c.fillStyle = "#efe4c4"; c.font = `800 14px ${SANS}`; c.fillText("BEIGE", x + 27, y + 40);
+			}
+			c.fillStyle = "#777d7b"; c.fillRect(0, y + 78, w, 5); c.fillStyle = "#e6e0ca"; for (let i = 0; i < 6; i++) { c.fillRect(27 + i * 63, y + 85, 28, 13); c.fillStyle = "#222"; c.font = `600 11px ${SANS}`; c.fillText(`${"ABCDE"[r]}${i + 1}`, 41 + i * 63, y + 96); c.fillStyle = "#e6e0ca"; }
+		}
+		c.save(); c.globalAlpha = 0.07; c.fillStyle = "#fff"; c.beginPath(); c.moveTo(60, 100); c.lineTo(170, 100); c.lineTo(20, h); c.lineTo(-90, h); c.fill(); c.restore();
+	});
+	const log = a.cell(800, 560, (c, w, h) => {
+		paper(c, w, h, "#ece6d2"); c.fillStyle = "#2c3a33"; c.fillRect(0, 0, w, 76); c.fillStyle = "#ece6d2"; c.font = `800 38px ${SANS}`; c.fillText("EQUIPMENT SIGNED OUT", 26, 52); c.font = `500 17px ${SANS}`; c.textAlign = "right"; c.fillText("FORM 7. PRESS HARD.", w - 24, 50); c.textAlign = "left";
+		const X = [26, 200, 330, 470, 610]; c.fillStyle = "#333"; c.font = `700 18px ${SANS}`; ["ITEM", "OUT", "BACK", "NAME", "REASON"].forEach((t, i) => c.fillText(t, X[i]!, 108));
+		const rows = [["Bat", "9 Mar", "9 Mar", "R. Pell", "morale"], ["Saw", "11 Mar", "11 Mar", "D. Ott", "a birthday"], ["Bat", "12 Mar", "12 Mar", "R. Pell", "more morale"], ["Stapler", "13 Mar", "-", "unclear", "borrowed"], ["Bat no. 2", "14 Mar 1978", "in 5 min", "Mr. Lund", "back soon"], ["Saw", "2 Apr", "2 Apr", "D. Ott", "the cake"], ["Gun", "3 Apr", "3 Apr", "(smudge)", "printer"]];
+		c.strokeStyle = "#a79f86"; c.lineWidth = 1.5;
+		for (let i = 0; i < 9; i++) { const y = 124 + i * 47; c.beginPath(); c.moveTo(18, y); c.lineTo(w - 18, y); c.stroke(); }
+		for (const x of X.slice(1)) { c.beginPath(); c.moveTo(x - 12, 88); c.lineTo(x - 12, 500); c.stroke(); }
+		rows.forEach((q, i) => { const y = 157 + i * 47; c.fillStyle = i % 3 === 1 ? "#27355c" : "#1e2a4b"; q.forEach((t, k) => { c.font = `600 25px ${HAND}`; fit(c, t, X[k]!, y, (X[k + 1] ?? w - 10) - X[k]! - 18); }); });
+		c.strokeStyle = "#a3271f"; c.lineWidth = 4; c.beginPath(); c.ellipse(398, 338, 390, 27, 0, 0, 7); c.stroke(); c.fillStyle = "#a3271f"; c.font = `700 27px ${HAND}`; c.fillText("still waiting!!", 560, 535); c.beginPath(); c.moveTo(752, 508); c.quadraticCurveTo(792, 440, 772, 366); c.stroke();
+	});
+	const ledger = a.cell(420, 280, (c, w, h) => {
+		paper(c, w, h, "#ebe5d2"); c.strokeStyle = "#b8b39d"; for (let y = 40; y < h - 14; y += 21) { c.beginPath(); c.moveTo(14, y); c.lineTo(w - 14, y); c.stroke(); }
+		const g = c.createLinearGradient(w / 2 - 26, 0, w / 2 + 26, 0); g.addColorStop(0, "rgba(60,50,30,0)"); g.addColorStop(0.5, "rgba(60,50,30,0.5)"); g.addColorStop(1, "rgba(60,50,30,0)"); c.fillStyle = g; c.fillRect(w / 2 - 26, 0, 52, h);
+		c.fillStyle = "#22305a"; c.font = `600 17px ${HAND}`; ["Mon. Counted: 3.", "Tue. Counted: 3.", "Wed. Counted: 2.", "Wed. Counted again: 2.", "Thu. Did not count."].forEach((t, i) => c.fillText(t, 20, 57 + i * 42)); ["Fri. Counted: 3?", "A bat came back.", "Nobody brought it."].forEach((t, i) => c.fillText(t, w / 2 + 26, 57 + i * 42));
+	});
+	const flip = ([["DAYS WITHOUT", "A QUESTION", "0", "previous record: 4,015", "Who asked? Do not ask."], ["AGENDA", "", "", "", ""]] as const).map((t, k) => a.cell(300, 420, (c, w, h) => {
+		paper(c, w, h, "#f0ede4"); c.textAlign = "center"; c.fillStyle = "#1f3f7a";
+		if (k === 0) { c.font = `700 32px ${HAND}`; c.fillText(t[0], w / 2, 62); c.fillText(t[1], w / 2, 100); c.fillStyle = "#a3271f"; c.font = `700 190px ${HAND}`; c.fillText(t[2], w / 2, 278); c.fillStyle = "#1c2224"; c.font = `600 19px ${HAND}`; c.fillText(t[3], w / 2, 332); c.fillText(t[4], w / 2, 376); return; }
+		c.font = `700 40px ${HAND}`; c.fillText(t[0], w / 2, 58); c.textAlign = "left"; c.font = `600 24px ${HAND}`;
+		["1. The agenda", "2. Length of agenda", "3. Who took the pie", "    chart", "4. Layoffs (fun!)", "5. Any other silence"].forEach((l, i) => { c.fillStyle = i === 4 ? "#a3271f" : "#1c2224"; fit(c, l, 26, 116 + i * 44, w - 40); });
+		c.strokeStyle = "#1f3f7a"; c.lineWidth = 4; c.beginPath(); c.arc(w - 46, h - 36, 23, 0.5, 6.0); c.lineTo(w - 46, h - 36); c.closePath(); c.stroke();
+	}));
+	const fridge = [["To whoever:", "that was my lunch.", "All nine days of it."], ["It was not lunch.", "", "- Facilities"], ["Please stop writing", "on the fridge.", "- the fridge"]].map((t, i) => a.cell(220, 165, (c, w, h) => { paper(c, w, h, ["#f3eec9", "#f4f1ea", "#dfe9ea"][i]); c.fillStyle = ["#22305a", "#8a2620", "#1c2224"][i]!; c.font = `700 23px ${HAND}`; t.forEach((l, k) => fit(c, l, 16, 48 + k * 40, w - 28)); }));
+	const target = a.cell(280, 280, (c, w, h) => { paper(c, w, h, "#e6dfc6"); for (let i = 5; i > 0; i--) { c.beginPath(); c.arc(w / 2, h / 2, i * 21, 0, 7); c.fillStyle = i < 3 ? "#1d1d1b" : "#e6dfc6"; c.fill(); c.strokeStyle = i < 3 ? "#d8d2ba" : "#33332e"; c.lineWidth = 2; c.stroke(); } c.fillStyle = "#33332e"; c.textAlign = "center"; c.font = `600 14px ${SANS}`; c.fillText("AIM HERE, IDEALLY", w / 2, h - 12); });
+	const serving = a.cell(420, 210, (c, w, h) => { c.fillStyle = "#101312"; c.fillRect(-2, -2, w + 4, h + 4); c.fillStyle = "#e6dfc9"; c.textAlign = "center"; c.font = `700 30px ${SANS}`; c.fillText("NOW SERVING", w / 2, 46); for (let i = 0; i < 4; i++) { c.fillStyle = "#1f2423"; c.fillRect(52 + i * 81, 66, 74, 118); c.fillStyle = "#efe8d2"; c.font = `800 104px ${SANS}`; c.fillText("0003"[i]!, 89 + i * 81, 162); c.fillStyle = "#0b0d0c"; c.fillRect(52 + i * 81, 123, 74, 3); } });
+	const cake = a.cell(310, 200, (c, w, h) => { c.fillStyle = "#ece5d3"; c.fillRect(-2, -2, w + 4, h + 4); c.fillStyle = "#2f6b52"; c.textAlign = "center"; c.font = `700 38px ${HAND}`; c.fillText("WELL DONE", w / 2, 78); c.font = `600 25px ${HAND}`; c.fillText("everyone but one", w / 2, 122); c.fillStyle = "#8a5a34"; c.beginPath(); c.moveTo(w, h); c.lineTo(w - 74, h); c.lineTo(w - 70, h - 62); c.lineTo(w, h - 66); c.fill(); for (let i = 0; i < 40; i++) { c.fillStyle = i % 2 ? "#6f4426" : "#a06e42"; c.fillRect(w - 68 + (i * 37) % 66, h - 60 + (i * 23) % 58, 3, 3); } });
+	const envelope = a.cell(240, 120, (c, w, h) => { c.fillStyle = "#e9e2ce"; c.fillRect(-2, -2, w + 4, h + 4); c.strokeStyle = "#c3baa0"; c.lineWidth = 2; c.beginPath(); c.moveTo(0, 0); c.lineTo(w / 2, h * 0.56); c.lineTo(w, 0); c.stroke(); c.strokeRect(1, 1, w - 2, h - 2); c.fillStyle = "#2a2a28"; c.font = `600 15px ${TYPE}`; c.fillText("TO THE OCCUPANT", 52, 92); });
+	const dial = a.cell(200, 200, (c, w) => { const m = w / 2; c.fillStyle = "#efeadc"; c.beginPath(); c.arc(m, m, m + 2, 0, 7); c.fill(); c.fillStyle = "#222"; c.textAlign = "center"; c.font = `600 22px ${SANS}`; for (let i = 1; i <= 12; i++) c.fillText(String(i), m + Math.sin(i * 0.5236) * 78, m + 8 - Math.cos(i * 0.5236) * 78); const hand = (a2: number, l: number, t: number, col: string) => { c.strokeStyle = col; c.lineWidth = t; c.lineCap = "round"; c.beginPath(); c.moveTo(m - Math.sin(a2) * 12, m + Math.cos(a2) * 12); c.lineTo(m + Math.sin(a2) * l, m - Math.cos(a2) * l); c.stroke(); }; hand(5.0, 44, 7, "#1a1a1a"); hand(1.05, 68, 5, "#1a1a1a"); hand(3.6, 74, 1.6, "#a3271f"); });
+	const banner = a.cell(1600, 122, (c, w, h) => { c.fillStyle = "#e9e3d0"; c.fillRect(-2, -2, w + 4, h + 4); c.fillStyle = "#2f6b52"; c.fillRect(0, 0, w, 9); c.fillRect(0, h - 9, w, 9); c.textAlign = "center"; c.font = `800 66px ${SANS}`; fit(c, "CONGRATULATIONS ON YOUR CONTINUED ATTENDANCE", w / 2, 84, w - 60); });
+	const label = new Map<string, Rect>();
+	for (const t of LABELS) label.set(t, a.cell(220, 55, (c, w, h) => { const red = /DO NOT|ORDER|URGENT/.test(t); paper(c, w, h, "#ece6d3"); c.strokeStyle = red ? "#a3271f" : "#4a4a44"; c.lineWidth = 3; c.strokeRect(3, 3, w - 6, h - 6); c.fillStyle = red ? "#a3271f" : "#26302b"; c.textAlign = "center"; c.font = `800 ${t.length < 10 ? 32 : 22}px ${SANS}`; fit(c, t, w / 2, h / 2 + (t.length < 10 ? 12 : 8), w - 22); }));
+	return { vending, log, ledger, flip, fridge, target, serving, cake, envelope, dial, banner, label };
+}
+
 export type PrintAtlas = ReturnType<typeof buildPrintAtlas>;
 
 export function buildGrimeAtlas(aniso: number) {
