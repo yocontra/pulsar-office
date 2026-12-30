@@ -833,6 +833,7 @@ export function sanitizeConferenceScreen(raw: unknown): ConferenceScreenContent 
 				value: m.value.slice(0, 32),
 				...(typeof m.delta === "string" ? { delta: m.delta.slice(0, 20) } : {}),
 				...(m.status === "good" || m.status === "warn" || m.status === "bad" ? { status: m.status } : {}),
+				...(Array.isArray(m.trend) ? { trend: m.trend.filter((v): v is number => Number.isFinite(v)).slice(-24) } : {}),
 			});
 		}
 	}
@@ -845,6 +846,7 @@ export function sanitizeConferenceScreen(raw: unknown): ConferenceScreenContent 
 		...(typeof o.statusText === "string" && o.statusText.trim() ? { statusText: o.statusText.trim().slice(0, 32) } : {}),
 		...(tasks.length > 0 ? { tasks } : {}),
 		...(metrics.length > 0 ? { metrics } : {}),
+		...(typeof o.decision === "string" && o.decision.trim() ? { decision: o.decision.trim().slice(0, 160) } : {}),
 		...(typeof o.notes === "string" && o.notes.trim() ? { notes: o.notes.trim().slice(0, 160) } : {}),
 		...(typeof o.updatedBy === "string" && o.updatedBy.trim() ? { updatedBy: o.updatedBy.trim().slice(0, 48) } : {}),
 		updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : Date.now(),

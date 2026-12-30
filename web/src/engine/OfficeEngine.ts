@@ -1101,7 +1101,7 @@ export class OfficeEngine {
 		if (meeting?.active) {
 			// Reserve Main Boardroom (index 0) for formal meeting; keep extra subagent huddles in rooms 1..N
 			this.refreshSubagentHuddles(this.layout, [...this.agentsById.values()], false);
-			this.arch?.updateConferenceBoard(meeting, 0);
+			this.arch?.updateConferenceBoard(meeting, 0, meeting.participantIds.map((id) => this.agentsById.get(id)?.name ?? id));
 			this.arch?.updateConferenceLaptops(
 				meeting.participantIds.slice(0, 9).map((id, i) => ({
 					seatIndex: i,

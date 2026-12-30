@@ -49,6 +49,7 @@ export interface WorkMetric {
 	value: string;
 	delta?: string;
 	status?: "good" | "warn" | "bad";
+	trend?: number[]; // recent values, oldest first
 }
 
 export interface WorkChartPoint {
@@ -177,6 +178,7 @@ export interface ConferenceScreenContent {
 	statusText?: string;
 	tasks?: ConferenceScreenTask[];
 	metrics?: WorkMetric[];
+	decision?: string; // what the room must decide; shown in place of the notes
 	notes?: string;
 	updatedBy?: string;
 	updatedAt: number;
