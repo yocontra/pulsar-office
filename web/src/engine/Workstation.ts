@@ -30,7 +30,6 @@ export interface DeskInstance {
 	lastChairYaw: number;
 	terminalGroup: THREE.Group;
 	crt: CrtDisplay;
-	highlightRing: THREE.Mesh;
 	subagentOrbGroup: THREE.Group;
 	subagentLabelCanvas: HTMLCanvasElement | null;
 	subagentLabelTex: THREE.CanvasTexture | null;
@@ -578,10 +577,6 @@ export function buildWorkstations(
 	let hoveredDeskKey: string | null = null;
 	const disposables: Array<{ dispose: () => void }> = [];
 
-	const ringGeo = new THREE.RingGeometry(0.62, 0.72, 36);
-	ringGeo.rotateX(-Math.PI / 2);
-	disposables.push(ringGeo);
-
 	const orbGeo = new THREE.OctahedronGeometry(0.065, 1);
 	const orbMat = new THREE.MeshStandardMaterial({
 		color: 0x5ef2c2,
@@ -844,16 +839,6 @@ export function buildWorkstations(
 
 			deskGroup.add(terminalGroup);
 
-			const ringMat = new THREE.MeshBasicMaterial({
-				color: 0x5ef2c2,
-				transparent: true,
-				opacity: 0.0,
-				depthWrite: false,
-			});
-			const highlightRing = new THREE.Mesh(ringGeo, ringMat);
-			highlightRing.position.set(slot.seatPos.x, 0.012, slot.seatPos.z);
-			deskGroup.add(highlightRing);
-			disposables.push(ringMat);
 
 			const subagentOrbGroup = new THREE.Group();
 			const sideOffX = Math.cos(slot.facingYaw) * 0.34;
@@ -886,7 +871,6 @@ export function buildWorkstations(
 					bootAnim: 1,
 					alertFlash: 0,
 				},
-				highlightRing,
 				subagentOrbGroup,
 				subagentLabelCanvas: null,
 				subagentLabelTex: null,
@@ -1020,10 +1004,6 @@ export function buildWorkstations(
 				}
 			}
 
-			const ringMat = di.highlightRing.material as THREE.MeshBasicMaterial;
-			ringMat.color.setHex(isAlert ? 0xff2b3e : agent ? 0x5ef2c2 : 0xffe08a);
-			const targetOpacity = isHover ? 0.42 : isAlert ? 0.14 + 0.08 * Math.sin(elapsed * 4.5) : 0.0;
-			ringMat.opacity += (targetOpacity - ringMat.opacity) * Math.min(1, dt * 9);
 
 			const subCount = agent?.subagentsRunning ?? 0;
 			di.subagentOrbGroup.visible = subCount > 0 && dist <= 22;

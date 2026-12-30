@@ -304,16 +304,6 @@ ${HAIR_PARS}void RE_Direct_Hair( ${RE_ARGS} ) {
 float chCornea = 0.0;
 float chLidShade = 1.0;
 varying vec3 vEyeWorld;
-/** Reflection of the ceiling panel grid. Fades to its mean when one pixel covers whole panels. */
-float chPanels( vec3 p, vec3 r ) {
-	if ( r.y < 0.06 ) return 0.0;
-	float h = max( 0.5, 3.1 - p.y ) / r.y;
-	vec2 q = p.xz + r.xz * h;
-	vec2 cell = abs( fract( q / 2.0 ) - 0.5 ) * 2.0;
-	float blur = 0.05 + 0.03 * h;
-	vec2 inside = 1.0 - smoothstep( vec2( 0.42 - blur ), vec2( 0.42 + blur ), cell );
-	return mix( inside.x * inside.y, 0.17, saturate( h * 0.09 ) ) * smoothstep( 9.0, 4.0, h );
-}
 `,
 		albedo: /* glsl */ `
 	vec3 eye = ( vFace - vec3( sign( vFace.x ) * 0.5, 0.0, 0.0 ) ) / 0.19;
@@ -334,7 +324,6 @@ float chPanels( vec3 p, vec3 r ) {
 #if defined( RE_IndirectDiffuse )
 	irradiance *= pow( vec3( chLidShade ), vec3( 0.85, 1.0, 1.05 ) );
 	iblIrradiance *= pow( vec3( chLidShade ), vec3( 0.85, 1.0, 1.05 ) );
-	vec3 chOpen = irradiance / max( chLidShade, 0.2 ) + iblIrradiance * PI / max( chLidShade, 0.2 );
 #endif
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
 	radiance *= mix( chLidShade, 1.0, 0.35 );
@@ -342,14 +331,6 @@ float chPanels( vec3 p, vec3 r ) {
 `,
 		finish: /* glsl */ `
 	reflectedLight.directDiffuse *= chLidShade;
-#if defined( RE_IndirectDiffuse )
-	{
-		vec3 rv = reflect( - geometryViewDir, geometryNormal );
-		vec3 rw = inverseTransformDirection( rv, viewMatrix );
-		float f = 0.028 + 0.972 * pow( 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ), 5.0 );
-		reflectedLight.indirectSpecular += chOpen * RECIPROCAL_PI * f * chPanels( vEyeWorld, rw ) * mix( 1.6, 5.5, chCornea );
-	}
-#endif
 `,
 	},
 	fabric: {

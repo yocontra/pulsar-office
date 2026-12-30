@@ -172,12 +172,12 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 	for (const r of layout.rooms) {
 		const west = r.side === "west";
 		const x = west ? r.maxX - 0.16 : r.minX + 0.16;
-		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: scale(red, 3), lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
+		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: scale(red, 12), lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
 	}
 	// Two stronger lamps on the end wall of the lobby wash the floor and the desk.
 	for (const s of [-1, 1]) {
 		const z = layout.lobby.minZ + 0.16;
-		box(s * 2.1 - 0.25, 2.62, z - 0.03, s * 2.1 + 0.25, 2.72, z + 0.03, GI_ALBEDO.white, { emit: scale(red, 5), lightId: `emergency/l${s}`, facing: "+z" });
+		box(s * 1.95 - 0.25, 2.86, z - 0.03, s * 1.95 + 0.25, 2.96, z + 0.03, GI_ALBEDO.white, { emit: scale(red, 5), lightId: `emergency/l${s}`, facing: "+z" });
 	}
 
 	return {

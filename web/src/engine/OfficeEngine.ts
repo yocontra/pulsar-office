@@ -11,6 +11,7 @@ import {
 	ToneMappingMode,
 	VignetteEffect,
 } from "postprocessing";
+import type { RagdollHitZone } from "./RagdollPhysics.ts";
 import { N8AOPostPass } from "n8ao";
 import * as THREE from "three";
 import type {
@@ -1179,6 +1180,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1220,6 +1222,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1248,6 +1251,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1280,6 +1284,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1352,12 +1357,23 @@ export class OfficeEngine {
 			this.weapons.spawnShotTracer(muzzleWorld, endWorld);
 		}
 
+		// The exact place of the hit. A wide bat stroke may miss every zone: then the capsule height decides.
+		let hitZone: RagdollHitZone | undefined;
+		if (bestId) {
+			const z = this.characters?.raycastAgentHitZone(bestId, origin, fwd, maxDist, eq === "gun" ? 1 : 1.5);
+			if (z) {
+				hitZone = z.zone;
+				bestHeadshot = z.headshot;
+				bestHitPos = new THREE.Vector3(z.hitPos.x, z.hitPos.y, z.hitPos.z);
+			}
+		}
+
 		if (bestId && bestHitPos) {
 			this.weapons.spawnImpactSparks(bestHitPos, heavy || bestHeadshot);
 			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z }, heavy, bestHeadshot);
 			// A struck person shakes what stands near them.
 			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 1.6 : 1) : 0.4, 1);
-			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy);
+			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy, hitZone);
 			if (res) {
 				if (heavy || bestHeadshot || res.ko) {
 					this.hitStopTimer = res.ko ? 0.055 : heavy ? 0.048 : 0.036;
@@ -1372,6 +1388,7 @@ export class OfficeEngine {
 					hp: res.hp,
 					knockedDown: res.knockedDown,
 					headshot: bestHeadshot,
+					hitZone: res.hitZone,
 					ko: res.ko,
 					heavy,
 				});
@@ -1418,7 +1435,7 @@ export class OfficeEngine {
 		this.emergencyLenses?.removeFromParent();
 		this.emergencyLenses?.geometry.dispose();
 		const lamps = scene.boxes.filter((b) => b.lightId?.startsWith("emergency/"));
-		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0x5a0d0a, roughness: 0.35, emissive: 0xff2010, emissiveIntensity: 0 });
+		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0x5a0d0a, roughness: 0.35, emissive: 0xff1206, emissiveIntensity: 0 });
 		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.emergencyMat, lamps.length);
 		const m = new THREE.Matrix4();
 		lamps.forEach(({ min, max }, i) => {
@@ -1431,7 +1448,7 @@ export class OfficeEngine {
 	}
 
 	private setSignPower(level: number): void {
-		if (this.emergencyMat) this.emergencyMat.emissiveIntensity = level > 0 ? 0 : 2.4;
+		if (this.emergencyMat) this.emergencyMat.emissiveIntensity = level > 0 ? 0 : 0.3;
 		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
 		// The traced light of each door sign goes out with the sign itself.
 		for (const r of this.layout?.rooms ?? []) this.gi?.setLight(`sign/${r.id}`, level);
