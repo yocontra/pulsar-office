@@ -4,7 +4,7 @@ import * as THREE from "three";
  * World-space surface detail for the large planes of the office. One GLSL body per kind, so there is one program per kind.
  * `material.color` stays the true mean albedo: every body multiplies it by a factor whose mean is 1.
  */
-export type SurfaceKind = "ceiling" | "carpet" | "terrazzo" | "wall" | "diffuser" | "metal";
+export type SurfaceKind = "ceiling" | "carpet" | "terrazzo" | "wall" | "diffuser" | "metal" | "carpetTile" | "enamel" | "perforated";
 
 export interface SurfaceTextures {
 	ceiling?: THREE.Texture;
@@ -82,7 +82,7 @@ float sfLine(float d, float hw, float fw) {
 }
 `;
 
-const BODY: Record<SurfaceKind, string> = {
+const BODY: Record<Exclude<SurfaceKind, "carpetTile" | "perforated">, string> = {
 	/* uv = tile units (one tile is about 0.6 m). */
 	ceiling: /* glsl */ `
 	vec2 id = floor(vSfUv), f = vSfUv - id;
@@ -114,11 +114,18 @@ const BODY: Record<SurfaceKind, string> = {
 	vec3 mac2 = texture2D(uSfMacro, p.yx * 0.29 + 0.37).rgb;
 	vec2 q = p / 1.3;
 	vec2 dx = dFdx(q), dy = dFdy(q);
+	float px = length(max(abs(dx), abs(dy))) * 1.3;
+	#ifdef SF_TILES
+		// 0.5 m carpet tiles laid quarter-turned: the pile direction alternates, and each tile has its own dye lot.
+		vec2 tid = floor(vSfUv / 0.5), tf = vSfUv - tid * 0.5;
+		float turned = mod(tid.x + tid.y, 2.0), lot = sfHash(tid + 9.0);
+		if (turned > 0.5) { q = vec2(q.y, -q.x); dx = vec2(dx.y, -dx.x); dy = vec2(dy.y, -dy.x); }
+		q += sfHash2(tid) * 3.0;
+	#endif
 	float l = (mac.r * 0.7 + mac2.r * 0.3) * 14.0, i = floor(l), k = fract(l);
 	vec3 a = textureGrad(uSfDetail, q + sin(vec2(3.0, 7.0) * i), dx, dy).rgb;
 	vec3 b = textureGrad(uSfDetail, q + sin(vec2(3.0, 7.0) * (i + 1.0)), dx, dy).rgb;
 	vec3 t = mix(a, b, smoothstep(0.25, 0.75, k - 0.3 * (a.b - b.b)));
-	float px = length(max(abs(dx), abs(dy))) * 1.3;
 
 	vec2 u = vSfUv;
 	float wear;
@@ -133,15 +140,23 @@ const BODY: Record<SurfaceKind, string> = {
 		float d2 = abs(length(max(bd, 0.0)) + min(max(bd.x, bd.y), 0.0) - 0.35);
 		wear = max(exp(-pow(d1 / 0.48, 2.0)), 0.75 * exp(-pow(d2 / 0.42, 2.0)));
 	}
-	wear *= 0.62 + 0.76 * mac2.r;
+	// One continuous lane: only its strength drifts, over several metres.
+	wear *= 0.85 + 0.3 * mac.r;
 
 	vec3 V = normalize(cameraPosition - vSfPos);
 	// Vacuum marks: strokes 0.36 m wide lay the pile in opposite directions, so they show only through the view angle.
+	#ifdef SF_TILES
+	float lay = (turned * 2.0 - 1.0) * (1.0 - 0.7 * wear);
+	float nap = 1.0 + (lot - 0.5) * 0.07 + lay * (0.012 + 0.05 * (V.z * V.z - V.x * V.x));
+	vec2 te = min(tf, 0.5 - tf);
+	float seam = 0.7 * max(sfLine(te.x, 0.0009, px), sfLine(te.y, 0.0009, px));
+	#else
 	float stroke = u.x + (mac.r - 0.5) * 0.10 + (mac2.r - 0.5) * 0.05;
 	float lay = clamp(sin(stroke * 8.7266) * 5.0, -1.0, 1.0) * (1.0 - 0.85 * wear) * (0.35 + 0.65 * sfHash(vec2(floor(stroke / 0.36), 4.0)));
 	float nap = 1.0 + lay * (0.022 + 0.05 * V.z * (1.0 - V.y));
-	float tone = t.b / uSfMean.x;
 	float seam = sfLine(mod(vSfPos.x + 0.55 + (mac2.g - 0.5) * 0.002, 3.66) - 1.83, 0.0016, px);
+	#endif
+	float tone = t.b / uSfMean.x;
 	vec3 col = mix(vec3(0.86, 0.94, 1.06), vec3(1.14, 1.06, 0.94), clamp(tone * 0.5, 0.0, 1.0));
 	tone = mix(tone, 0.55 + tone * 0.45, wear * 0.55);
 	col *= tone * nap * (1.0 + (mac.r - 0.5) * 0.16) * (1.0 - 0.45 * seam);
@@ -149,7 +164,13 @@ const BODY: Record<SurfaceKind, string> = {
 	diffuseColor.rgb = mix(diffuseColor.rgb, vec3(g) * vec3(1.12, 1.05, 0.9) + 0.012, wear * 0.2) * col;
 	// Fibre ends catch light at a low angle.
 	diffuseColor.rgb *= 1.0 + 0.45 * pow(1.0 - clamp(V.y, 0.0, 1.0), 4.0);
-	vec2 n = sfUnpack(t) * mix(1.25, 0.6, wear) + vec2(0.0, lay * 0.05);
+	vec2 n = sfUnpack(t);
+	#ifdef SF_TILES
+		if (turned > 0.5) n = vec2(-n.y, n.x);
+		n = n * mix(1.25, 0.6, wear) + (turned > 0.5 ? vec2(0.05, 0.0) : vec2(0.0, 0.05));
+	#else
+		n = n * mix(1.25, 0.6, wear) + vec2(0.0, lay * 0.05);
+	#endif
 	sfNormal = vec3(n.x, 1.0, -n.y);
 	sfRough = 0.97;
 	`,
@@ -262,6 +283,27 @@ const BODY: Record<SurfaceKind, string> = {
 	sfRough = clamp(roughness + (mac.r - 0.5) * 0.05 + fine.g * 0.10, 0.1, 0.9);
 	sfNormal = N + vec3(fine.r - 0.5, mac.r - 0.5, fine.b - 0.3) * 0.006;
 	`,
+
+	/* Stove-enamelled sheet steel, projected along the dominant axis. Hands polish the gloss, the colour stays. */
+	enamel: /* glsl */ `
+	vec3 N = normalize(vSfN), aN = abs(N);
+	vec2 p = aN.y > 0.6 ? vSfPos.xz : aN.x > aN.z ? vSfPos.zy : vSfPos.xy;
+	vec3 t = texture2D(uSfDetail, p * 1.4).rgb, mac = texture2D(uSfMacro, p * 0.45).rgb;
+	diffuseColor.rgb *= (0.5 + 0.5 * t.b / uSfMean.x) * (1.0 + (mac.r - 0.5) * 0.06);
+	sfRough = clamp(roughness + (mac.r - 0.5) * 0.22 + (mac.b - 0.3) * 0.08, 0.15, 0.95);
+	vec2 bump = sfUnpack(t) * 0.18;
+	#ifdef SF_PERF
+		// 6 mm holes on a 25 mm pitch. They fade to their mean coverage when they are smaller than a pixel.
+		vec2 c = fract(p / 0.025) - 0.5;
+		float fw = max(fwidth(p.x), fwidth(p.y)), r = length(c) * 0.025;
+		float hole = mix(clamp((0.003 - r) / max(fw, 1e-5) + 0.5, 0.0, 1.0), 0.0452, smoothstep(0.005, 0.0125, fw)) * step(0.6, aN.x);
+		float lip = clamp(1.0 - abs(r - 0.0034) / max(fw, 0.0006), 0.0, 1.0) * (1.0 - smoothstep(0.001, 0.003, fw)) * step(0.6, aN.x);
+		diffuseColor.rgb *= 1.0 - 0.93 * hole;
+		sfRough = mix(sfRough, 0.95, hole);
+		bump += normalize(c + 1e-4) * lip * 0.5;
+	#endif
+	sfNormal = N + (aN.y > 0.6 ? vec3(bump.x, 0.0, bump.y) : aN.x > aN.z ? vec3(0.0, bump.y, bump.x) : vec3(bump, 0.0));
+	`,
 };
 
 const DETAIL: Record<SurfaceKind, keyof SurfaceTextures> = {
@@ -271,10 +313,13 @@ const DETAIL: Record<SurfaceKind, keyof SurfaceTextures> = {
 	wall: "paint",
 	diffuser: "macro",
 	metal: "macro",
+	carpetTile: "carpet",
+	enamel: "paint",
+	perforated: "paint",
 };
 
 /** Floors, walls and carpets carry the aSurf attribute. */
-const HAS_DATA: Partial<Record<SurfaceKind, true>> = { carpet: true, wall: true };
+const HAS_DATA: Partial<Record<SurfaceKind, true>> = { carpet: true, carpetTile: true, wall: true };
 
 /** Adds the detail of `kind` to a material. Without its maps the material keeps its plain mean albedo. */
 export function applySurface<T extends THREE.MeshStandardMaterial>(mat: T, kind: SurfaceKind, maps: SurfaceTextures): T {
@@ -284,7 +329,7 @@ export function applySurface<T extends THREE.MeshStandardMaterial>(mat: T, kind:
 	const mean =
 		kind === "terrazzo"
 			? new THREE.Vector3(...MAP_MEAN.terrazzo)
-			: new THREE.Vector3().setScalar(kind === "ceiling" ? MAP_MEAN.ceiling : kind === "carpet" ? MAP_MEAN.carpet : MAP_MEAN.paint);
+			: new THREE.Vector3().setScalar(kind === "ceiling" ? MAP_MEAN.ceiling : DETAIL[kind] === "carpet" ? MAP_MEAN.carpet : MAP_MEAN.paint);
 	const prev = mat.onBeforeCompile;
 	const prevKey = mat.customProgramCacheKey.bind(mat);
 	const prevId = Object.hasOwn(mat, "customProgramCacheKey") ? prevKey() : "";
@@ -293,7 +338,8 @@ export function applySurface<T extends THREE.MeshStandardMaterial>(mat: T, kind:
 		shader.uniforms.uSfDetail = { value: detail };
 		shader.uniforms.uSfMacro = { value: macro };
 		shader.uniforms.uSfMean = { value: mean };
-		const def = HAS_DATA[kind] ? "#define SF_DATA\n" : "";
+		const def = (HAS_DATA[kind] ? "#define SF_DATA\n" : "") + (kind === "carpetTile" ? "#define SF_TILES\n" : kind === "perforated" ? "#define SF_PERF\n" : "");
+		const body = BODY[kind === "carpetTile" ? "carpet" : kind === "perforated" ? "enamel" : kind];
 		shader.vertexShader = `${def}${shader.vertexShader}`
 			.replace("#include <common>", `#include <common>\n${VERT_DECL}`)
 			.replace("#include <project_vertex>", `#include <project_vertex>\n${VERT_MAIN}`);
@@ -301,7 +347,7 @@ export function applySurface<T extends THREE.MeshStandardMaterial>(mat: T, kind:
 			.replace("#include <common>", `#include <common>\n${FRAG_DECL}`)
 			.replace(
 				"#include <map_fragment>",
-				`#include <map_fragment>\nsfEmit = 1.0; sfMetal = metalness; sfRough = roughness; sfNormal = vSfN;\n{\n${BODY[kind]}\n}`,
+				`#include <map_fragment>\nsfEmit = 1.0; sfMetal = metalness; sfRough = roughness; sfNormal = vSfN;\n{\n${body}\n}`,
 			)
 			.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = sfRough;")
 			.replace("#include <metalnessmap_fragment>", "#include <metalnessmap_fragment>\nmetalnessFactor = sfMetal;")

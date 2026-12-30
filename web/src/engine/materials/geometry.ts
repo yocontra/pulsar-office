@@ -137,8 +137,10 @@ export function floorGeometry(w: number, d: number, wear: readonly [number, numb
 
 /** Ceiling plane, uv = tile units. */
 export function ceilingGeometry(w: number, d: number, nx: number, nz: number): THREE.BufferGeometry {
-	const g = new THREE.PlaneGeometry(w, d);
+	// The sheet runs 30 mm into the walls, so no light shows through the joint.
+	const lap = 0.03;
+	const g = new THREE.PlaneGeometry(w + lap * 2, d + lap * 2);
 	const uv = g.attributes.uv as THREE.BufferAttribute;
-	for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * nx, uv.getY(i) * nz);
+	for (let i = 0; i < uv.count; i++) uv.setXY(i, ((uv.getX(i) * (w + lap * 2) - lap) / w) * nx, ((uv.getY(i) * (d + lap * 2) - lap) / d) * nz);
 	return g;
 }

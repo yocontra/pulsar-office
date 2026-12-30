@@ -365,8 +365,8 @@ export function buildArchitecture(
 	const surf = assets.textures.surfaces;
 	const albedo = (kind: SurfaceAlbedoKind) => new THREE.Color().setRGB(...SURFACE_ALBEDO[kind], THREE.LinearSRGBColorSpace);
 	const wallMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("wall"), roughness: 0.62 }), "wall", surf);
-	const corrCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("corridorCarpet"), roughness: 0.97 }), "carpet", surf);
-	const roomCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("roomCarpet"), roughness: 0.97 }), "carpet", surf);
+	const corrCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("corridorCarpet"), roughness: 0.97 }), "carpetTile", surf);
+	const roomCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("roomCarpet"), roughness: 0.97 }), "carpetTile", surf);
 	const terrazzoMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("terrazzo"), roughness: 0.2 }), "terrazzo", surf);
 	const baseboardMat = new THREE.MeshStandardMaterial({ color: albedo("baseboard"), roughness: 0.42 });
 	const alumTrimMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("aluminium"), roughness: 0.36, metalness: 0.9 }), "metal", surf);
@@ -376,15 +376,33 @@ export function buildArchitecture(
 	const ceilingGridMat = new THREE.MeshStandardMaterial({ color: albedo("ceilingGrid"), roughness: 0.38 });
 	// Emissive prismatic acrylic lenses.
 	const lightPanelMat = applySurface(
-		new THREE.MeshStandardMaterial({ color: albedo("lightLens"), emissive: 0xe6f3ee, emissiveIntensity: 1.18, roughness: 0.3 }),
+		new THREE.MeshStandardMaterial({ color: albedo("lightLens"), emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.3 }),
 		"diffuser",
 		surf,
 	);
 	const corridorLightMat = applySurface(
-		new THREE.MeshStandardMaterial({ color: albedo("lightLens"), emissive: 0xe4f1f4, emissiveIntensity: 1.24, roughness: 0.3 }),
+		new THREE.MeshStandardMaterial({ color: albedo("lightLens"), emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.3 }),
 		"diffuser",
 		surf,
 	);
+	// The traced radiance of each panel multiplies its emissive term.
+	lightPanelMat.userData.giEmitter = corridorLightMat.userData.giEmitter = true;
+	/** Emissive decor runs on mains power: `mainsGlow` holds its full brightness, and a blackout scales it. */
+	let powerLevel = 1;
+	const glow = (mat: THREE.MeshStandardMaterial, intensity: number) => {
+		mat.userData.mainsGlow = intensity;
+		mat.emissiveIntensity = intensity * powerLevel;
+	};
+	group.userData.setPowerLevel = (level: number) => {
+		powerLevel = Math.max(0, level);
+		group.traverse((o) => {
+			const mats = (o as THREE.Mesh).material;
+			for (const m of (Array.isArray(mats) ? mats : [mats]) as Array<THREE.MeshStandardMaterial | undefined>) {
+				if (!m?.isMeshStandardMaterial || m.userData.giEmitter || m.emissive.getHex() === 0) continue;
+				glow(m, (m.userData.mainsGlow as number | undefined) ?? m.emissiveIntensity);
+			}
+		});
+	};
 	const elevatorSteelMat = new THREE.MeshStandardMaterial({
 		color: 0x9aa2a4,
 		roughness: 0.26,
@@ -506,14 +524,14 @@ export function buildArchitecture(
 	const grilleMatrices: THREE.Matrix4[] = [];
 	const lensMatrices = { room: [] as THREE.Matrix4[], corridor: [] as THREE.Matrix4[] };
 	/** Every luminous lens in world space, for light sampling. The lens faces down; w is along x and d along z. */
-	const lightPanels: Array<{ x: number; y: number; z: number; w: number; d: number; kind: "room" | "corridor" }> = [];
+	const lightPanels: Array<{ x: number; y: number; z: number; w: number; d: number; kind: "room" | "corridor"; zoneId: string }> = [];
 	group.userData.lightPanels = lightPanels;
 
 	/**
 	 * Lay-in ceiling on a 0.6 m module: mineral-fibre tiles and 24 mm T-bars (both in the ceiling shader) and troffers.
 	 * Room lamps are 1.2 x 0.6 m, five modules apart along x and four along z: about a tenth of the ceiling, as in real offices. The corridor is luminous from end to end.
 	 */
-	const buildCeiling = (minX: number, maxX: number, minZ: number, maxZ: number, cy: number, kind: "room" | "corridor", grilles = false) => {
+	const buildCeiling = (minX: number, maxX: number, minZ: number, maxZ: number, cy: number, zoneId: string, kind: "room" | "corridor", grilles = false) => {
 		const w = maxX - minX, d = maxZ - minZ;
 		const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
 		const even = (v: number) => Math.max(2, Math.round(v / 1.2) * 2);
@@ -546,7 +564,7 @@ export function buildArchitecture(
 				trimDummy.scale.set(pw - 0.06, pd - 0.06, 1);
 				trimDummy.updateMatrix();
 				lensMatrices[kind].push(trimDummy.matrix.clone());
-				lightPanels.push({ x, y: cy - 0.012, z, w: pw - 0.06, d: pd - 0.06, kind });
+				lightPanels.push({ x, y: cy - 0.012, z, w: pw - 0.06, d: pd - 0.06, kind, zoneId });
 			}
 		}
 		if (!grilles) return;
@@ -560,13 +578,13 @@ export function buildArchitecture(
 
 	const { lobby, corridor } = layout;
 	const coffee = layout.coffeeRoom;
-	buildCeiling(lobby.minX, lobby.maxX, lobby.minZ, lobby.maxZ, lobby.ceilingY, "room");
-	buildCeiling(corridor.minX, corridor.maxX, corridor.minZ, corridor.maxZ, CORRIDOR_CEILING_Y, "corridor");
-	for (const r of layout.rooms) buildCeiling(r.minX, r.maxX, r.minZ, r.maxZ, ROOM_CEILING_Y, "room", true);
-	buildCeiling(boss.minX, boss.maxX, boss.minZ, boss.maxZ, boss.ceilingY, "room", true);
-	buildCeiling(weapons.minX, weapons.maxX, weapons.minZ, weapons.maxZ, weapons.ceilingY, "room");
-	for (const r of layout.conferenceRooms) buildCeiling(r.minX, r.maxX, r.minZ, r.maxZ, r.ceilingY, "room", true);
-	buildCeiling(coffee.minX, coffee.maxX, coffee.minZ, coffee.maxZ, coffee.ceilingY, "room", true);
+	buildCeiling(lobby.minX, lobby.maxX, lobby.minZ, lobby.maxZ, lobby.ceilingY, "lobby", "room");
+	buildCeiling(corridor.minX, corridor.maxX, corridor.minZ, corridor.maxZ, CORRIDOR_CEILING_Y, "corridor", "corridor");
+	for (const r of layout.rooms) buildCeiling(r.minX, r.maxX, r.minZ, r.maxZ, ROOM_CEILING_Y, r.id, "room", true);
+	buildCeiling(boss.minX, boss.maxX, boss.minZ, boss.maxZ, boss.ceilingY, "boss", "room", true);
+	buildCeiling(weapons.minX, weapons.maxX, weapons.minZ, weapons.maxZ, weapons.ceilingY, "weapons", "room");
+	for (const [i, r] of layout.conferenceRooms.entries()) buildCeiling(r.minX, r.maxX, r.minZ, r.maxZ, r.ceilingY, `conf-${i}`, "room", true);
+	buildCeiling(coffee.minX, coffee.maxX, coffee.minZ, coffee.maxZ, coffee.ceilingY, "coffee", "room", true);
 
 	const lensGeo = new THREE.PlaneGeometry(1, 1);
 	const frameGeo = trofferFrame();
@@ -696,122 +714,6 @@ export function buildArchitecture(
 	updateClockHands();
 	let lastClockSec = -1;
 
-	// 180 GPU-wrapped floating dust motes (procedural GLSL soft disc, zero texture leaks)
-	const moteCount = 180;
-	const moteOffsets = new Float32Array(moteCount * 3);
-	const moteSeeds = new Float32Array(moteCount);
-	for (let i = 0; i < moteCount; i++) {
-		moteOffsets[i * 3] = (Math.random() - 0.5) * 18;
-		moteOffsets[i * 3 + 1] = 0.5 + Math.random() * 2.4;
-		moteOffsets[i * 3 + 2] = (Math.random() - 0.5) * 18;
-		moteSeeds[i] = Math.random() * Math.PI * 2;
-	}
-	const moteGeo = new THREE.BufferGeometry();
-	moteGeo.setAttribute("position", new THREE.BufferAttribute(moteOffsets, 3));
-	moteGeo.setAttribute("aSeed", new THREE.BufferAttribute(moteSeeds, 1));
-	const moteMat = new THREE.ShaderMaterial({
-		transparent: true,
-		depthWrite: false,
-		uniforms: {
-			uTime: { value: 0 },
-			uPlayerPos: { value: new THREE.Vector3() },
-		},
-		vertexShader: /* glsl */ `
-			attribute float aSeed;
-			uniform float uTime;
-			uniform vec3 uPlayerPos;
-			varying float vAlpha;
-			void main() {
-				vec3 drift = vec3(
-					sin(uTime * 0.22 + aSeed) * 0.45,
-					sin(uTime * 0.16 + aSeed * 1.7) * 0.28,
-					cos(uTime * 0.19 + aSeed * 1.3) * 0.45
-				);
-				vec3 local = mod(position + drift - uPlayerPos + vec3(9.0, 0.0, 9.0), vec3(18.0, 2.5, 18.0)) - vec3(9.0, 0.0, 9.0);
-				vec3 worldPos = vec3(uPlayerPos.x + local.x, clamp(position.y + drift.y, 0.45, 2.75), uPlayerPos.z + local.z);
-				vec4 mv = modelViewMatrix * vec4(worldPos, 1.0);
-				float d = max(1.0, -mv.z);
-				vAlpha = smoothstep(11.0, 2.5, d) * (0.22 + 0.14 * sin(uTime * 1.1 + aSeed));
-				gl_PointSize = clamp(24.0 / d, 1.5, 5.5);
-				gl_Position = projectionMatrix * mv;
-			}
-		`,
-		fragmentShader: /* glsl */ `
-			varying float vAlpha;
-			void main() {
-				float dist = length(gl_PointCoord - vec2(0.5));
-				if (dist > 0.5) discard;
-				float soft = smoothstep(0.5, 0.08, dist);
-				gl_FragColor = vec4(0.92, 0.98, 0.95, soft * vAlpha);
-			}
-		`,
-	});
-	disposables.push(moteGeo, moteMat);
-	const dustMotes = new THREE.Points(moteGeo, moteMat);
-	dustMotes.frustumCulled = false;
-	dustMotes.name = "AmbientDustMotes";
-	group.add(dustMotes);
-
-	// --- Soft Fresnel-attenuated volumetric light shafts (Lobby, Boss lamp, Armory, Conference) ---
-	const makeLightShaft = (
-		x: number,
-		topY: number,
-		z: number,
-		height: number,
-		topR: number,
-		botR: number,
-		colorHex: number,
-		opacity: number,
-	) => {
-		const geo = new THREE.CylinderGeometry(topR, botR, height, 24, 1, true);
-		const mat = new THREE.ShaderMaterial({
-			transparent: true,
-			depthWrite: false,
-			side: THREE.DoubleSide,
-			blending: THREE.AdditiveBlending,
-			uniforms: {
-				uColor: { value: new THREE.Color(colorHex) },
-				uOpacity: { value: opacity },
-			},
-			vertexShader: /* glsl */ `
-				varying vec2 vUv;
-				varying vec3 vNormalV;
-				varying vec3 vViewPos;
-				void main() {
-					vUv = uv;
-					vec4 mv = modelViewMatrix * vec4(position, 1.0);
-					vViewPos = -mv.xyz;
-					vNormalV = normalize(normalMatrix * normal);
-					gl_Position = projectionMatrix * mv;
-				}
-			`,
-			fragmentShader: /* glsl */ `
-				uniform vec3 uColor;
-				uniform float uOpacity;
-				varying vec2 vUv;
-				varying vec3 vNormalV;
-				varying vec3 vViewPos;
-				void main() {
-					float ndv = abs(dot(normalize(vNormalV), normalize(vViewPos)));
-					float edge = pow(ndv, 1.85);
-					float vert = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
-					float fade = smoothstep(1.0, 0.12, 1.0 - vUv.y) * 0.65 + 0.35;
-					gl_FragColor = vec4(uColor, edge * vert * fade * uOpacity);
-				}
-			`,
-		});
-		disposables.push(geo, mat);
-		const cone = new THREE.Mesh(geo, mat);
-		cone.position.set(x, topY - height * 0.5, z);
-		cone.renderOrder = 2;
-		cone.raycast = () => {};
-		group.add(cone);
-	};
-	makeLightShaft(0, layout.lobby.ceilingY - 0.06, 0.45, layout.lobby.ceilingY - 0.12, 1.25, 2.75, 0xd8f3ec, 0.065);
-	makeLightShaft(layout.bossOffice.deskPos.x + 0.22, 1.12, layout.bossOffice.deskPos.z - 1.0, 0.36, 0.08, 0.42, 0x5ef2b8, 0.10);
-	makeLightShaft(layout.weaponsRoom.center.x, layout.weaponsRoom.ceilingY - 0.06, layout.weaponsRoom.center.z, layout.weaponsRoom.ceilingY - 0.15, 0.55, 2.15, 0xffd09c, 0.075);
-	makeLightShaft(layout.conferenceRoom.center.x, layout.conferenceRoom.ceilingY - 0.06, layout.conferenceRoom.center.z, layout.conferenceRoom.ceilingY - 0.18, 0.85, 2.65, 0xdaf4ee, 0.06);
-
 	// --- Instanced soft ground contact-shadow AO decals (1 draw call for the whole floor) ---
 	const contactPlacements: Array<{ x: number; z: number; sx: number; sz: number }> = [];
 	const pushContactShadow = (x: number, z: number, sx: number, sz: number) => {
@@ -879,8 +781,8 @@ export function buildArchitecture(
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
 		normalScale: new THREE.Vector2(0.35, 0.35),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
-		roughness: 0.44,
-		metalness: 0.04,
+		roughness: 0.8, // the map has a mean of 0.58, so the real value is 0.46
+		metalness: 0,
 	});
 	const coffeeChromeMat = new THREE.MeshStandardMaterial({
 		color: 0xd8dde0,
@@ -1149,9 +1051,10 @@ export function buildArchitecture(
 	const confWalnutMat = new THREE.MeshStandardMaterial({
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 3, 2),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 3, 2),
+		normalScale: new THREE.Vector2(0.3, 0.3),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 3, 2),
-		roughness: 0.38,
-		metalness: 0.04,
+		roughness: 0.78,
+		metalness: 0,
 	});
 	const laptopAlumMat = new THREE.MeshStandardMaterial({ color: 0xbac2c4, roughness: 0.28, metalness: 0.88 });
 	const laptopKeyMat = new THREE.MeshStandardMaterial({ color: 0x1e2426, roughness: 0.72 });
@@ -1434,7 +1337,7 @@ export function buildArchitecture(
 		const hex = mode === "operator" ? 0xffbe5c : mode === "agent" ? 0x5ef2c2 : 0x2e806b;
 		h.speakerRingMat.color.setHex(hex);
 		h.speakerRingMat.emissive.setHex(hex);
-		h.speakerRingMat.emissiveIntensity = mode === "idle" ? 0.6 : 2.8;
+		glow(h.speakerRingMat, mode === "idle" ? 0.6 : 2.8);
 	};
 
 	const renderDashboardOnBoard = (
@@ -2041,9 +1944,9 @@ export function buildArchitecture(
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
 		color: 0xb08f78, // oiled executive walnut, a step darker than the reception counter
-		roughness: 0.34,
-		metalness: 0.04,
-		envMapIntensity: 0.85,
+		normalScale: new THREE.Vector2(0.3, 0.3),
+		roughness: 0.7,
+		metalness: 0,
 	});
 	disposables.push(bossWalnutMat);
 	const bossDeskGroup = new THREE.Group();
@@ -2203,25 +2106,17 @@ export function buildArchitecture(
 	}
 
 	// --- Severance Armory / Weapons Room (Steel pegboard, workbench, gallery track light & 3 pickable weapons) ---
-	const benchMat = new THREE.MeshStandardMaterial({
-		color: 0x3a4245,
-		roughness: 0.34,
-		metalness: 0.86,
-		normalMap: cloneTextureRepeat(assets.textures.metal.normal, 2, 1),
-		normalScale: new THREE.Vector2(0.22, 0.22),
-	});
-	const pegMat = new THREE.MeshStandardMaterial({
-		color: 0x202728,
-		roughness: 0.68,
-		metalness: 0.45,
-	});
+	// Grey linoleum bench top, enamelled steel legs and stands, light perforated steel board behind the weapons.
+	const benchMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x6f7a74, roughness: 0.5 }), "enamel", surf);
+	const pegMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x59635e, roughness: 0.42 }), "enamel", surf);
+	const pegBoardMat = applySurface(new THREE.MeshStandardMaterial({ color: 0xc6cbc3, roughness: 0.44 }), "perforated", surf);
 	const redAccentMat = new THREE.MeshStandardMaterial({
 		color: 0xd93a49,
 		emissive: 0xff2a3c,
 		emissiveIntensity: 0.9,
 		roughness: 0.25,
 	});
-	disposables.push(benchMat, pegMat, redAccentMat);
+	disposables.push(benchMat, pegMat, pegBoardMat, redAccentMat);
 
 	const weaponsGroup = new THREE.Group();
 	weaponsGroup.name = "WeaponsRoomRack";
@@ -2238,7 +2133,7 @@ export function buildArchitecture(
 		weaponsGroup.add(leg);
 	}
 	// Vertical steel pegboard rack behind workbench
-	const pegboard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.58, 4.76), pegMat);
+	const pegboard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.58, 4.76), pegBoardMat);
 	pegboard.position.set(weapons.minX + 0.14, 1.66, 0);
 	pegboard.receiveShadow = true;
 	weaponsGroup.add(pegboard);
@@ -2373,7 +2268,7 @@ export function buildArchitecture(
 		const m = weaponRackMeshes.get(kind);
 		if (m) m.visible = visible;
 		const pm = weaponPlaqueMats.get(kind);
-		if (pm) pm.emissiveIntensity = visible ? 0.72 : 0.18;
+		if (pm) glow(pm, visible ? 0.72 : 0.18);
 	};
 
 	// Physical 3D Work Folder container on the Boss's walnut desk
@@ -2682,9 +2577,7 @@ export function buildArchitecture(
 			lastClockSec = nowSec;
 			updateClockHands();
 		}
-		// Update ambient dust motes & espresso steam wisps
-		moteMat.uniforms.uTime!.value = elapsed;
-		moteMat.uniforms.uPlayerPos!.value.copy(playerPos);
+		// Espresso steam wisps
 		steamMat.uniforms.uTime!.value = elapsed;
 		const roomMap = new Map(rooms.map((r) => [r.id, r]));
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.8);
@@ -2733,8 +2626,8 @@ export function buildArchitecture(
 			if (isAlert) {
 				dc.beaconBulb.color.setHex(0xff1e32);
 				dc.beaconBulb.emissive.setHex(0xff1e32);
-				dc.beaconBulb.emissiveIntensity = 1.8 + pulse * 3.6;
-				dc.bladeMat.emissiveIntensity = 0.92 + pulse * 0.28;
+				glow(dc.beaconBulb, 1.8 + pulse * 3.6);
+				glow(dc.bladeMat, 0.92 + pulse * 0.28);
 				alerting.push({
 					dc,
 					dist: Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z),
@@ -2743,18 +2636,18 @@ export function buildArchitecture(
 				const vacant = agentCount === 0;
 				dc.beaconBulb.color.setHex(vacant ? 0x3a4246 : 0x9aa6ad);
 				dc.beaconBulb.emissive.setHex(vacant ? 0x161a1c : 0x5c676e);
-				dc.beaconBulb.emissiveIntensity = vacant ? 0.1 : 0.45;
-				dc.bladeMat.emissiveIntensity = vacant ? 0.40 : 0.62;
+				glow(dc.beaconBulb, vacant ? 0.1 : 0.45);
+				glow(dc.bladeMat, vacant ? 0.40 : 0.62);
 			} else if (!isSpecial) {
 				dc.beaconBulb.color.setHex(0x26e88a);
 				dc.beaconBulb.emissive.setHex(0x16b868);
-				dc.beaconBulb.emissiveIntensity = 1.4;
-				dc.bladeMat.emissiveIntensity = 0.85;
+				glow(dc.beaconBulb, 1.4);
+				glow(dc.bladeMat, 0.85);
 			} else {
 				dc.beaconBulb.color.setHex(0xc9a65a);
 				dc.beaconBulb.emissive.setHex(0x8a6d30);
-				dc.beaconBulb.emissiveIntensity = 0.5;
-				dc.bladeMat.emissiveIntensity = 0.72;
+				glow(dc.beaconBulb, 0.5);
+				glow(dc.bladeMat, 0.72);
 			}
 		}
 
@@ -2794,7 +2687,7 @@ export function buildArchitecture(
 			info.subtitle.slice(0, 26),
 		);
 		dc.bladeTex.needsUpdate = true;
-		dc.bladeMat.emissiveIntensity = info.active ? 0.86 : 0.68;
+		glow(dc.bladeMat, info.active ? 0.86 : 0.68);
 	};
 
 	const dispose = () => {
