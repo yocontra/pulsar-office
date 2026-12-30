@@ -102,6 +102,8 @@ export class Wrecks {
 	private readonly deadTex = deadTexture();
 	private readonly deadMat = new THREE.MeshStandardMaterial({ map: this.deadTex, roughness: 0.22 });
 	private readonly tubeGeo = tubeGeometry();
+	/** An empty triangle: it makes the shaders ready before the first shot. */
+	private readonly warm = new THREE.BufferGeometry();
 	private readonly tubeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4 });
 	private readonly caster = new THREE.Raycaster();
 	private readonly found: THREE.Intersection[] = [];
@@ -131,7 +133,7 @@ export class Wrecks {
 			for (const [mesh, i] of f.on ?? []) { let m = this.instances.get(mesh); if (!m) this.instances.set(mesh, (m = new Map())); m.set(i, f); }
 		}
 		// Both materials are drawn once with nothing in them, so their shaders are ready.
-		const warm = new THREE.BufferGeometry();
+		const warm = this.warm;
 		for (const k of ["position", "normal", "color"]) warm.setAttribute(k, new THREE.Float32BufferAttribute(new Float32Array(9), 3));
 		warm.setAttribute("uv", new THREE.Float32BufferAttribute(new Float32Array(6), 2));
 		for (const m of [this.deadMat, this.tubeMat]) { const o = new THREE.Mesh(warm, m); o.frustumCulled = false; o.receiveShadow = true; o.raycast = () => {}; this.props.group.add(o); }
@@ -148,7 +150,7 @@ export class Wrecks {
 		for (const o of breakables.objects) if (o.broken && falls(o)) this.dropUnit(o, true);
 	}
 
-	dispose(): void { for (const d of [this.deadTex, this.deadMat, this.tubeGeo, this.tubeMat]) d.dispose(); }
+	dispose(): void { for (const d of [this.deadTex, this.deadMat, this.tubeGeo, this.tubeMat, this.warm]) d.dispose(); }
 
 	private boundsOf(mesh: THREE.Mesh): THREE.Box3 {
 		const inst = mesh as THREE.InstancedMesh;
