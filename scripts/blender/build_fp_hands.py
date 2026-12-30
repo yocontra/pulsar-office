@@ -209,9 +209,9 @@ uo = um[mask]; nail = sstep(0.35, 0.7, px[np.clip((uo[:, 1] * ih).astype(int), 0
 gx *= 1 - nail; gy *= 1 - nail
 mott = noise(p, 85, 1) * .6 + noise(p, 230, 2) * .4; pal = sstep(0.0, -0.6, n[:, 1])
 col = np.array([0.80, 0.585, 0.475]) * (1 + (mott[:, None] - .5) * [.06, .10, .11])
-col = col * (1 - pal[:, None] * [-.02, .03, .03]); bl = np.clip(blood + (mott - .5) * .35, 0, 1)[:, None]; col = col * (1 - bl * [.03, .19, .22])
-col = col * (1 - vein[:, None] * [.085, .03, .015]) * (1 - np.clip(crease, 0, 1)[:, None] * [.20, .32, .36])
-fre = sstep(.79, .84, noise(p, 300, 12)) * sstep(0, .5, n[:, 1]); col = col * (1 - fre[:, None] * [.06, .11, .13])
+col = col * (1 - pal[:, None] * [-.02, .03, .03]); bl = np.clip(blood + (mott - .5) * .35, 0, 1)[:, None]; col = col * (1 - bl * [.02, .15, .17])
+col = col * (1 - vein[:, None] * [.05, .015, .005]) * (1 - np.clip(crease, 0, 1)[:, None] * [.20, .32, .36])
+fre = sstep(.79, .84, noise(p, 300, 12)) * sstep(0, .5, n[:, 1]); col = col * (1 - fre[:, None] * [.018, .03, .035])
 ncol = np.array([.85, .635, .56]) * (1 + (mott[:, None] - .5) * .05)
 tipd = np.min([(tips[d] - p) @ FR[d][2][2] for d in "TIMRP"], axis=0); far = np.min([np.linalg.norm(p - tips[d], axis=1) for d in "TIMRP"], axis=0)
 ncol = np.where((far < 0.0052)[:, None], [.90, .845, .77], ncol); col = col * (1 - nail[:, None]) + ncol * nail[:, None]
@@ -324,17 +324,19 @@ gl["buffers"][0]["byteLength"] = len(bin_); js = json.dumps(gl, separators=(",",
 open(OUT, "wb").write(struct.pack("<III", 0x46546C67, 2, 28 + len(js) + len(bin_)) + struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(bin_), 0x004E4942) + bin_)
 
 # ---------------------------------------------------------------- measurements for the grip solver
-def radius(d, k, t0):
-    a, b_, _, _ = FR[d][k]; di, t_ = seg(P, a, b_); own = WT[:, [BONES.index(f"{d}{q}") for q in (1, 2, 3)]].sum(1) > .6
-    m_ = own & (np.abs(t_ - t0) < .18) & (di < .02); return float(np.median(di[m_])) if m_.any() else .009
 rig = {}
-for d in "TIMRP":
+for i, d in enumerate("TIMRP"):
     js = [heads[f"{d}{k}"] for k in (1, 2, 3)] + [tips[d]]
-    rig[d] = {"joints": [[round(float(v), 5) for v in j] for j in js], "radii": [round(radius(d, 0, .5), 5), round(radius(d, 1, .1), 5), round(radius(d, 2, .1), 5), round(radius(d, 2, .75), 5)]}
     # Direction of the back of the digit, from the nail.
-    near = np.linalg.norm(p - tips[d], axis=1) < .02
-    bk = norm((n[near] * nail[near, None]).sum(0)); rig[d]["back"] = [round(float(v), 4) for v in bk]
-pc = (np.abs(P[:, 0]) < .025) & (P[:, 2] < -.055) & (P[:, 2] > -.092) & (N[:, 1] < -.6) & (WT[:, 0] > .6)
+    near = np.linalg.norm(p - tips[d], axis=1) < .02; bk = norm((n[near] * nail[near, None]).sum(0))
+    own = WT[:, [BONES.index(f"{d}{q}") for q in (1, 2, 3)]].sum(1) > .6; rad = []
+    # Depth of the skin below the bones on the side that touches things.
+    for k, t0 in ((0, .6), (1, .15), (2, .15), (2, .75)):
+        a = js[k]; t_ = norm(js[k + 1] - a); up = bk if d == "T" else np.array([0, 1.0, 0]); up = norm(up - t_ * (up @ t_))
+        q = P - a; al = q @ t_; m_ = own & (np.abs(al / np.linalg.norm(js[k + 1] - a) - t0) < .2) & (N @ up < -.75) & (np.linalg.norm(q - np.outer(al, t_), axis=1) < .022)
+        rad.append(float(np.median(-(q[m_] @ up))) if m_.sum() > 2 else .0085)
+    rig[d] = {"joints": [[round(float(v), 5) for v in j] for j in js], "radii": [round(v, 5) for v in rad], "back": [round(float(v), 4) for v in bk]}
+pc = (np.abs(P[:, 0] - .005) < .022) & (P[:, 2] < -.082) & (P[:, 2] > -.1) & (N[:, 1] < -.6)
 palm = round(float(-np.median(P[pc, 1])), 5)
 open(RIG, "w").write("/** Written by scripts/blender/build_fp_hands.py: joints and skin radii of the hand model, metres, right hand space. */\nexport const HAND_RIG = " + json.dumps({"palm": palm, "digits": rig}, indent="\t") + " as const;\n")
 print("verts", len(pv), "tris", len(tri), "tex", [len(d) for d in IMG], "glb", os.path.getsize(OUT), "palm", palm); print(json.dumps(rig))

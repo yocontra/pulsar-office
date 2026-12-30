@@ -628,7 +628,7 @@ export class WeaponSystem {
 		const right = this.vb.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
 		const up = this.vc.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
 		const back = this.vd.set(0, 0, 1).applyQuaternion(this.camera.quaternion);
-		const vel = right.multiplyScalar(1.7 + Math.random() * 0.7).addScaledVector(up, 1.35 + Math.random() * 0.5).addScaledVector(back, 0.35 + Math.random() * 0.4);
+		const vel = right.multiplyScalar(2.1 + Math.random() * 0.7).addScaledVector(up, 1.35 + Math.random() * 0.5).addScaledVector(back, 0.05 + Math.random() * 0.15);
 		// The case keeps the speed of the person who fired.
 		const m = playerMotion, sideways = this.va.set(1, 0, 0).applyQuaternion(this.camera.quaternion).setY(0);
 		vel.addScaledVector(sideways, m.velRight).addScaledVector(back.setY(0).normalize(), -m.velForward);
