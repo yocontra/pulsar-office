@@ -161,6 +161,8 @@ export class SolidWorld {
 		const add = (b: AABB) => {
 			if (b.minX > x + 1.6 || b.maxX < x - 1.6 || b.minZ > z + 1.6 || b.maxZ < z - 1.6) return;
 			if ((b.maxY ?? TALL) <= feet + step || (b.minY ?? 0) > feet + 1.7) return;
+			// A jump goes over a chair; a chair on the way to a table is no wall.
+			if (feet > 0.35 && (b.maxY ?? TALL) < 1.12 && b.maxX - b.minX < 0.8 && b.maxZ - b.minZ < 0.8) return;
 			list.push(b);
 		};
 		for (const b of this.boxes) add(b);

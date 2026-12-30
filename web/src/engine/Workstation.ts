@@ -671,6 +671,7 @@ export function buildWorkstations(
 			inst.receiveShadow = part.receiveShadow;
 			inst.frustumCulled = false;
 			inst.name = `InstChair_${part.name}`;
+			inst.userData.walkThrough = true; // it rolls: the engine tells the player where it is
 			chairInstParts.push({ mesh: inst, localMatrix: part.localMatrix });
 			group.add(inst);
 			disposables.push(inst);

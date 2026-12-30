@@ -19,6 +19,8 @@ const TURN_RESPONSE = 8.5;
 const STOP_RESPONSE = 1;
 const STOP_FRICTION = 12;
 const AIR_RESPONSE = 2.2;
+/** From a standstill at the edge of a table a jump must get over it, so a slow body steers more. */
+const airResponse = (s: { vx: number; vz: number }) => AIR_RESPONSE + 12 * Math.max(0, 1 - Math.hypot(s.vx, s.vz) / 2.2);
 /** Longest move between two collision tests; far below the player radius, so no wall can be skipped. */
 const MAX_STEP = 0.1;
 
@@ -80,8 +82,8 @@ export function stepLocomotion(s: LocomotionState, i: MoveIntent, dt: number, ra
 			const v = Math.hypot(s.vx, s.vz);
 			const ux = moving ? tx / speed : v > 0 ? s.vx / v : 1, uz = moving ? tz / speed : v > 0 ? s.vz / v : 0;
 			const along = s.vx * ux + s.vz * uz, cross = s.vz * ux - s.vx * uz, goal = moving ? speed : along;
-			const kA = !i.grounded ? AIR_RESPONSE : along > goal + 0.15 ? EASE_RESPONSE : along < 0 ? WALK_RESPONSE : canSprint(i) ? SPRINT_RESPONSE : WALK_RESPONSE;
-			const kC = i.grounded ? TURN_RESPONSE : AIR_RESPONSE;
+			const kA = !i.grounded ? airResponse(s) : along > goal + 0.15 ? EASE_RESPONSE : along < 0 ? WALK_RESPONSE : canSprint(i) ? SPRINT_RESPONSE : WALK_RESPONSE;
+			const kC = i.grounded ? TURN_RESPONSE : airResponse(s);
 			const eA = Math.exp(-kA * h), eC = Math.exp(-kC * h);
 			const dA = goal * h + ((along - goal) * (1 - eA)) / kA, dC = (cross * (1 - eC)) / kC;
 			const vA = goal + (along - goal) * eA, vC = cross * eC;

@@ -1584,6 +1584,11 @@ export class OfficeEngine {
 			if (d > 2.5 || d < 0.34 || p.locomotion === "dying") continue;
 			list.push({ minX: p.x - 0.12, maxX: p.x + 0.12, minZ: p.z - 0.12, maxZ: p.z + 0.12, label: "person" });
 		}
+		for (const d of this.layout?.desksByKey.values() ?? []) {
+			const c = this.workstations?.chairAt(d.key);
+			if (!c || Math.abs(c.x - x) > 2 || Math.abs(c.z - z) > 2 || Math.hypot(c.x - x, c.z - z) < 0.4) continue;
+			list.push({ minX: c.x - 0.16, maxX: c.x + 0.16, minZ: c.z - 0.16, maxZ: c.z + 0.16, maxY: 0.95, label: "chair" });
+		}
 	}
 
 	private dimEmergencyLens(id: string): void {
