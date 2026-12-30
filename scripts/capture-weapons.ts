@@ -34,6 +34,8 @@ const SHOTS: Record<string, Shot> = {
 	"saw-swing": { weapon: "saw", steps: [40, "fire", 3, "@a", 3, "@b", 3, "@c", 4, "@d"] },
 	"strip-saw": { weapon: "saw", view: "room", steps: strip("fire", 18, 1) },
 	"strip-bat": { weapon: "bat", view: "room", steps: strip("heavy", 30, 1) },
+	// Twelve shots empty the magazine; the slide stays open and the reload starts by itself.
+	"strip-empty": { weapon: "gun", view: "room", steps: [40, ...Array.from({ length: 11 }, () => ["fire", 14]).flat(), ...strip("fire", 28, 3).slice(1)] },
 	"strip-reload": { weapon: "gun", view: "room", steps: strip("reload", 28, 3) },
 	"wall-shot": { weapon: "gun", view: "wallfar", steps: [40, "fire", 1, "@a", 4, "@b", 10, "@c", 30, "@d", "fire", 90, "@e"] },
 	"wall-swing": { weapon: "bat", view: "wall", steps: [40, "heavy", 13, "@a", 3, "@b", 6, "@c"] },
