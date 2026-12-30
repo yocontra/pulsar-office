@@ -6,7 +6,7 @@ import { planStep } from "../web/src/engine/audio/foley.ts";
 import { lightPanelPositions, nearestPoints } from "../web/src/engine/audio/lightPanels.ts";
 import { computePropagation, countWalls, occlusionFor, OPEN_LOWPASS_HZ } from "../web/src/engine/audio/propagation.ts";
 import { makeRng, pickVariant } from "../web/src/engine/audio/rng.ts";
-import { ballastLoop, footstep, hvacLoop, impact, type FloorSurface, type PropMaterial } from "../web/src/engine/audio/synth.ts";
+import { AIR_LOOP_SEC, airLoopSteps, ballastLoop, compressorLoop, distantLife, footstep, impact, type FloorSurface, type PropMaterial } from "../web/src/engine/audio/synth.ts";
 import { VoicePool, type Voice } from "../web/src/engine/audio/voices.ts";
 
 const SR = 48000;
@@ -39,7 +39,7 @@ describe("room acoustics", () => {
 
 	it("matches a Sabine sum done by hand", () => {
 		const s = makeSpace("wing", 10, 3.25, 10), a = 100 * ABSORPTION.carpet[3]
-			+ 100 * (ABSORPTION.mineralCeiling[3] * (1 - s.lightFraction) + ABSORPTION.glass[3] * s.lightFraction) + 130 * ABSORPTION.paintedPanel[3] + 10 * ABSORPTION.upholstery[3];
+			+ 100 * (ABSORPTION.mineralCeiling[3] * (1 - s.lightFraction) + ABSORPTION.glass[3] * s.lightFraction) + 130 * ABSORPTION.paintedPanel[3] + 24 * ABSORPTION.upholstery[3];
 		expect(sabineRt60(s)[3]).toBeCloseTo((0.161 * 325) / (a + 4 * 0.0011 * 325), 3);
 	});
 
@@ -153,8 +153,26 @@ describe("synthesis", () => {
 		expect(tile).toBeGreaterThan(terrazzo * 1.15);
 	});
 
+	it("gives a metal hit no note: the ring has no strong partial, and the variants do not share one", () => {
+		// The strongest 1/24-octave line between 60 and 360 ms, against the sum of all of them.
+		const peak = (x: Float32Array) => {
+			let best = 0, at = 0, sum = 0;
+			for (let f = 200; f < 8000; f *= 2 ** (1 / 24)) {
+				let re = 0, im = 0;
+				for (let i = Math.floor(SR * 0.06); i < Math.min(x.length, SR * 0.36); i++) { const p = (2 * Math.PI * f * i) / SR; re += x[i]! * Math.cos(p); im += x[i]! * Math.sin(p); }
+				const e = re * re + im * im;
+				sum += e;
+				if (e > best) { best = e; at = f; }
+			}
+			return { at, share: best / sum };
+		};
+		const hits = [0, 1, 2, 3].map((i) => peak(impact("metal", SR, 3000 + i * 31)));
+		for (const h of hits) expect(h.share).toBeLessThan(0.45);
+		expect(new Set(hits.map((h) => Math.round(h.at))).size).toBeGreaterThan(2);
+	});
+
 	it("starts and ends each one-shot at zero and keeps it below full scale", () => {
-		const all = [...(["carpet", "terrazzo", "tile"] as const).map((s) => footstep(s, "toe", SR, 3)), ...(["ceramic", "paper", "plastic", "metal", "wood", "glass"] as PropMaterial[]).map((m) => impact(m, SR, 3))];
+		const all = [...(["carpet", "terrazzo", "tile"] as const).map((s) => footstep(s, "toe", SR, 3)), ...(["ceramic", "paper", "plastic", "metal", "wood", "glass"] as PropMaterial[]).map((m) => impact(m, SR, 3)), ...(["door", "cough", "phone", "capsule", "chair"] as const).map((k) => distantLife(k, SR, 3))];
 		for (const x of all) {
 			expect(Math.abs(x[0]!)).toBeLessThan(0.01);
 			expect(Math.abs(x[x.length - 1]!)).toBeLessThan(0.01);
@@ -162,8 +180,14 @@ describe("synthesis", () => {
 		}
 	});
 
-	it("loops without a step at the seam", () => {
-		for (const x of [hvacLoop(SR), ballastLoop(SR, 1)]) {
+	it("loops without a step at the seam, and the air does not repeat for 20 s", () => {
+		const it = airLoopSteps(SR);
+		let step = it.next();
+		while (!step.done) step = it.next();
+		const air = step.value;
+		expect(AIR_LOOP_SEC).toBeGreaterThanOrEqual(20);
+		expect(air.length).toBe(SR * AIR_LOOP_SEC);
+		for (const x of [air, ballastLoop(SR, 1), compressorLoop(SR)]) {
 			let max = 0;
 			for (let i = 1; i < x.length; i++) max = Math.max(max, Math.abs(x[i]! - x[i - 1]!));
 			expect(Math.abs(x[0]! - x[x.length - 1]!)).toBeLessThanOrEqual(max);

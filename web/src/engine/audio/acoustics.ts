@@ -16,6 +16,8 @@ export const ABSORPTION = {
 	carpet: [0.03, 0.09, 0.25, 0.31, 0.33, 0.44],
 	/** Mineral wool tiles, 180 mm airspace */
 	mineralCeiling: [0.42, 0.72, 0.83, 0.88, 0.89, 0.8],
+	/** Plasterboard ceiling with a third of it in mineral wool tiles: area mean of those two rows */
+	plasterBaffle: [0.34, 0.32, 0.33, 0.33, 0.34, 0.3],
 	/** Plasterboard on frame, 100 mm airspace */
 	paintedPanel: [0.3, 0.12, 0.08, 0.06, 0.06, 0.05],
 	/** Smooth marble or terrazzo slabs */
@@ -50,6 +52,10 @@ export interface AcousticSpace {
 	glassFraction: number;
 	/** Upholstered area in m2 (chairs, screens). */
 	upholstery: number;
+	/** Top of the last band (Hz): soft rooms take the air away, polished stone keeps it. */
+	topHz: number;
+	/** Level of the slap between the two long walls, 0 for rooms where furniture breaks it up. */
+	flutter: number;
 	/** 1 = furniture mixes the field fully (Sabine holds). 0 = bare box (absorption acts per wall pair). */
 	diffusion: number;
 }
@@ -57,13 +63,13 @@ export interface AcousticSpace {
 const LIT_CELL = 0.86 * 0.86;
 
 const FINISH: Record<SpaceKind, Omit<AcousticSpace, "kind" | "width" | "height" | "depth" | "upholstery"> & { upholsteryPerM2: number }> = {
-	wing: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0, diffusion: 0.9, upholsteryPerM2: 0.1 },
-	coffee: { floor: "tile", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0, diffusion: 0.6, upholsteryPerM2: 0.03 },
-	hall: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL, walls: "paintedPanel", glassFraction: 0, diffusion: 0.15, upholsteryPerM2: 0 },
-	lobby: { floor: "terrazzo", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0.1, diffusion: 0.1, upholsteryPerM2: 0.01 },
-	boss: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "woodPanel", glassFraction: 0, diffusion: 0.85, upholsteryPerM2: 0.08 },
-	conf: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0.15, diffusion: 0.8, upholsteryPerM2: 0.12 },
-	weapons: { floor: "tile", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0.05, diffusion: 0.35, upholsteryPerM2: 0 },
+	wing: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0, diffusion: 0.9, topHz: 6000, flutter: 0, upholsteryPerM2: 0.24 },
+	coffee: { floor: "tile", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0, diffusion: 0.6, topHz: 10000, flutter: 0, upholsteryPerM2: 0.03 },
+	hall: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL, walls: "paintedPanel", glassFraction: 0, diffusion: 0.15, topHz: 8500, flutter: 0.8, upholsteryPerM2: 0 },
+	lobby: { floor: "terrazzo", ceiling: "plasterBaffle", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0.1, diffusion: 0.1, topHz: 14000, flutter: 0.15, upholsteryPerM2: 0.01 },
+	boss: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "woodPanel", glassFraction: 0, diffusion: 0.85, topHz: 5500, flutter: 0, upholsteryPerM2: 0.08 },
+	conf: { floor: "carpet", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0.15, diffusion: 0.8, topHz: 6500, flutter: 0, upholsteryPerM2: 0.12 },
+	weapons: { floor: "tile", ceiling: "mineralCeiling", lightFraction: LIT_CELL / 4, walls: "paintedPanel", glassFraction: 0.05, diffusion: 0.35, topHz: 12000, flutter: 0.35, upholsteryPerM2: 0 },
 };
 
 /** Sizes that are used until the game supplies the real layout. */
@@ -216,6 +222,15 @@ export function* impulseResponseSteps(s: AcousticSpace, sampleRate: number): Gen
 			const g = rW ** im.nw * rF ** im.nf * rC ** im.nc * Math.exp(-0.5 * AIR_M[band]! * im.t * SPEED_OF_SOUND);
 			put(tmpL, im.t + im.itd, g * im.gl); put(tmpR, im.t - im.itd, g * im.gr);
 		}
+		// Two bare parallel walls throw the sound from side to side: a train of slaps, one ear and then the other.
+		if (s.flutter > 0) {
+			const across = Math.min(s.width, s.depth), trip = across / SPEED_OF_SOUND;
+			for (let n = 2; n * trip < len / sampleRate; n++) {
+				const g = (s.flutter * 0.42 * (rW * 0.965) ** n) / Math.sqrt(n * across);
+				if (g < 1e-4) break;
+				put(tmpL, n * trip, n & 1 ? g : g * 0.35); put(tmpR, n * trip, n & 1 ? g * 0.35 : g);
+			}
+		}
 		const k = Math.exp(-6.9078 / (rt[band]! * sampleRate));
 		let env = sigma0 * k ** mixAt;
 		for (let i = mixAt; i < len; i++) {
@@ -232,7 +247,7 @@ export function* impulseResponseSteps(s: AcousticSpace, sampleRate: number): Gen
 				for (let i = 0; i < len; i++) out[i] = out[i]! - low[i]!;
 			}
 			if (band < 5) lowpass2(src, BAND_HZ[band]! * Math.SQRT2, sampleRate);
-			else lowpass2(src, 9000, sampleRate); // air and soft furniture above the last measured band
+			else lowpass2(src, s.topHz, sampleRate); // air and soft furniture above the last measured band
 			for (let i = 0; i < len; i++) out[i] = out[i]! + src[i]!;
 		}
 		yield;

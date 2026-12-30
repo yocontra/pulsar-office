@@ -14,12 +14,13 @@ export interface Propagation {
 }
 
 export const OPEN_LOWPASS_HZ = 20000;
-const MIN_LOWPASS_HZ = 320;
+const MIN_LOWPASS_HZ = 260;
 
 /**
  * Loss from the geometry. The barrier formula of Maekawa gives the insertion loss 10 log10(1 + 20 N), where
  * N = 2 detour / wavelength (the usual 3 is 1 here, so there is no step at the shadow edge). The level is taken at
- * 250 Hz and the filter at the frequency that loses 6 dB more. Each further wall is one more room boundary that
+ * 250 Hz and the filter just below the frequency that loses 6 dB more, because
+ * the frame and the carpet at the door take some of the top too. Each further wall is one more room boundary that
  * keeps energy back. Both results fall monotonically with walls and with detour.
  */
 export function occlusionFor(walls: number, detour: number): { directGain: number; lowpassHz: number } {
@@ -27,10 +28,10 @@ export function occlusionFor(walls: number, detour: number): { directGain: numbe
 	const k = 40 / 343, d = Math.max(0, detour);
 	const atRef = 1 + k * d * 250;
 	const extra = walls - 1;
-	const cut = d < 1e-4 ? OPEN_LOWPASS_HZ : (1.7 * (4 * atRef - 1)) / (k * d);
+	const cut = d < 1e-4 ? OPEN_LOWPASS_HZ : (0.95 * (4 * atRef - 1)) / (k * d);
 	return {
-		directGain: Math.max(0.02, atRef ** -0.5 * 0.8 ** extra),
-		lowpassHz: Math.max(MIN_LOWPASS_HZ, Math.min(OPEN_LOWPASS_HZ, cut) * 0.82 ** extra),
+		directGain: Math.max(0.02, atRef ** -0.5 * 0.7 ** extra),
+		lowpassHz: Math.max(MIN_LOWPASS_HZ, Math.min(OPEN_LOWPASS_HZ, cut) * 0.72 ** extra),
 	};
 }
 
