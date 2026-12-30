@@ -155,9 +155,12 @@ class Clips:
             "SeatedTyping": self.seated_typing,
             "SeatedIdle": self.seated_idle,
             "SeatedAlertWave": self.seated_alert_wave,
+            "SeatedTalking": self.seated_talking,
             "WalkCarryFolder": self.walk_carry_folder,
             "SprintCarryFolder": self.sprint_carry_folder,
             "StandAtBossDesk": self.stand_at_boss_desk,
+            "StandTalking": self.stand_talking,
+            "StandCoffeeHold": self.stand_coffee_hold,
         }
         self.table = {name: (solvers[name], frames) for name, frames in specs.CLIP_FRAMES.items()}
         self.walk_stride = specs.WALK_SPEED * t_walk
@@ -205,41 +208,113 @@ class Clips:
     def seated_typing(self, t):
         c, p = self.ctx, Pose(self.rig)
         breath = wave(t, 1)
-        pz = 0.025
-        p.set_root(C(0.002 * wave(t, 1, 0.2), c.seat_pelvis_h + 0.0015 * breath, pz), pitch(5.0))
-        scan = wave(t, 1, 0.1)
+        read_pause = bump(t, 0.54, 0.085)  # brief screen-read pause between bursts
+        enter_reach = bump(t, 0.43, 0.045)  # right pinky/hand crisp reach to Enter key
+        space_tap = bump(t, 0.24, 0.032) + bump(t, 0.76, 0.032)
+        active = 1.0 - 0.88 * read_pause
+        pz = 0.025 - 0.005 * read_pause
+        scan = wave(t, 1, 0.08) + 0.45 * bump(t, 0.56, 0.09)
+        p.set_root(C(0.003 * wave(t, 1, 0.2), c.seat_pelvis_h + 0.0018 * breath, pz), pitch(5.5 - 1.6 * read_pause))
         self._torso(
             p,
-            spine1=pitch(4.0 + 0.7 * breath) @ yaw(0.8 * scan),
-            spine2=pitch(3.0 + 0.9 * breath),
-            neck=pitch(2.0) @ yaw(2.0 * scan),
-            head=pitch(5.0 + 1.2 * wave(t, 2, 0.3)) @ yaw(3.5 * wave(t, 1, 0.02)) @ roll(1.0 * wave(t, 1, 0.4)),
+            spine1=pitch(4.2 - 1.4 * read_pause + 0.8 * breath) @ yaw(1.1 * scan),
+            spine2=pitch(3.2 - 0.9 * read_pause + 1.0 * breath) @ roll(0.7 * wave(t, 1, 0.35)),
+            neck=pitch(2.2 - 1.2 * read_pause) @ yaw(2.6 * scan),
+            head=pitch(5.2 - 2.6 * read_pause + 1.2 * wave(t, 2, 0.3))
+            @ yaw(4.8 * wave(t, 1, 0.02) + 3.2 * bump(t, 0.55, 0.08))
+            @ roll(1.4 * wave(t, 1, 0.4) - 1.2 * read_pause),
         )
         for s, sign in SIDES:
-            p.rot(B(s, "Clavicle"), roll(-sign * (1.5 + 0.8 * breath)) @ yaw(sign * 5.0))
-        self._seated_legs(p, pz, fwd=(0.03, -0.015), out=(0.012, 0.0), toe_out=(6.0, 2.0))
+            shrug = 1.5 + 0.9 * breath + (1.6 * enter_reach if s == "R" else 0.0) - 0.8 * read_pause
+            p.rot(B(s, "Clavicle"), roll(-sign * shrug) @ yaw(sign * (5.2 - 1.5 * read_pause)))
+        self._seated_legs(p, pz, fwd=(0.035, -0.018), out=(0.014, 0.004), toe_out=(6.5, 2.5))
 
         key_y = specs.DESK_TOP_Y + specs.KEY_HOME_ROW_TOP_Y
         key_z = specs.SEAT_TO_TERMINAL - specs.KEY_HOME_ROW_Z
-        # Asymmetric cadences (whole cycles per loop): each hand travels over its half of the keys.
-        travel = {"L": (wave(t, 2, 0.10), wave(t, 3, 0.35)), "R": (wave(t, 3, 0.55), wave(t, 2, 0.80))}
-        taps = {"L": (11, 0.0), "R": (13, 0.37)}
+        # Asymmetric keyboard zone travel (whole cycles per 5s loop): real lateral sweeps + depth shifts
+        travel = {
+            "L": (0.026 * wave(t, 2, 0.10) + 0.010 * wave(t, 5, 0.25), 0.015 * wave(t, 3, 0.35)),
+            "R": (0.028 * wave(t, 3, 0.55) + 0.012 * wave(t, 4, 0.12), 0.016 * wave(t, 2, 0.80)),
+        }
+        taps = {"L": (13, 0.0), "R": (16, 0.33)}
         for s, sign in SIDES:
             tx, tz = travel[s]
             cyc, ph = taps[s]
-            tap = max(0.0, wave(t, cyc, ph)) ** 2
+            tap = (max(0.0, wave(t, cyc, ph)) ** 2) * active
+            reach_x = -0.044 * enter_reach if s == "R" else 0.0
+            reach_z = -0.016 * enter_reach if s == "R" else 0.0
             wrist = C(
-                sign * 0.118 + 0.014 * tx,
-                key_y + 0.052 + 0.004 * tap + 0.002 * wave(t, cyc, ph + 0.2),
-                key_z - 0.135 + 0.010 * tz,
+                sign * 0.118 + tx * active + reach_x,
+                key_y + 0.050 + 0.007 * tap + 0.003 * wave(t, cyc, ph + 0.2) * active - 0.010 * read_pause,
+                key_z - 0.135 + tz * active + reach_z - 0.014 * read_pause,
             )
-            self._arm(p, s, wrist, C(sign * 0.75, -1.0, -0.55), "typing-arm")
-            self._hand(p, s, C(-sign * 0.12 + 0.05 * tx, -0.30 - 0.05 * tap, 1.0), C(0.0, -1.0, -0.24))
+            self._arm(p, s, wrist, C(sign * 0.78, -1.0, -0.52), "typing-arm")
+            pron = -0.14 * sign + 0.09 * wave(t, 3 if s == "L" else 2, 0.18) * active
+            self._hand(p, s, C(pron, -0.28 - 0.07 * tap + 0.05 * read_pause, 1.0), C(0.04 * sign, -1.0, -0.22))
             curls = []
             for k in range(1, 5):
-                strike = max(0.0, wave(t, cyc, ph + 0.21 * k + (0.13 if s == "R" else 0.0))) ** 3
-                curls.append(24.0 + 3.0 * k + 15.0 * strike)
-            self._fingers(p, s, curls, thumb=10.0)
+                w_val = wave(t, cyc, ph + 0.23 * k + (0.14 if s == "R" else 0.0))
+                strike = (max(0.0, w_val) ** 3) * active
+                lift = (max(0.0, -w_val) ** 2) * active
+                extra = 12.0 * enter_reach if (s == "R" and k == 4) else 0.0
+                curls.append(22.0 + 3.0 * k + 18.0 * strike - 6.0 * lift - 4.0 * read_pause + extra)
+            thumb = 10.0 + (12.0 * space_tap if s == "R" else 5.0 * space_tap)
+            self._fingers(p, s, curls, thumb=thumb)
+        return p
+
+    def seated_talking(self, t):
+        """Expressive seated conversational clip: engaged lean, open-palm beat gestures, natural nods."""
+        c, p = self.ctx, Pose(self.rig)
+        breath = wave(t, 1)
+        beat_r = 0.5 + 0.5 * wave(t, 2, 0.05)
+        beat_l = 0.5 + 0.5 * wave(t, 2, 0.55)
+        emph = bump(t, 0.34, 0.14) + 0.8 * bump(t, 0.78, 0.13)
+        pz = 0.028
+        p.set_root(C(0.005 * wave(t, 1, 0.15), c.seat_pelvis_h + 0.002 * breath, pz), pitch(6.0 + 1.4 * emph))
+        self._torso(
+            p,
+            spine1=pitch(3.2 + 1.4 * emph + 0.8 * breath) @ yaw(2.6 * wave(t, 1, 0.2)) @ roll(1.2 * wave(t, 1, 0.6)),
+            spine2=pitch(1.8 + 0.9 * breath) @ yaw(2.0 * wave(t, 2, 0.1)),
+            neck=pitch(-1.8) @ yaw(-1.6 * wave(t, 1, 0.15)),
+            head=pitch(-2.8 + 3.8 * wave(t, 3, 0.12) * (0.45 + 0.55 * emph))
+            @ yaw(4.5 * wave(t, 1, 0.32))
+            @ roll(2.8 * wave(t, 2, 0.42)),
+        )
+        for s, sign in SIDES:
+            b = beat_r if s == "R" else beat_l
+            p.rot(B(s, "Clavicle"), roll(-sign * (2.0 + 1.8 * b)) @ yaw(sign * 4.5))
+        self._seated_legs(p, pz, fwd=(0.04, -0.02), out=(0.015, 0.018), toe_out=(7.0, 4.0))
+
+        desk_edge = specs.SEAT_TO_TERMINAL - (specs.DESK_HALF - specs.TERMINAL_FROM_CENTER)
+        wr = C(
+            -0.19 - 0.035 * beat_r - 0.025 * emph,
+            specs.DESK_TOP_Y + 0.145 + 0.068 * beat_r + 0.042 * emph,
+            desk_edge + 0.04 + 0.065 * beat_r,
+        )
+        self._arm(p, "R", wr, C(-0.85, -0.85, -0.45), "talk-arm-R")
+        self._hand(
+            p,
+            "R",
+            C(0.18 + 0.18 * beat_r, 0.24 + 0.26 * emph, 0.88),
+            C(0.62, 0.55 + 0.2 * beat_r, 0.25),
+            twist=0.58,
+        )
+        self._fingers(p, "R", (6.0 + 8.0 * (1.0 - beat_r), 4.0 + 6.0 * (1.0 - beat_r), 8.0 + 7.0 * (1.0 - beat_r), 12.0 + 8.0 * (1.0 - beat_r)), thumb=-4.0)
+
+        wl = C(
+            0.20 + 0.028 * beat_l,
+            specs.DESK_TOP_Y + 0.095 + 0.052 * beat_l + 0.022 * emph,
+            desk_edge + 0.05 + 0.045 * beat_l,
+        )
+        self._arm(p, "L", wl, C(0.86, -0.88, -0.46), "talk-arm-L")
+        self._hand(
+            p,
+            "L",
+            C(-0.34 - 0.14 * beat_l, 0.14 + 0.20 * beat_l, 0.85),
+            C(-0.48, 0.45, 0.28),
+            twist=0.52,
+        )
+        self._fingers(p, "L", (10.0 + 7.0 * (1.0 - beat_l), 8.0 + 6.0 * (1.0 - beat_l), 12.0 + 6.0 * (1.0 - beat_l), 16.0 + 6.0 * (1.0 - beat_l)), thumb=-2.0)
         return p
 
     def seated_idle(self, t):
@@ -589,4 +664,108 @@ class Clips:
             self._arm(p, s, wrist, dp @ C(sign * 1.0, -0.25, -0.55), "clasp-arm")
             self._hand(p, s, dp @ C(-sign * 0.88, -0.44, 0.02 + over), dp @ C(0.0, 0.10, -1.0))
             self._fingers(p, s, (22.0, 26.0, 28.0, 30.0), thumb=4.0)
+        return p
+
+    def _stand_grounded_base(self, p, lateral, d_pelvis, breath, shift):
+        """Planted-sole stance helper shared by standing idle, talking, and coffee hold clips."""
+        c = self.ctx
+        p.set_root(C(lateral, 0.0, 0.004 * shift), d_pelvis)
+        bounds = []
+        ankles = {}
+        for s, sign in SIDES:
+            a0 = c.ankle0[s]
+            ankles[s] = Vector((a0.x * 0.86 + (0.0 if s == "L" else -0.012), a0.y + (0.0 if s == "L" else -0.032), a0.z))
+            hip = p.pos(B(s, "Thigh"))
+            horiz = math.hypot(ankles[s].x - hip.x, ankles[s].y - hip.y)
+            limit = c.leg_len(9.0 if s == "L" else 13.0)
+            bounds.append(ankles[s].z - hip.z + math.sqrt(limit * limit - horiz * horiz))
+        p.set_root(C(lateral, softmin(bounds, 0.004) + 0.0014 * breath, 0.004 * shift), d_pelvis)
+        for s, sign in SIDES:
+            self._leg(p, s, ankles[s], C(sign * 0.10, 0.0, 1.0), "stand-leg")
+            p.set_abs(B(s, "Foot"), yaw(sign * (2.5 if s == "L" else 7.5)))
+
+    def stand_talking(self, t):
+        """Standing talk: left hand gestures expressively; right hand holds steady at mid-torso (mug-safe!)."""
+        c, p = self.ctx, Pose(self.rig)
+        breath = wave(t, 1)
+        shift = wave(t, 1, 0.25)
+        beat = 0.5 + 0.5 * wave(t, 2, 0.10)
+        emph = bump(t, 0.36, 0.13) + 0.7 * bump(t, 0.76, 0.12)
+        d_pelvis = roll(-1.4 - 0.8 * shift) @ yaw(2.5 + 2.0 * shift) @ pitch(1.0)
+        self._stand_grounded_base(p, 0.020 + 0.010 * shift, d_pelvis, breath, shift)
+        self._torso(
+            p,
+            spine1=roll(1.2 + 0.6 * shift) @ pitch(0.8 + 0.9 * breath + 1.0 * emph) @ yaw(2.5 * wave(t, 1, 0.15)),
+            spine2=roll(0.6) @ pitch(-0.6 + 1.0 * breath) @ yaw(2.2 * wave(t, 2, 0.05)),
+            neck=pitch(-0.5) @ yaw(-1.8 * wave(t, 1, 0.2)),
+            head=pitch(-1.0 + 4.2 * wave(t, 3, 0.1) * (0.4 + 0.6 * emph))
+            @ yaw(4.2 * wave(t, 1, 0.35))
+            @ roll(2.6 * wave(t, 2, 0.45)),
+        )
+        chest = p.pos("Bip01 Spine2")
+        dc = p.D("Bip01 Spine2")
+        p.rot(B("R", "Clavicle"), roll(1.2 + 0.9 * breath) @ yaw(-4.0))
+        mug_rest = chest + dc @ C(-0.145, -0.145 + 0.018 * beat, c.chest_front + 0.185)
+        self._arm(p, "R", mug_rest, dc @ C(-0.88, -0.68, -0.35), "stand-hold-R")
+        self._hand(p, "R", dc @ C(0.18, 0.04, 0.96), dc @ C(0.95, 0.05, 0.0), twist=0.5)
+        self._fingers(p, "R", (54.0, 62.0, 66.0, 68.0), thumb=30.0)
+
+        p.rot(B("L", "Clavicle"), roll(-1.8 - 1.8 * beat) @ yaw(4.5))
+        wl = chest + dc @ C(
+            0.22 + 0.055 * beat + 0.025 * emph,
+            -0.065 + 0.095 * beat + 0.045 * emph,
+            c.chest_front + 0.20 + 0.055 * beat,
+        )
+        self._arm(p, "L", wl, dc @ C(0.86, -0.78, -0.45), "stand-talk-L")
+        self._hand(
+            p,
+            "L",
+            dc @ C(-0.22 - 0.14 * beat, 0.18 + 0.24 * emph, 0.88),
+            dc @ C(-0.55, 0.50 + 0.2 * beat, 0.25),
+            twist=0.55,
+        )
+        self._fingers(p, "L", (8.0 + 9.0 * (1.0 - beat), 5.0 + 8.0 * (1.0 - beat), 9.0 + 8.0 * (1.0 - beat), 14.0 + 8.0 * (1.0 - beat)), thumb=-4.0)
+        return p
+
+    def stand_coffee_hold(self, t):
+        """Relaxed Coffee Room hold: fingers curled around mug handle + smooth raise-to-mouth sip arc."""
+        c, p = self.ctx, Pose(self.rig)
+        breath = wave(t, 2)
+        shift = wave(t, 1)
+        sip_raise = bump(t, 0.66, 0.14)
+        sip_tilt = bump(t, 0.66, 0.075)
+        d_pelvis = roll(-1.5 - 0.7 * shift) @ yaw(2.8 + 1.5 * shift) @ pitch(1.0)
+        self._stand_grounded_base(p, 0.022 + 0.008 * shift, d_pelvis, breath, shift)
+        self._torso(
+            p,
+            spine1=roll(1.4 + 0.5 * shift) @ pitch(0.5 + 0.8 * breath - 0.8 * sip_raise) @ yaw(1.8),
+            spine2=roll(0.6) @ pitch(-0.8 + 0.9 * breath - 0.6 * sip_raise) @ yaw(1.4),
+            neck=pitch(1.0 + 3.0 * sip_tilt) @ yaw(-2.2),
+            head=pitch(2.0 + 8.5 * sip_tilt - 2.0 * sip_raise) @ yaw(-3.0 + 2.0 * wave(t, 1, 0.4)) @ roll(-1.2 * shift),
+        )
+        chest = p.pos("Bip01 Spine2")
+        dc = p.D("Bip01 Spine2")
+        head = p.pos("Bip01 Head")
+
+        p.rot(B("R", "Clavicle"), roll(1.4 + 1.0 * breath + 2.8 * sip_raise) @ yaw(-4.5))
+        rest_pos = chest + dc @ C(-0.145, -0.140 + 0.004 * breath, c.chest_front + 0.180)
+        sip_pos = head + dc @ C(-0.040, -0.015, c.chest_front + 0.115)
+        wrist_r = rest_pos.lerp(sip_pos, sip_raise)
+        self._arm(p, "R", wrist_r, dc @ C(-0.88, -0.62 + 0.25 * sip_raise, -0.35), "coffee-arm-R")
+        self._hand(
+            p,
+            "R",
+            dc @ C(0.18 - 0.08 * sip_tilt, 0.04 + 0.42 * sip_tilt, 0.96 - 0.18 * sip_tilt),
+            dc @ C(0.95, 0.06 + 0.18 * sip_tilt, -0.10 * sip_tilt),
+            twist=0.52,
+        )
+        self._fingers(p, "R", (56.0, 64.0, 68.0, 70.0), thumb=32.0)
+
+        p.rot(B("L", "Clavicle"), roll(-1.0 - 0.8 * breath) @ yaw(2.5))
+        pelvis = p.pos("Bip01 Pelvis")
+        dp = p.D("Bip01 Spine1")
+        wl = pelvis + dp @ C(0.215 + 0.008 * shift, 0.04 + 0.004 * breath, 0.045)
+        self._arm(p, "L", wl, dp @ C(0.95, -0.35, -0.50), "coffee-arm-L")
+        self._hand(p, "L", dp @ C(0.12, -0.94, 0.25), dp @ C(-0.95, -0.12, 0.0), twist=0.5)
+        self._fingers(p, "L", (16.0, 20.0, 24.0, 28.0), thumb=8.0)
         return p

@@ -37,6 +37,8 @@ declare global {
 	interface Window {
 		__PULSAR_OFFICE_DEBUG__?: {
 			setCamera(pos: [number, number, number], lookAt: [number, number, number]): void;
+			togglePower(): boolean | null;
+			benchmarkGi(): { ms: number; mrays: number; texels: number } | null;
 			teleportLobby(): void;
 			teleportBoss(): void;
 			teleportWeaponsRoom(): void;
@@ -371,6 +373,12 @@ export function OfficeApp() {
 		jumpTo((e) => e.teleportToAgent(target.id));
 		flashToast(`JUMPED TO BLOCKER: ${target.name.toUpperCase()}`);
 	}, [flashToast, jumpTo]);
+
+	const togglePower = useCallback(() => {
+		const on = engineRef.current?.togglePower();
+		if (on === null || on === undefined) return;
+		flashToast(on ? "MAIN BREAKER RESTORED" : "MAIN BREAKER OPEN · EMERGENCY LIGHTING");
+	}, []);
 
 	const toggleOverview = useCallback(() => {
 		const next = !engineRef.current?.isOverviewMode();
@@ -781,6 +789,8 @@ export function OfficeApp() {
 			teleportAgent: (id) => engine.teleportToAgent(id),
 			getLayout: () => engine.getFloorLayout(),
 			getStats: () => engine.getStats(),
+			benchmarkGi: () => engine.benchmarkGi(),
+			togglePower: () => engine.togglePower(),
 			getAgentPositions: () => engine.getAgentPositions(),
 			equipWeapon: (kind) => {
 				engine.equipWeapon(kind);
@@ -1006,6 +1016,11 @@ export function OfficeApp() {
 			if (e.code === "KeyO") {
 				e.preventDefault();
 				toggleOverview();
+				return;
+			}
+			if (e.code === "KeyB") {
+				e.preventDefault();
+				togglePower();
 				return;
 			}
 			if (e.code === "KeyU") {
