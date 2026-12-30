@@ -9,7 +9,7 @@ import type {
 	OfficeMessageEvent,
 	SpawnDeskRequest,
 } from "../../../src/shared/types.ts";
-import { isFiringPhrase, parseVoiceCommand, WEAPON_LABELS, type WeaponKind } from "../../../src/shared/firing.ts";
+import { isFiringPhrase, parseVoiceCommand, type WeaponKind } from "../../../src/shared/firing.ts";
 import { OfficeEngine, type EngineStats } from "../engine/OfficeEngine.ts";
 import type { FocusTarget } from "../engine/PlayerController.ts";
 import { VoiceController, type NeuralTtsStatus } from "../engine/VoiceController.ts";
@@ -18,12 +18,13 @@ import { OfficeBridge } from "../net/pulsar-bridge.ts";
 import { ConferenceOverlay } from "./ConferenceOverlay.tsx";
 import { FloorplanMap } from "./FloorplanMap.tsx";
 import { HireModal } from "./HireModal.tsx";
-import { HudOverlay } from "./HudOverlay.tsx";
+import { HudOverlay, WEAPON_NAMES } from "./HudOverlay.tsx";
 import { IntercomBar } from "./IntercomBar.tsx";
 import { ManagerWebUiModal } from "./ManagerWebUiModal.tsx";
 import { ProveHumanModal } from "./ProveHumanModal.tsx";
 import { QuickJumpModal } from "./QuickJumpModal.tsx";
 import { ScreenInspector } from "./ScreenInspector.tsx";
+import { useHudMode } from "./useHudMode.ts";
 
 const EMPTY_FOCUS: FocusTarget = {
 	kind: "none",
@@ -97,7 +98,7 @@ export function OfficeApp() {
 
 	const [loading, setLoading] = useState(true);
 	const [loadPct, setLoadPct] = useState(0);
-	const [loadLabel, setLoadLabel] = useState("Initializing operations floor...");
+	const [loadLabel, setLoadLabel] = useState("Opening the floor");
 	const [mode, setMode] = useState<"live" | "demo">("live");
 	const [agents, setAgents] = useState<OfficeAgent[]>([]);
 	const [messages, setMessages] = useState<OfficeMessageEvent[]>([]);
@@ -152,14 +153,16 @@ export function OfficeApp() {
 
 	const modalOpen = Boolean(inspectAgentId || hireTarget || mapOpen || intercomOpen || managerWebUiOpen || quickJumpOpen || proveModal || confirmTerminate);
 
+	const hud = useHudMode({ ready: !loading, pointerLocked, modalOpen });
+
 	useEffect(() => onVerifiedChange(setHumanVerified), []);
 
 	const flashToast = useCallback((msg: string) => {
 		const upper = msg.toUpperCase();
 		const kind: "info" | "success" | "alert" =
-			/FAILED|ERROR|DENIED|TERMINAT|WHOMPED|NO AGENTS|NO PROJECT|MISSING/.test(upper)
+			/FAILED|ERROR|DENIED|TERMINAT|HP LEFT|NO AGENTS|NO PROJECT|MISSING|COULD NOT|CANNOT HEAR/.test(upper)
 				? "alert"
-				: /APPROVED|VERIFIED|EQUIPPED|BOARDROOM|PROJECT LEADS|WALKING IT OFF|NEW WING|EXPANDED/.test(upper)
+				: /APPROVED|VERIFIED|PICKED UP|BOARDROOM|PROJECT LEADS|WALKING IT OFF|NEW WING|EXPANDED/.test(upper)
 					? "success"
 					: "info";
 		setStatusToastKind(kind);
@@ -233,7 +236,7 @@ export function OfficeApp() {
 		if (inspectAgentIdRef.current === agent.id) setInspectAgentId(null);
 		engineRef.current?.playSeveranceEffect(agent.id);
 		engineRef.current?.removeAgentImmediately(agent.id);
-		flashToast(`TERMINATED ${agent.name.toUpperCase()}`);
+		flashToast(`Terminated ${agent.name}`);
 		void bridgeRef.current?.kill(agent.id);
 	}, [clearPendingSever, flashToast]);
 
@@ -267,12 +270,12 @@ export function OfficeApp() {
 		const layout = engineRef.current?.getFloorLayout();
 		const room = layout?.rooms.find((r) => r.id === roomId);
 		if (!room) {
-			flashToast("SELECT A PROJECT WING TO CALL A MEETING");
+			flashToast("Go to a project wing to call a meeting");
 			return;
 		}
 		const participantIds = room.desks.map((d) => d.agentId).filter((id): id is string => Boolean(id));
 		if (participantIds.length === 0) {
-			flashToast(`NO AGENTS IN ${room.displayName} TO MEET`);
+			flashToast(`No agents in ${room.displayName} to meet`);
 			return;
 		}
 		engineRef.current?.teleportToConferenceRoom(0);
@@ -288,14 +291,14 @@ export function OfficeApp() {
 			)
 			.then((mtg) => {
 				if (!mtg) {
-					flashToast("MEETING FAILED TO START");
+					flashToast("Meeting failed to start");
 					return;
 				}
 				void voiceRef.current?.startBargeInMonitor().then((ok) => setBargeInActive(ok));
-				flashToast(`BOARDROOM MEETING · ${room.displayName} (BARGE-IN ACTIVE)`);
+				flashToast(`${room.displayName} is in the boardroom. Speak to interrupt`);
 			})
 			.catch((err) => {
-				flashToast(`MEETING FAILED: ${err instanceof Error ? err.message : String(err)}`);
+				flashToast(`Meeting failed: ${err instanceof Error ? err.message : String(err)}`);
 			});
 	}, [flashToast]);
 
@@ -320,7 +323,7 @@ export function OfficeApp() {
 			leadIds.push(roomAgents[0]!.id);
 		}
 		if (leadIds.length === 0) {
-			flashToast("NO PROJECT LEADS AVAILABLE");
+			flashToast("No project leads available");
 			return;
 		}
 		engineRef.current?.teleportToConferenceRoom(0);
@@ -336,14 +339,14 @@ export function OfficeApp() {
 			)
 			.then((mtg) => {
 				if (!mtg) {
-					flashToast("LEADS MEETING FAILED TO START");
+					flashToast("Leads meeting failed to start");
 					return;
 				}
 				void voiceRef.current?.startBargeInMonitor().then((ok) => setBargeInActive(ok));
-				flashToast(`PROJECT LEADS SYNC (${leadIds.length} LEADS · BARGE-IN ACTIVE)`);
+				flashToast(`${leadIds.length} project leads are in the boardroom. Speak to interrupt`);
 			})
 			.catch((err) => {
-				flashToast(`LEADS MEETING FAILED: ${err instanceof Error ? err.message : String(err)}`);
+				flashToast(`Leads meeting failed: ${err instanceof Error ? err.message : String(err)}`);
 			});
 	}, [flashToast]);
 
@@ -352,7 +355,7 @@ export function OfficeApp() {
 		voiceRef.current?.stopSpeaking();
 		setBargeInActive(false);
 		void bridgeRef.current?.endMeeting().catch((err) => {
-			flashToast(`FAILED TO ADJOURN: ${err instanceof Error ? err.message : String(err)}`);
+			flashToast(`Failed to adjourn: ${err instanceof Error ? err.message : String(err)}`);
 		});
 	}, [flashToast]);
 
@@ -365,19 +368,19 @@ export function OfficeApp() {
 	const jumpToNextAlert = useCallback(() => {
 		const alerts = agentsRef.current.filter((a) => a.status === "needs-you" || a.needsYou !== null);
 		if (alerts.length === 0) {
-			flashToast("NO ACTIVE BLOCKERS");
+			flashToast("Nobody is waiting for you");
 			return;
 		}
 		const target = alerts[alertCycleIdxRef.current % alerts.length]!;
 		alertCycleIdxRef.current += 1;
 		jumpTo((e) => e.teleportToAgent(target.id));
-		flashToast(`JUMPED TO BLOCKER: ${target.name.toUpperCase()}`);
+		flashToast(`${target.name} is waiting for you`);
 	}, [flashToast, jumpTo]);
 
 	const togglePower = useCallback(() => {
 		const on = engineRef.current?.togglePower();
 		if (on === null || on === undefined) return;
-		flashToast(on ? "MAIN BREAKER RESTORED" : "MAIN BREAKER OPEN · EMERGENCY LIGHTING");
+		flashToast(on ? "Main breaker closed. Power restored" : "Main breaker open. Emergency lighting");
 	}, []);
 
 	const toggleOverview = useCallback(() => {
@@ -392,12 +395,12 @@ export function OfficeApp() {
 		const agent = agentsRef.current.find((a) => a.id === agentId);
 		void bridge.approve(agentId, approved).then((res) => {
 			if (res.ok) {
-				flashToast(`${approved ? "APPROVED" : "DENIED"} ${(agent?.name ?? agentId).toUpperCase()}`);
+				flashToast(`${approved ? "Approved" : "Denied"} ${agent?.name ?? agentId}`);
 				return;
 			}
 			if (res.needsVerify) {
 				setProveModal({
-					reason: `Verify your identity to ${approved ? "approve" : "deny"} ${(agent?.name ?? "this agent").toUpperCase()}'s request.`,
+					reason: `Verify your identity to ${approved ? "approve" : "deny"} ${agent?.name ?? "this agent"}'s request.`,
 					onSuccess: () => {
 						setProveModal(null);
 						void handleApproveAgent(agentId, approved);
@@ -405,7 +408,7 @@ export function OfficeApp() {
 				});
 				return;
 			}
-			flashToast(`APPROVAL FAILED: ${res.error ?? "unknown error"}`);
+			flashToast(`Approval failed: ${res.error ?? "unknown error"}`);
 		});
 	}, [flashToast]);
 
@@ -421,7 +424,7 @@ export function OfficeApp() {
 				if (a.id === directId) continue;
 				const ear = engine.getAgentEarshot(a.id);
 				if (!ear.occluded && ear.dist <= 4.5 && overhearers.length < 2) {
-					overhearers.push({ id: a.id, label: a.name.toUpperCase() });
+					overhearers.push({ id: a.id, label: a.name });
 				}
 			}
 		};
@@ -430,7 +433,7 @@ export function OfficeApp() {
 			if (a) {
 				const d = engine?.getAgentEarshot(a.id).dist ?? null;
 				addOverhearers(a.id);
-				return { direct: { id: a.id, label: a.name.toUpperCase(), dist: Number.isFinite(d) ? d : null }, overhearers };
+				return { direct: { id: a.id, label: a.name, dist: Number.isFinite(d) ? d : null }, overhearers };
 			}
 		}
 		if (engine) {
@@ -448,12 +451,12 @@ export function OfficeApp() {
 				if (dot >= 0.72) {
 					const score = ear.dist * (1.25 - dot);
 					if (!bestDirect || score < bestDirect.score) {
-						bestDirect = { id: a.id, label: a.name.toUpperCase(), dist: ear.dist, score };
+						bestDirect = { id: a.id, label: a.name, dist: ear.dist, score };
 					}
 				} else if (dot >= 0.30 && ear.dist <= 5.5) {
 					const score = ear.dist * (1.35 - dot);
 					if (!bestCone || score < bestCone.score) {
-						bestCone = { id: a.id, label: a.name.toUpperCase(), dist: ear.dist, score };
+						bestCone = { id: a.id, label: a.name, dist: ear.dist, score };
 					}
 				}
 			}
@@ -480,16 +483,16 @@ export function OfficeApp() {
 				const target = agentsRef.current.find((a) => a.id === targetId);
 				if (target) {
 					speakAgentText(targetId, "Understood, manager. Packing up my desk now.", true, "direct");
-					scheduleUndoableSever(target, `FIRING ${target.name.toUpperCase()} — UNDO WITHIN 5s`);
+					scheduleUndoableSever(target, `Terminating ${target.name}. Undo within 5 s`);
 					return;
 				}
 			}
 			const target = agentsRef.current.find((a) => a.id === targetId);
 			engineRef.current?.engageAgent(targetId, 16);
-			if (target) flashToast(`SENT URGENT TO ${target.name.toUpperCase()} · LISTENING...`);
+			if (target) flashToast(`Sent to ${target.name}`);
 			void bridge.talk(targetId, text, "urgent").then((res) => {
 				if (!res.ok) {
-					flashToast(`COULD NOT REACH ${(target?.name ?? targetId).toUpperCase()}: ${res.error ?? "error"}`);
+					flashToast(`Could not reach ${target?.name ?? targetId}: ${res.error ?? "error"}`);
 				}
 			});
 		},
@@ -568,7 +571,7 @@ export function OfficeApp() {
 				if (meetingRef.current?.active) {
 					engine.setMeetingSpeaker(null, true);
 					setMeeting((cur) => (cur ? { ...cur, interruptedByOperator: true, speakingAgentId: null } : null));
-					flashToast("INTERRUPTED — SPEAK NOW");
+					flashToast("Speak now");
 				}
 			},
 			onQueueDrained: () => {
@@ -631,11 +634,11 @@ export function OfficeApp() {
 						? Math.hypot(engine.player.pos.x - cf.center.x, engine.player.pos.z - cf.center.z) <= 10
 						: true;
 					if (!nearConf) {
-						flashToast("WALK TO CONFERENCE ROOM TO SPEAK (10m)");
+						flashToast("Walk to the conference room to speak");
 						return;
 					}
 					void bridgeRef.current?.sendMeetingSpeech(text, true).catch((err) => {
-						flashToast(`SPEECH FAILED: ${err instanceof Error ? err.message : String(err)}`);
+						flashToast(`Speech failed: ${err instanceof Error ? err.message : String(err)}`);
 					});
 					return;
 				}
@@ -644,7 +647,7 @@ export function OfficeApp() {
 					if (a) {
 						const ear = engine.getAgentEarshot(a.id);
 						if (inspectAgentIdRef.current !== a.id && (ear.dist > 10 || ear.occluded)) {
-							flashToast(`${a.name.toUpperCase()} CAN'T HEAR YOU (${Math.round(ear.dist)}m) — WALK CLOSER OR USE [C] INTERCOM`);
+							flashToast(`${a.name} cannot hear you from ${Math.round(ear.dist)} m. Walk closer or use the intercom (C)`);
 							return;
 						}
 						handleTalkOrFire(a.id, cmd.body);
@@ -654,7 +657,7 @@ export function OfficeApp() {
 				// Smart directional audience: direct addressee + nearby overhearers turn to look!
 				const audience = resolveVoiceAudience();
 				if (!audience.direct) {
-					flashToast("NO ONE IN EARSHOT — LOOK AT AN AGENT OR USE [C] INTERCOM");
+					flashToast("Nobody can hear you. Look at an agent or use the intercom (C)");
 					return;
 				}
 				for (const oh of audience.overhearers) {
@@ -807,8 +810,8 @@ export function OfficeApp() {
 						document.exitPointerLock?.();
 						setConfirmTerminate(target);
 					} else if (ev.knockedDown && target) {
-						const verb = ev.weapon === "gun" ? "SHOT" : ev.weapon === "saw" ? "SLASHED" : ev.heavy ? "CRUSHED" : "WHOMPED";
-						flashToast(`${verb} ${target.name.toUpperCase()} (${ev.hp} HP)`);
+						const verb = ev.weapon === "gun" ? "Shot" : ev.weapon === "saw" ? "Slashed" : ev.heavy ? "Crushed" : "Whomped";
+						flashToast(`${verb} ${target.name}. ${ev.hp} HP left`);
 					}
 				}, heavy);
 				setWeaponAmmo(engine.getWeaponAmmo());
@@ -892,12 +895,12 @@ export function OfficeApp() {
 			if (ev.ko && target) {
 				document.exitPointerLock?.();
 				setConfirmTerminate(target);
-				flashToast(`${target.name.toUpperCase()} DOWN — TERMINATE OR SPARE?`);
+				flashToast(`${target.name} is down`);
 				return;
 			}
 			if (ev.knockedDown && target) {
-				const verb = ev.weapon === "gun" ? "SHOT" : ev.weapon === "saw" ? "SLASHED" : ev.heavy ? "CRUSHED" : "WHOMPED";
-				flashToast(`${verb} ${target.name.toUpperCase()}! (${ev.hp} HP)`);
+				const verb = ev.weapon === "gun" ? "Shot" : ev.weapon === "saw" ? "Slashed" : ev.heavy ? "Crushed" : "Whomped";
+				flashToast(`${verb} ${target.name}. ${ev.hp} HP left`);
 			}
 			if (target && autoSpeakRef.current && engine && !engine.audio.isMuted) {
 				const quips = ev.knockedDown
@@ -999,7 +1002,6 @@ export function OfficeApp() {
 			if (e.code === "KeyR") {
 				if (engineRef.current?.reloadWeapon()) {
 					setWeaponAmmo(engineRef.current.getWeaponAmmo());
-					flashToast("RELOADING...");
 				}
 				return;
 			}
@@ -1038,7 +1040,7 @@ export function OfficeApp() {
 					const withAgents = layout?.rooms.filter((r) => r.agentCount > 0) ?? [];
 					if (withAgents.length > 1) callLeadsMeeting();
 					else if (withAgents.length === 1) callRoomMeeting(withAgents[0]!.id);
-					else flashToast("NO AGENTS AVAILABLE TO MEET");
+					else flashToast("No agents available to meet");
 				}
 				return;
 			}
@@ -1101,7 +1103,7 @@ export function OfficeApp() {
 				e.preventDefault();
 				engineRef.current?.pickupWeapon(focusRef.current.weaponKind);
 				syncWeapons();
-				flashToast(`EQUIPPED ${WEAPON_LABELS[focusRef.current.weaponKind]}`);
+				flashToast(`Picked up: ${WEAPON_NAMES[focusRef.current.weaponKind]}`);
 				return;
 			}
 			if (e.code === "KeyE" && focusRef.current.kind === "empty-desk" && focusRef.current.deskKey) {
@@ -1154,10 +1156,10 @@ export function OfficeApp() {
 
 	const voiceAudience = resolveVoiceAudience();
 	const voiceTargetLabel = meeting?.active
-		? `CONFERENCE (${meeting.projectName.toUpperCase()})`
+		? `To the room: ${meeting.projectName}`
 		: voiceAudience.direct
-			? `DIRECT: ${voiceAudience.direct.label}${voiceAudience.direct.dist !== null ? ` (${voiceAudience.direct.dist.toFixed(1)}m)` : ""}${voiceAudience.overhearers.length > 0 ? ` · +${voiceAudience.overhearers.length} NEARBY` : ""}`
-			: "LOOK AT AN AGENT TO SPEAK";
+			? `To ${voiceAudience.direct.label}${voiceAudience.overhearers.length > 0 ? `, ${voiceAudience.overhearers.length} nearby` : ""}`
+			: "Look at an agent to speak";
 
 	const handleToggleMute = () => {
 		const next = !muted;
@@ -1200,10 +1202,10 @@ export function OfficeApp() {
 
 			{loading && (
 				<div className="office-loading">
-					<div className="lumon-mark" />
-					<h1>OPERATIONS FLOOR</h1>
-					<div className="office-loading-bar">
-						<div className="office-loading-fill" style={{ width: `${loadPct}%` }} />
+					<div className="office-loading-mark" aria-hidden />
+					<h1>Operations Floor</h1>
+					<div className="office-loading-bar" role="progressbar" aria-label="Loading" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(loadPct)}>
+						<div className="office-loading-fill" style={{ transform: `scaleX(${Math.min(1, loadPct / 100)})` }} />
 					</div>
 					<div className="office-loading-sub">{loadLabel}</div>
 				</div>
@@ -1211,6 +1213,7 @@ export function OfficeApp() {
 
 			{!loading && (
 				<HudOverlay
+					hud={hud}
 					mode={mode}
 					currentRoomLabel={roomLabel}
 					currentRoomId={currentRoomId}
@@ -1224,15 +1227,18 @@ export function OfficeApp() {
 					volume={volume}
 					onVolumeChange={handleVolumeChange}
 					cinemaMode={cinemaMode}
-					onToggleCinemaMode={() => setCinemaMode((v) => !v)}
+					onToggleCinemaMode={() => {
+						setCinemaMode((v) => !v);
+						if (!cinemaMode && !hud.touch) flashToast("Interface hidden. Press U to bring it back");
+					}}
 					humanPeerCount={peers.length}
 					autoSpeakReplies={autoSpeakReplies}
 					ttsLabel={
 						neuralTts.state === "ready"
-							? `TTS·${neuralTts.backend === "webgpu" ? "GPU" : "WASM"}`
+							? `neural voice, ${neuralTts.backend === "webgpu" ? "GPU" : "CPU"}`
 							: neuralTts.state === "loading" && typeof neuralTts.pct === "number" && neuralTts.pct > 0
-								? `TTS ${neuralTts.pct}%`
-								: "TTS"
+								? `neural voice ${neuralTts.pct}% loaded`
+								: "system voice"
 					}
 					listening={listening}
 					interimTranscript={interimTranscript}
@@ -1241,7 +1247,6 @@ export function OfficeApp() {
 						(speakingAgentId ? speakerDisplayNamesRef.current.get(speakingAgentId) ?? null : null)
 					}
 					speakingSubtitle={speakingSubtitle}
-					pointerLocked={pointerLocked}
 					equippedWeapon={equippedWeapon}
 					weaponInventory={weaponInventory}
 					weaponAmmo={weaponAmmo}
@@ -1269,14 +1274,14 @@ export function OfficeApp() {
 							reason: "Confirm your identity with your device passkey to authorize real approvals and stop agents.",
 							onSuccess: () => {
 								setProveModal(null);
-								flashToast("HUMAN IDENTITY VERIFIED");
+								flashToast("Your identity is verified");
 							},
 						})
 					}
 					onPickupWeapon={(kind) => {
 						engineRef.current?.pickupWeapon(kind);
 						syncWeapons();
-						flashToast(`EQUIPPED ${WEAPON_LABELS[kind]}`);
+						flashToast(`Picked up: ${WEAPON_NAMES[kind]}`);
 					}}
 					onEquipWeapon={(kind) => {
 						engineRef.current?.equipWeapon(kind);
@@ -1297,6 +1302,7 @@ export function OfficeApp() {
 			{meeting?.active && !overviewActive && (
 				<ConferenceOverlay
 					meeting={meeting}
+					quiet={!hud.controls}
 					agents={agents}
 					bargeInActive={bargeInActive}
 					onToggleBargeIn={() => {
@@ -1310,13 +1316,13 @@ export function OfficeApp() {
 					onInterruptSend={(text) => {
 						voiceRef.current?.stopSpeaking();
 						void bridgeRef.current?.sendMeetingSpeech(text, true).catch((err) => {
-							flashToast(`SPEECH FAILED: ${err instanceof Error ? err.message : String(err)}`);
+							flashToast(`Speech failed: ${err instanceof Error ? err.message : String(err)}`);
 						});
 					}}
 					onUpdateBoard={(content) => {
 						engineRef.current?.upsertConferenceScreen(content);
 						void bridgeRef.current?.setConferenceScreen(content);
-						flashToast("CONFERENCE BOARD UPDATED");
+						flashToast("Conference board updated");
 					}}
 					onNextSpeaker={() => void bridgeRef.current?.advanceDemoMeeting()}
 					onAdjourn={adjournMeeting}
@@ -1407,7 +1413,11 @@ export function OfficeApp() {
 					onJumpRoom={(rid) => jumpTo((e) => e.teleportToRoom(rid))}
 					onJumpSpecial={(where) => {
 						if (where === "webui") openManagerConsole();
-						else if (where === "overview") toggleOverview();
+	else if (where === "overview") toggleOverview();
+						else if (where === "breaker") togglePower();
+						else if (where === "map") setMapOpen(true);
+						else if (where === "intercom") setIntercomOpen(true);
+						else if (where === "controls") hud.toggleLegend();
 						else {
 							jumpTo((e) => {
 								if (where === "lobby") e.teleportToLobby();
@@ -1491,7 +1501,7 @@ export function OfficeApp() {
 									onClick={() => {
 										engineRef.current?.reviveAgent(confirmTerminate.id);
 										setConfirmTerminate(null);
-										flashToast(`${confirmTerminate.name.toUpperCase()} IS WALKING IT OFF`);
+										flashToast(`${confirmTerminate.name} is walking it off`);
 									}}
 								>
 									SPARE · WALK IT OFF

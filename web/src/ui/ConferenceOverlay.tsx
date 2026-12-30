@@ -6,6 +6,8 @@ interface ConferenceOverlayProps {
 	meeting: MeetingState;
 	agents: OfficeAgent[];
 	bargeInActive: boolean;
+	/** The player is looking around, so only one line stays. The panel keeps its state. */
+	quiet: boolean;
 	onToggleBargeIn: () => void;
 	onInterruptSend: (text: string) => void;
 	onUpdateBoard?: (content: ConferenceScreenContent) => void;
@@ -17,6 +19,7 @@ export function ConferenceOverlay({
 	meeting,
 	agents,
 	bargeInActive,
+	quiet,
 	onToggleBargeIn,
 	onInterruptSend,
 	onUpdateBoard,
@@ -60,16 +63,16 @@ export function ConferenceOverlay({
 	};
 
 	return (
-		<div className="conference-overlay">
+		<div className={`conference-overlay ${quiet ? "is-quiet" : ""}`}>
 			<div className="conference-head">
 				<div>
 					<div className="conference-title">
-						CONFERENCE · {meeting.projectName.toUpperCase()}
+						Meeting: {meeting.projectName}
 					</div>
 					<div className="conference-sub">
 						{meeting.interruptedByOperator
-							? "● INTERRUPTED — LISTENING TO MANAGER"
-							: `ROUND ${meeting.round}/${meeting.maxAutoRounds} · ${meeting.agenda}`}
+							? "Listening to you"
+							: `Round ${meeting.round} of ${meeting.maxAutoRounds}. ${meeting.agenda}`}
 					</div>
 				</div>
 				<div style={{ display: "flex", gap: 6 }}>
