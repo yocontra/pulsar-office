@@ -287,7 +287,7 @@ export class OfficeEngine {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
 			n8aoPass.configuration.aoRadius = this.gi ? 0.55 : 1.45;
 			n8aoPass.configuration.distanceFalloff = 0.9;
-			n8aoPass.configuration.intensity = this.gi ? 1.6 : 3.35;
+			n8aoPass.configuration.intensity = this.gi ? 1.1 : 3.35;
 			n8aoPass.configuration.halfRes = true; // Allowed by bar.md for AO
 			n8aoPass.configuration.aoSamples = 8;
 			n8aoPass.configuration.denoiseSamples = 4;
@@ -753,7 +753,7 @@ export class OfficeEngine {
 				// A dark lens body: what the eye sees is the light, which the shader adds.
 				if (m?.userData?.giEmitter) m.color.setHex(0x222222);
 			});
-			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[]);
+			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[], this.arch.group.userData.pictureLamps);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
 			this.buildEmergencyLenses(traced);
@@ -1474,6 +1474,8 @@ export class OfficeEngine {
 		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
 		// The traced light of each door sign goes out with the sign itself.
 		for (const r of this.layout?.rooms ?? []) this.gi?.setLight(`sign/${r.id}`, level);
+		const pictures = (this.arch?.group.userData.pictureLamps ?? []) as unknown[];
+		pictures.forEach((_, i) => this.gi?.setLight(`sign/picture-${i}`, level));
 	}
 
 	private onPowerEvent(e: PowerEvent): void {
