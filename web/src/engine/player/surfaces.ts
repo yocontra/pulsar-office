@@ -128,10 +128,10 @@ export function sleeveCloth(mat: THREE.MeshStandardMaterial, kind: "suit" | "shi
 					${suit ? "float a = sin((c.x + c.y) * 6.2832), b = sin(c.x * 6.2832 * 3.0); return a * 0.7 + b * 0.3;" : "return sin(c.x * 6.2832) * sin(c.y * 6.2832);"}
 				}`)
 			.replace("#include <color_fragment>", `#include <color_fragment>
-				float near = smoothstep(0.0013, 0.0003, footprint(vViewPosition)), thread = weave(vCloth * ${suit ? "95.0" : "190.0"});
-				diffuseColor.rgb *= 1.0 + ${suit ? "0.2" : "0.05"} * thread * near + ${suit ? "0.16" : "0.03"} * (dNoise(vObj * vec3(1300.0, 1300.0, 300.0)) - 0.5);`)
+				float near = smoothstep(0.0013, 0.0003, footprint(vViewPosition)), thread = weave(vCloth * ${suit ? "150.0" : "230.0"});
+				diffuseColor.rgb *= 1.0 + ${suit ? "0.09" : "0.03"} * thread * near + ${suit ? "0.1" : "0.02"} * (dNoise(vObj * vec3(1300.0, 1300.0, 300.0)) - 0.5);`)
 			.replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
-				normal = bump(normal, vViewPosition, thread * near * ${suit ? "0.00009" : "0.00003"});`);
+				normal = bump(normal, vViewPosition, thread * near * ${suit ? "0.00004" : "0.00002"});`);
 	};
 	mat.customProgramCacheKey = () => `held-${kind}`;
 	return mat;

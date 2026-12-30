@@ -1,6 +1,6 @@
-/** Written by scripts/blender/build_fp_hands.py: joints, skin depth on the pad side and nail direction of the hand model. Metres, right hand space. */
+/** Written by scripts/blender/build_fp_hands.py: joints and skin radii of the hand model, metres, right hand space. */
 export const HAND_RIG = {
-	"palm": 0.02272,
+	"palm": 0.02273,
 	"digits": {
 		"T": {
 			"joints": [
@@ -26,15 +26,15 @@ export const HAND_RIG = {
 				]
 			],
 			"radii": [
-				0.01901,
-				0.01461,
-				0.01337,
-				0.00853
+				0.01936,
+				0.01462,
+				0.01341,
+				0.00854
 			],
 			"back": [
-				-0.9547,
-				0.1998,
-				0.2206
+				-0.9773,
+				0.147,
+				0.1528
 			]
 		},
 		"I": {
@@ -67,9 +67,9 @@ export const HAND_RIG = {
 				0.00753
 			],
 			"back": [
-				-0.2598,
-				0.7962,
-				-0.5464
+				-0.251,
+				0.787,
+				-0.5636
 			]
 		},
 		"M": {
@@ -102,9 +102,9 @@ export const HAND_RIG = {
 				0.00701
 			],
 			"back": [
-				-0.0463,
-				0.9071,
-				-0.4185
+				-0.0283,
+				0.8899,
+				-0.4552
 			]
 		},
 		"R": {
@@ -132,14 +132,14 @@ export const HAND_RIG = {
 			],
 			"radii": [
 				0.01529,
-				0.01218,
-				0.01011,
+				0.01229,
+				0.01009,
 				0.00702
 			],
 			"back": [
-				0.0138,
-				0.8698,
-				-0.4932
+				0.057,
+				0.8723,
+				-0.4856
 			]
 		},
 		"P": {
@@ -172,9 +172,9 @@ export const HAND_RIG = {
 				0.00678
 			],
 			"back": [
-				0.1332,
-				0.8589,
-				-0.4945
+				0.1845,
+				0.8183,
+				-0.5443
 			]
 		}
 	}

@@ -1,14 +1,14 @@
 """First-person hand, shirt cuff and jacket sleeve -> web/public/models/fp-hands.glb
 
 Hand: MakeHuman base mesh, young male targets, default finger rig and MPFB nail mask (all CC0 1.0).
-The skin detail is computed here from the joints of the rig. The sleeve and the cuff are cloth simulations.
+The skin detail is computed here from the joints of the rig. Skin and shirt end 3-4 cm inside the sleeve.
 
     blender -b -P scripts/blender/build_fp_hands.py -- <dir with base.obj default.mhskel default_weights.mhw cmy.target uni.target nails.jpg>
 
 Hand space (metres): origin at the wrist, -Z to the fingers, palm -Y, thumb -X (right hand).
 """
 import json, os, struct, sys
-import bpy, bmesh
+import bpy
 import numpy as np
 
 SRC = sys.argv[sys.argv.index("--") + 1]
@@ -17,7 +17,6 @@ OUT = os.path.join(ROOT, "web/public/models/fp-hands.glb")
 RIG = os.path.join(ROOT, "web/src/engine/player/handRig.generated.ts")
 SCALE = 0.1 * 0.95
 TEX = 1024
-rng = np.random.default_rng(7)
 norm = lambda v: v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
 sstep = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
 
@@ -77,8 +76,11 @@ WT = np.zeros((len(P), len(BONES)))
 for i, v in enumerate(m.vertices):
     for gr in v.groups: WT[i, gr.group] = gr.weight
 WT /= np.maximum(WT.sum(1, keepdims=True), 1e-6)
+# What is inside the cuff moves with the forearm only, so a bent wrist cannot push skin through the cloth.
+fa = sstep(-.014, .007, P[:, 2])[:, None]; WT = WT * (1 - fa); WT[:, 1:2] += fa
 UVL = np.array([d.uv[:] for d in m.uv_layers[0].data])
 TV = np.array([t.vertices[:] for t in m.loop_triangles]); TL = np.array([t.loops[:] for t in m.loop_triangles])
+keep = P[TV, 2].min(1) < .036; TV, TL = TV[keep], TL[keep]
 
 def normals(p, tri):
     n = np.zeros_like(p); c = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])
@@ -203,7 +205,7 @@ for a in range(3): np.add.at(T, TV[:, a], norm(tf)); np.add.at(Bt, TV[:, a], nor
 (pm, nm, tm, bm_, um), mask = raster(TUV, [P[TV], N[TV], T[TV], Bt[TV], UVL[TL]], TEX)
 idx = np.argwhere(mask); p, n, t, b = (norm(a[mask]) if i else a[mask] for i, a in enumerate((pm, nm, tm, bm_)))
 h, blood, crease, vein = anatomy(p, n); e = 0.00022
-gx = (anatomy(p + t * e, n)[0] - anatomy(p - t * e, n)[0]) / (2 * e); gy = (anatomy(p + b * e, n)[0] - anatomy(p - b * e, n)[0]) / (2 * e)
+gx = (anatomy(p + t * e, n)[0] - h) / e; gy = (anatomy(p + b * e, n)[0] - h) / e
 img = bpy.data.images.load(f"{SRC}/nails.jpg"); iw, ih = img.size; px = np.array(img.pixels[:]).reshape(ih, iw, -1)[..., 0]
 uo = um[mask]; nail = sstep(0.35, 0.7, px[np.clip((uo[:, 1] * ih).astype(int), 0, ih - 1), np.clip((uo[:, 0] * iw).astype(int), 0, iw - 1)])
 gx *= 1 - nail; gy *= 1 - nail
@@ -236,49 +238,29 @@ nrm = norm(np.stack([-gx, -gy, np.ones(len(gx))], 1)) * .5 + .5
 IMG = [image(col, "col", 88), image(nrm, "nrm", 90), image(np.stack([np.ones(len(rough)), rough, np.zeros(len(rough))], 1), "orm", 80)]
 
 # ---------------------------------------------------------------- cloth
-def tube(name, z0, z1, rx, ry, n, m_, flare):
-    vs, uv = [], []
-    for j in range(m_ + 1):
-        s = j / m_; zz = z0 + (z1 - z0) * s; k = 1 + flare * s
-        for i in range(n):
-            a = i / n * 2 * np.pi; vs.append((np.cos(a) * rx * k, np.sin(a) * ry * k, zz))
-    fs = [(j * n + i, j * n + (i + 1) % n, (j + 1) * n + (i + 1) % n, (j + 1) * n + i) for j in range(m_) for i in range(n)]
-    me = bpy.data.meshes.new(name); me.from_pydata(vs, [], fs); ob = bpy.data.objects.new(name, me); bpy.context.scene.collection.objects.link(ob); return ob
-def simulate(name, z0, z1, rx, ry, n, m_, flare, push, frames, stiff, hem, thick):
-    """Push the elbow end of the tube to the wrist: the extra cloth has to fold."""
-    ob = tube(name, z0, z1, rx, ry, n, m_, flare); vs = ob.data.vertices; zs = np.array([v.co.z for v in vs])
-    r = rng.normal(0, 0.0005, (len(vs), 3))
-    for v, d in zip(vs, r): v.co += type(v.co)(d)
-    pin = ob.vertex_groups.new(name="pin"); L = z1 - z0
-    for i, zz in enumerate(zs):
-        w = 1.0 if zz > z1 - 0.006 else (hem if zz < z0 + 0.012 else 0)
-        if w: pin.add([i], w, "REPLACE")
-    ob.shape_key_add(name="b"); k = ob.shape_key_add(name="p")
-    for i, v in enumerate(vs):
-        c = k.data[i].co; w = sstep(0, 1, np.array([(zs[i] - z0) / L]))[0]
-        c.z -= push * w; an = 0.35 * w; cx, cy = c.x, c.y; c.x = cx * np.cos(an) - cy * np.sin(an); c.y = cx * np.sin(an) + cy * np.cos(an)
-    k.value = 0; k.keyframe_insert("value", frame=1); k.value = 1; k.keyframe_insert("value", frame=int(frames * .7))
-    cl = ob.modifiers.new("c", "CLOTH"); s = cl.settings; s.quality = 8; s.mass = .25; s.vertex_group_mass = "pin"; s.tension_stiffness = s.compression_stiffness = 25; s.shear_stiffness = 8; s.bending_stiffness = stiff; s.air_damping = 2
-    cl.collision_settings.distance_min = .0012; cl.collision_settings.use_self_collision = True; cl.collision_settings.self_distance_min = .0012; cl.point_cache.frame_end = frames
-    sc = bpy.context.scene; sc.frame_end = frames
-    for f in range(1, frames + 1): sc.frame_set(f)
-    sm = ob.modifiers.new("sm", "SMOOTH"); sm.iterations = 1; sm.factor = .4
-    ev = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()); me = ev.to_mesh(); q = np.array([v.co[:] for v in me.vertices]); ob.hide_viewport = True
-    # The hem turns inwards, so that the cloth has an edge.
-    ring = q[:n].copy(); c = ring.mean(0); inner = ring + norm((c - ring) * [1, 1, 0]) * thick; inner2 = inner + [0, 0, .016]
-    q = np.concatenate([inner2, inner, ring + [0, 0, -.0006], q])
-    rows = m_ + 4; tri = []; uv = []
-    for j in range(rows):
-        for i in range(n): uv.append((i / n * (2 * np.pi * rx) / .1, j / m_ * L / .1))
-    for j in range(rows - 1):
-        for i in range(n):
-            a, b_ = j * n + i, j * n + (i + 1) % n; tri += [(a, b_, b_ + n), (a, b_ + n, a + n)]
-    tri = np.array(tri); nn = normals(q, tri); print(name, "folds: radius spread mm", round(float(np.std(np.linalg.norm(q[3 * n:, :2] / [rx, ry], axis=1)) * rx * 1000), 2), q.min(0).round(3), q.max(0).round(3))
-    return q, nn, np.array(uv), tri
-bpy.ops.mesh.primitive_cone_add(vertices=48, radius1=.026, radius2=.044, depth=.5, location=(0, 0, .23)); core = bpy.context.object; core.scale = (1.06, .86, 1); core.modifiers.new("col", "COLLISION"); core.collision.thickness_outer = .002
-bpy.context.scene.gravity = (0, -3, 0)
-cuff = simulate("cuff", .010, .082, .0365, .0305, 72, 26, .02, .004, 36, 4.0, 1.0, .0022)
-suit = simulate("suit", .030, .395, .0425, .0365, 88, 110, .42, .040, 60, .6, .7, .0026)
+def sleeve(name, z0, z1, r0, r1, n, rows, folds, thick, sag=0.0):
+    """A tailored tube with a turned hem. Folds: (place along the arm, angle, slant, width, height), few and large."""
+    th = np.arange(n) / n * 2 * np.pi; s = np.linspace(0, 1, rows); S, TH = np.meshgrid(s, th, indexing="ij"); zz = z0 + (z1 - z0) * S
+    k = sstep(0, 1, S * .9 + .05); rx = r0[0] + (r1[0] - r0[0]) * k; ry = r0[1] + (r1[1] - r0[1]) * k; d = np.zeros_like(S)
+    for zc, an, slant, width, high in folds:
+        da = (TH - an + np.pi) % (2 * np.pi) - np.pi; u = (zz - zc - slant * da - .004 * np.sin(da * 2.1 + zc * 40)) / width
+        # A soft ridge with a valley on the wrist side, and it dies out round the arm.
+        d += high * (np.exp(-u ** 2) - .55 * np.exp(-(u + 1.5) ** 2 / 1.3)) * np.exp(-(da / 1.25) ** 2)
+    d += sag * np.sin(TH * 2 + 1.1) * sstep(.05, .5, S)
+    q = np.stack([np.cos(TH) * (rx + d) - .002, np.sin(TH) * (ry + d), zz], 2)
+    c = np.array([-.002, 0, 0]); inn = lambda ring, t_, dz: ring - norm((ring - c) * [1, 1, 0]) * t_ + [0, 0, dz]
+    q = np.concatenate([inn(q[0], thick, .018)[None], inn(q[0], thick, .0008)[None], inn(q[0], thick * .5, -.0005)[None], q]).reshape(-1, 3)
+    m_ = rows + 3; per = 2 * np.pi * r0[0]
+    # The seam needs its own column, or the weave would run backwards across it.
+    q = np.concatenate([q.reshape(m_, n, 3), q.reshape(m_, n, 3)[:, :1]], 1).reshape(-1, 3); w = n + 1; tri = []
+    for j in range(m_ - 1):
+        for i in range(n): a = j * w + i; tri += [(a, a + 1, a + 1 + w), (a, a + 1 + w, a + w)]
+    tri = np.array(tri); nn = normals(q, tri).reshape(m_, w, 3); e_ = norm(nn[:, 0] + nn[:, -1]); nn[:, 0] = nn[:, -1] = e_
+    zrow = np.concatenate([[.018, .0008, -.0005], (z1 - z0) * s])
+    uv = np.stack(np.broadcast_arrays((np.arange(w) / n * per / .1)[None], (zrow / .1)[:, None]), 2).reshape(-1, 2)
+    print(name, "verts", len(q)); return q, nn.reshape(-1, 3), uv, tri
+cuff = sleeve("cuff", .008, .046, (.0338, .0288), (.0345, .0295), 64, 10, [(.022, 1.2, .002, .008, .0005)], .0016, .0003)
+suit = sleeve("suit", .021, .42, (.0405, .0355), (.064, .058), 72, 96, [(.088, 1.9, .012, .013, .0022), (.165, .7, -.016, .017, .0034), (.235, 2.4, .018, .019, .0042), (.30, 1.3, -.012, .02, .0045), (.19, 4.4, .014, .017, .003)], .0022, .0011)
 
 # ---------------------------------------------------------------- one vertex per corner that differs in UV
 key = {}; pv = []; tri = np.zeros_like(TV)
