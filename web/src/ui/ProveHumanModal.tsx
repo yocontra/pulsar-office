@@ -37,7 +37,7 @@ export function ProveHumanModal({ reason, verified, onSuccess, onClose }: ProveH
 				<div className="lumon-panel-head">
 					<div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
 						<span className="lumon-panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-							<ShieldCheck size={15} color={verified ? "#5ef2c2" : "#ffbe5c"} />
+							<ShieldCheck size={15} color={verified ? "#a9dcc6" : "#ffbe5c"} />
 							<span>{verified ? "HUMAN VERIFIED" : "VERIFY HUMAN IDENTITY"}</span>
 						</span>
 						<span style={{ fontFamily: "var(--font-mono)", fontSize: 10, letterSpacing: "0.1em", color: "var(--lumon-muted)" }}>

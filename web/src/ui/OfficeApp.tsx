@@ -1207,7 +1207,8 @@ export function OfficeApp() {
 					<div className="office-loading-bar" role="progressbar" aria-label="Loading" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(loadPct)}>
 						<div className="office-loading-fill" style={{ transform: `scaleX(${Math.min(1, loadPct / 100)})` }} />
 					</div>
-					<div className="office-loading-sub">{loadLabel}</div>
+					{/* Asset progress reports file names. Only sentences are for the player. */}
+					<div className="office-loading-sub">{/\s/.test(loadLabel) ? loadLabel : "Furnishing the rooms"}</div>
 				</div>
 			)}
 

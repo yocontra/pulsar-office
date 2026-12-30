@@ -499,6 +499,10 @@ select {
 	color: #ffb9b4;
 }
 
+.hud-key-btn.is-danger:hover {
+	color: var(--hud-ink);
+}
+
 /* Subtitles */
 .hud-subtitle {
 	position: absolute;
@@ -739,6 +743,12 @@ select {
 	.hud-toast {
 		top: calc(var(--hud-edge) + 92px);
 	}
+	/* An open meeting panel needs the right half, so the prompt takes the left. */
+	.office-root:has(.conference-overlay:not(.is-quiet)) .hud-prompt {
+		left: var(--hud-edge);
+		transform: none;
+		max-width: calc(100vw - 380px);
+	}
 }
 
 @media (max-width: 760px) {
@@ -757,7 +767,14 @@ select {
 	.hud-toast,
 	.is-touch .hud-alerts,
 	.is-touch .hud-toast {
-		top: 184px;
+		top: 144px;
+	}
+	.conference-overlay:not(.is-quiet) {
+		top: 200px;
+		bottom: auto;
+	}
+	.office-root:has(.conference-overlay:not(.is-quiet)) .hud-prompt {
+		max-width: calc(100vw - 2 * var(--hud-edge));
 	}
 	.hud-intro {
 		flex-wrap: wrap;
@@ -765,6 +782,32 @@ select {
 		width: max-content;
 		max-width: calc(100vw - 2 * var(--hud-edge));
 		gap: 6px 14px;
+	}
+}
+
+/* A phone on its side: the corner beside the walking pad is the only free place. */
+@media (max-height: 500px) {
+	.is-touch .hud-alerts {
+		top: auto;
+		bottom: var(--hud-edge);
+		flex-direction: column-reverse;
+	}
+	.is-touch .hud-alert-list {
+		max-height: 48vh;
+	}
+	.is-touch .hud-prompt,
+	.is-touch .hud-intro {
+		bottom: var(--hud-edge);
+	}
+	.is-touch .hud-subtitle {
+		bottom: 156px;
+	}
+	.is-touch .hud-equipment {
+		bottom: 74px;
+	}
+	.is-touch .hud-legend {
+		bottom: var(--hud-edge);
+		max-height: calc(100vh - 2 * var(--hud-edge));
 	}
 }
 
@@ -1183,7 +1226,8 @@ select {
 	right: var(--hud-edge);
 	bottom: 68px;
 	z-index: 30;
-	width: min(440px, 92vw);
+	width: clamp(340px, 29vw, 440px);
+	max-width: calc(100vw - 2 * var(--hud-edge));
 	background: var(--lumon-surface-strong);
 	border-radius: 2px;
 	display: flex;

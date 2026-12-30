@@ -412,7 +412,7 @@ export function HudOverlay(props: HudOverlayProps) {
 
 					{!overviewActive && <Equipment {...props} />}
 					{hud.legend && <KeyLegend touch={hud.touch} />}
-					{hud.intro && <IntroLegend touch={hud.touch} />}
+					{hud.intro && !(hud.touch && prompt) && <IntroLegend touch={hud.touch} />}
 					{!hud.touch && <div className="hud-line hud-hint" data-shown={hud.hint}><Key>H</Key> Controls</div>}
 				</>
 			)}
