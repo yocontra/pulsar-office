@@ -85,7 +85,8 @@ export class RoomGraph {
 export class RoomCulling {
 	private readonly graph: RoomGraph;
 	private readonly fixed = new Map<string, THREE.Object3D[]>();
-	private readonly movers: Array<{ root: THREE.Object3D; parts: THREE.Object3D[]; shown: boolean }> = [];
+	private moverGroups: readonly THREE.Object3D[] = [];
+	private readonly hidden = new WeakSet<THREE.Object3D>();
 	private shown: Set<string> | null = null;
 	private readonly dir = new THREE.Vector3();
 	private readonly box = new THREE.Box3();
@@ -115,14 +116,12 @@ export class RoomCulling {
 		});
 	}
 
-	/** People: assigned by where they stand now. */
-	setMovers(roots: readonly THREE.Object3D[]): void {
-		this.movers.length = 0;
-		for (const root of roots) {
-			const parts: THREE.Object3D[] = [];
-			root.traverse((o) => parts.push(o));
-			this.movers.push({ root, parts, shown: true });
-		}
+	/**
+	 * People, assigned by where they stand now. The groups are read live, so people who join later are included.
+	 * Pass the direct parents of the people. Shared meshes (the stand-ins for distant people) have no place of their own and stay drawn.
+	 */
+	setMovers(groups: readonly THREE.Object3D[]): void {
+		this.moverGroups = groups;
 	}
 
 	update(camera: THREE.PerspectiveCamera, off = false): void {
@@ -138,12 +137,14 @@ export class RoomCulling {
 			for (const o of list) o.layers.mask = on ? 1 : 0;
 		}
 		this.shown = now;
-		for (const m of this.movers) {
-			const zone = now ? this.graph.zoneAt(m.root.position.x, m.root.position.z, -0.5) : null;
+		for (const group of this.moverGroups) for (const root of group.children) {
+			if ((root as THREE.InstancedMesh).isInstancedMesh || this.moverGroups.includes(root)) continue;
+			const zone = now ? this.graph.zoneAt(root.position.x, root.position.z, -0.5) : null;
 			const on = !now || !zone || now.has(zone.id);
-			if (on === m.shown) continue;
-			m.shown = on;
-			for (const o of m.parts) o.layers.mask = on ? 1 : 0;
+			if (on === !this.hidden.has(root)) continue;
+			if (on) this.hidden.delete(root);
+			else this.hidden.add(root);
+			root.traverse((o) => { o.layers.mask = on ? 1 : 0; });
 		}
 	}
 }

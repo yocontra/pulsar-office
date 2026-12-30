@@ -16,7 +16,7 @@ export const PROP_BODY: Record<PropKind, Omit<BodyDef, "x" | "y" | "z" | "type">
 	stapler: { shape: "box", hx: 0.019, hy: 0.028, hz: 0.072, mass: 0.32, friction: 0.5, restitution: 0.12 },
 	/** One Dasher chassis: tube housing and keyboard are a single casting. */
 	terminal: { shape: "box", hx: 0.255, hy: 0.196, hz: 0.345, mass: 12, friction: 0.5, restitution: 0.04 },
-	casing: { shape: "cylinder", hx: 0.0055, hy: 0.0105, hz: 0.0055, mass: 0.008, friction: 0.35, restitution: 0.42 },
+	casing: { shape: "cylinder", hx: 0.0049, hy: 0.0096, hz: 0.0049, mass: 0.008, friction: 0.35, restitution: 0.42 },
 	shard: { shape: "box", hx: 0.021, hy: 0.0035, hz: 0.018, mass: 0.03, friction: 0.45, restitution: 0.22 },
 };
 
