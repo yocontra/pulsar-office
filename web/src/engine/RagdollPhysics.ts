@@ -93,6 +93,8 @@ export interface RagdollInstance {
 	constraints: Constraint[];
 	limits: LimitConstraint[];
 	elapsed: number;
+	/** Time that the fixed step has not consumed yet. */
+	pending: number;
 	settled: boolean;
 	lastImpactAt: number;
 	impactCount: number;
@@ -177,6 +179,8 @@ const _tmpRestBasisQ = new THREE.Quaternion();
 const _tmpTargetBasisQ = new THREE.Quaternion();
 const _tmpVecLerp = new THREE.Vector3();
 const _hingeFwd = new THREE.Vector3();
+/** Fixed solver step: a Verlet velocity is a distance per step, so the step must not follow the frame rate. */
+const STEP = 1 / 180;
 
 function buildOrthonormalBasis(
 	pelvis: THREE.Vector3,
@@ -238,7 +242,7 @@ export function createRagdollFromActor(
 		// Never spawn buried below carpet
 		p.y = Math.max(NODE_RADIUS[name] + 0.01, p.y);
 		pos.push(p);
-		prev.push(velocity ? p.clone().addScaledVector(velocity, -1 / 120) : p.clone());
+		prev.push(velocity ? p.clone().addScaledVector(velocity, -STEP) : p.clone());
 		invMass.push(1.0 / MASSES[name]);
 	}
 
@@ -296,6 +300,7 @@ export function createRagdollFromActor(
 		constraints,
 		limits,
 		elapsed: 0,
+		pending: 0,
 		settled: false,
 		lastImpactAt: -10,
 		impactCount: 0,
@@ -321,7 +326,7 @@ export function applyRagdollImpulse(
 	const sideZ = dir.x;
 	const kick = (name: RagdollNodeName, vx: number, vy: number, vz: number) => {
 		const i = NODE_INDEX[name];
-		const dtRef = 1 / 60;
+		const dtRef = STEP;
 		rd.prev[i]!.x -= vx * dtRef;
 		rd.prev[i]!.y -= vy * dtRef;
 		rd.prev[i]!.z -= vz * dtRef;
@@ -390,8 +395,11 @@ export function stepRagdoll(
 	if (rd.settled) return;
 	const clampedDt = Math.min(0.033, Math.max(0.001, dt));
 	rd.elapsed += clampedDt;
-	const substeps = 3;
-	const sdt = clampedDt / substeps;
+	rd.pending += clampedDt;
+	const substeps = Math.floor(rd.pending / STEP + 1e-6);
+	if (substeps === 0) return;
+	const sdt = STEP;
+	rd.pending -= substeps * STEP;
 	const gravity = -9.81;
 	// Muscles and carpet take the last energy out of the body, so it comes to rest instead of creeping.
 	const calm = Math.max(0, Math.min(1, (rd.elapsed - 0.9) / 1.2));
