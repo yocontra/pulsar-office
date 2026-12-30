@@ -7,7 +7,7 @@ export type Grip = "relaxed" | "fist" | "trigger";
 const CURL: Record<Grip, { index: number; rest: number }> = {
 	relaxed: { index: 0.2, rest: 0.35 },
 	fist: { index: 1.55, rest: 1.65 },
-	trigger: { index: 0.75, rest: 1.65 },
+	trigger: { index: 0.55, rest: 1.3 },
 };
 const WRIST_Z = -0.305;
 const KNUCKLE_Z = -0.084;

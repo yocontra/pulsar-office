@@ -23,12 +23,15 @@ const SHOTS: Record<string, Shot> = {
 	"gun-fire": { weapon: "gun", steps: [40, "fire", 1, "@a", 1, "@b", 2, "@c", 4, "@d", 8, "@e", 16, "@f"] },
 	"gun-reload": { weapon: "gun", steps: [40, "fire", 12, "reload", 12, "@a", 18, "@b", 18, "@c", 14, "@d"] },
 	"gun-walk": { weapon: "gun", steps: [30, "+KeyW", 24, "@a", 8, "@b", 8, "@c", "-KeyW", 12, "@d"] },
-	"gun-sprint": { weapon: "gun", steps: [30, "+ShiftLeft", "+KeyW", 20, "@a", 8, "@b", 8, "@c", "-KeyW", "-ShiftLeft"] },
+	"gun-sprint": { weapon: "gun", steps: [100, "+ShiftLeft", "+KeyW", 20, "@a", 8, "@b", 8, "@c", "-KeyW", "-ShiftLeft"] },
 	"bat-rest": { weapon: "bat", steps: [40, "@a"] },
 	"bat-swing": { weapon: "bat", steps: [40, "heavy", 3, "@a", 3, "@b", 2, "@c", 2, "@d", 2, "@e", 3, "@f", 5, "@g", 10, "@h"] },
 	"bat-sprint": { weapon: "bat", steps: [30, "+ShiftLeft", "+KeyW", 24, "@a", "-KeyW", "-ShiftLeft"] },
 	"saw-rest": { weapon: "saw", steps: [40, "@a"] },
 	"saw-swing": { weapon: "saw", steps: [40, "fire", 3, "@a", 3, "@b", 3, "@c", 4, "@d"] },
+	"wall-shot": { weapon: "gun", view: "wallfar", steps: [40, "fire", 1, "@a", 4, "@b", 10, "@c", 30, "@d", "fire", 90, "@e"] },
+	"wall-swing": { weapon: "bat", view: "wall", steps: [40, "heavy", 13, "@a", 3, "@b", 6, "@c"] },
+	"walk-far": { weapon: null, steps: [30, "+ShiftLeft", "+KeyW", 30, "@a", 6, "@b", 6, "@c", "-KeyW", "-ShiftLeft"] },
 	"wall": { weapon: "gun", view: "wall", steps: [40, "@a"] },
 	"wall-bat": { weapon: "bat", view: "wall", steps: [40, "@a"] },
 };
@@ -45,6 +48,8 @@ try {
 	const views = await getViews(page);
 	const wallX = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getLayout().corridor.minX);
 	views.wall = [[wallX + 0.45, 1.68, views.corridor![0][2]! - 3], [wallX - 2, 1.6, views.corridor![0][2]! - 3]];
+	const wz = views.corridor![0][2]! - 3;
+	views.wallfar = [[wallX + 2.3, 1.68, wz], [wallX - 2, 1.45, wz - 0.8]];
 	const pump = (n: number) => page.evaluate((k: number) => (window as any).__H.pump(k), n);
 	const dbg = (fn: string, ...a: any[]) => page.evaluate(([f, x]: any) => (window as any).__PULSAR_OFFICE_DEBUG__[f]?.(...x), [fn, a]);
 	for (const [name, shot] of Object.entries(SHOTS)) {

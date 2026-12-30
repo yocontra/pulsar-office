@@ -7,6 +7,7 @@ import { HandRig } from "./player/Hands.ts";
 import { clamp, smooth01, Spring } from "./player/math.ts";
 import { playerMotion } from "./player/motion.ts";
 import { type HitSurface, raycastLayout } from "./player/raycast.ts";
+import { applySurfaces, officeEnvironment } from "./player/surfaces.ts";
 
 const WEAPON_KINDS: WeaponKind[] = ["bat", "saw", "gun"];
 
@@ -152,9 +153,9 @@ const v3 = (a: V3): THREE.Vector3 => new THREE.Vector3(...a);
 /** A pose of the weapon in view space: metres, Euler radians. */
 interface ViewPose { pos: V3; rot: V3 }
 const GUN_REST: ViewPose = { pos: [0.135, -0.158, -0.40], rot: [0.015, 0.055, -0.02] };
-const GUN_ADS: ViewPose = { pos: [0, -0.0835, -0.37], rot: [0, 0, 0] };
+const GUN_ADS: ViewPose = { pos: [0, -0.0835, -0.43], rot: [0, 0, 0] };
 const GUN_SPRINT: ViewPose = { pos: [0.10, -0.20, -0.33], rot: [-0.42, 0.72, 0.28] };
-const GUN_WALL: ViewPose = { pos: [0.11, -0.17, -0.25], rot: [0.95, 0.18, 0.06] };
+const GUN_WALL: ViewPose = { pos: [0.12, -0.215, -0.31], rot: [0.72, 0.22, 0.05] };
 const GUN_RELOAD: ViewPose = { pos: [0.085, -0.135, -0.34], rot: [0.34, 0.30, -0.62] };
 const SAW_REST: ViewPose = { pos: [0.205, -0.185, -0.50], rot: [0.10, Math.PI * 0.45, 0.10] };
 const SAW_ADS: ViewPose = { pos: [0.15, -0.15, -0.46], rot: [0.04, Math.PI * 0.48, 0.02] };
@@ -166,7 +167,7 @@ interface BatPose { grip: V3; dir: V3 }
 const BAT_REST: BatPose = { grip: [0.17, -0.265, -0.47], dir: [-0.20, 0.86, -0.46] };
 const BAT_READY: BatPose = { grip: [0.22, -0.20, -0.42], dir: [0.12, 0.96, -0.10] };
 const BAT_SPRINT: BatPose = { grip: [0.20, -0.27, -0.40], dir: [0.34, 0.88, 0.05] };
-const BAT_WALL: BatPose = { grip: [0.16, -0.25, -0.33], dir: [0.10, 0.99, 0.05] };
+const BAT_WALL: BatPose = { grip: [0.21, -0.29, -0.40], dir: [0.34, 0.92, 0.12] };
 const BAT_WINDUP: BatPose = { grip: [0.27, -0.12, -0.36], dir: [0.52, 0.80, 0.30] };
 const BAT_CONTACT: BatPose = { grip: [0.05, -0.185, -0.55], dir: [-0.10, 0.20, -0.97] };
 const BAT_FOLLOW: BatPose = { grip: [-0.19, -0.235, -0.47], dir: [-0.93, -0.06, -0.36] };
@@ -177,7 +178,7 @@ const SAW_CONTACT = 0.42;
 
 const VIEW_SCALE: Record<WeaponKind, number> = { bat: 0.86, saw: 0.94, gun: 1 };
 /** Handle centre and direction in weapon space, for the hands. */
-const GUN_HANDLE = { at: v3([0, -0.052, 0.05]), up: v3([0, 0.965, -0.262]), forward: v3([0, -0.1, -1]) };
+const GUN_HANDLE = { at: v3([0.008, -0.05, 0.034]), up: v3([0, 0.965, -0.262]), forward: v3([0, -0.1, -1]) };
 const SAW_HANDLE = { at: v3([-0.205, -0.002, 0]), up: v3([0.12, 0.99, 0]), forward: v3([1, -0.05, 0]) };
 const BAT_HANDLE_Y = -0.215;
 const ELBOW_R = v3([0.30, -0.46, 0.02]);
@@ -187,32 +188,6 @@ const EJECT_AT = 0.022;
 const SLIDE_TRAVEL = 0.042;
 /** Rendered frames, not time: a flash is one bright frame and one dying frame at any frame rate. */
 const FLASH_FRAMES = 2;
-
-/** Physically plausible surfaces by material name; the GLB keeps its normal maps. */
-const SURFACES: Record<string, { color: number; roughness: number; metalness: number }> = {
-	GunSlate: { color: 0x6d747b, roughness: 0.4, metalness: 1 },
-	GunChrome: { color: 0xc4c8ca, roughness: 0.24, metalness: 1 },
-	GunBrass: { color: 0xd8b066, roughness: 0.32, metalness: 1 },
-	GunWalnut: { color: 0x6e452a, roughness: 0.52, metalness: 0 },
-	BatWalnut: { color: 0x7a4c2c, roughness: 0.44, metalness: 0 },
-	BatLeather: { color: 0x3a3029, roughness: 0.78, metalness: 0 },
-	BatBrass: { color: 0xd8b066, roughness: 0.34, metalness: 1 },
-	SawSteel: { color: 0xc3c7c9, roughness: 0.3, metalness: 1 },
-	SawBrass: { color: 0xd8b066, roughness: 0.34, metalness: 1 },
-	SawWalnut: { color: 0x744829, roughness: 0.5, metalness: 0 },
-	FPArmSkin: { color: 0xc79a80, roughness: 0.5, metalness: 0 },
-};
-
-function applySurfaces(root: THREE.Object3D): void {
-	root.traverse((o) => {
-		const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-		const s = mat && !Array.isArray(mat) ? SURFACES[mat.name] : undefined;
-		if (!mat || !s) return;
-		mat.color.setHex(s.color);
-		mat.roughness = s.roughness;
-		mat.metalness = s.metalness;
-	});
-}
 
 /**
  * The gun file has one mesh per material. Cut the parts of the slide out of those meshes, by connected
@@ -357,8 +332,8 @@ export class WeaponSystem {
 		this.viewScene.add(this.viewRoot);
 
 		// Overhead office panels and white walls, as seen by something held at chest height
-		const hemi = new THREE.HemisphereLight(0xf4faf7, 0x6d7f76, 1.15);
-		const key = new THREE.DirectionalLight(0xfffcf4, 1.75);
+		const hemi = new THREE.HemisphereLight(0xf4faf7, 0x6d7f76, 0.45);
+		const key = new THREE.DirectionalLight(0xfffcf4, 1.3);
 		key.position.set(0.5, 2.6, 0.9);
 		this.viewScene.add(hemi, key);
 		this.scene.add(this.fx.group);
@@ -430,10 +405,6 @@ export class WeaponSystem {
 
 	/** Swap in Blender weapon GLBs, first-person arms, and the HDR environment. */
 	useAssets(assets: OfficeAssets): void {
-		if (assets.envMap) {
-			this.viewScene.environment = assets.envMap;
-			this.viewScene.environmentIntensity = 0.95;
-		}
 		for (const k of WEAPON_KINDS) {
 			const hasGlb = k === "bat" ? assets.models.weaponBat : k === "saw" ? assets.models.weaponSaw : assets.models.weaponGun;
 			if (!hasGlb) continue;
@@ -780,7 +751,7 @@ export class WeaponSystem {
 		const on = this.flashLeft > 0;
 		this.flash.visible = on;
 		const k = this.flashLeft / FLASH_FRAMES;
-		this.muzzleLight.intensity = on ? 2.6 * k * k : 0;
+		this.muzzleLight.intensity = on ? 1.1 * k * k : 0;
 		if (on) {
 			this.flashMat.uniforms.uPower!.value = k > 0.6 ? 1.25 : 0.5;
 			this.flash.scale.setScalar(k > 0.6 ? 1 : 1.2);
@@ -902,7 +873,7 @@ export class WeaponSystem {
 			let away = smooth01(sprint);
 			if (this.reloading) away = r < 0.56 ? smooth01(r / 0.16) * (1 - smooth01((r - 0.36) / 0.2)) : 0;
 			at.addScaledVector(up, -0.012 - 0.03 * (this.reloading && r > 0.4 && r < 0.7 ? 1 : 0));
-			this.vd.set(-0.016, 0, -0.012).applyQuaternion(q);
+			this.vd.set(0.004, 0, -0.018).applyQuaternion(q);
 			at.add(this.vd).lerp(this.vd.set(-0.16, -0.52, -0.30), away);
 			fwd.set(0.62, 0.02, -0.78).applyQuaternion(q);
 			L.hold("fist", at, up, fwd, ELBOW_L);
@@ -918,6 +889,19 @@ export class WeaponSystem {
 		L.hold("relaxed", at.set(-0.25, -0.50 + run - s * 0.045, -0.40 + s * 0.06), up, fwd.set(0.12, 0.25 + run * 2, -1), this.vd.copy(ELBOW_L).setY(-0.6));
 	}
 
+	/** Light the hands from a probe of the room that the player stands in. Without one, a generic office is used. */
+	setEnvironment(map: THREE.Texture, intensity = 1): void {
+		this.viewScene.environment = map;
+		this.viewScene.environmentIntensity = intensity;
+	}
+
+	private ensureEnvironment(renderer: THREE.WebGLRenderer): void {
+		if (this.viewScene.environment) return;
+		const target = officeEnvironment(renderer);
+		this.disposables.push(target);
+		this.setEnvironment(target.texture);
+	}
+
 	/** Render depth-cleared first-person arms & weapon overlay on top of the post-processed scene. */
 	renderOverlay(renderer: THREE.WebGLRenderer): void {
 		if (this.viewCamera.fov !== this.camera.fov || this.viewCamera.aspect !== this.camera.aspect) {
@@ -925,6 +909,7 @@ export class WeaponSystem {
 			this.viewCamera.aspect = this.camera.aspect;
 			this.viewCamera.updateProjectionMatrix();
 		}
+		this.ensureEnvironment(renderer);
 		const prevAuto = renderer.autoClear;
 		renderer.autoClear = false;
 		renderer.clearDepth();
@@ -933,6 +918,7 @@ export class WeaponSystem {
 	}
 
 	prewarm(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+		this.ensureEnvironment(renderer);
 		const vis = WEAPON_KINDS.map((k) => this.models[k].visible);
 		for (const k of WEAPON_KINDS) this.models[k].visible = true;
 		this.flash.visible = true;
