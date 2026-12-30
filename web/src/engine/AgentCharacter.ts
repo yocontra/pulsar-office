@@ -76,6 +76,8 @@ const CLIP_FADE: Record<MotionName, number> = {
 const FALLBACK_SEAT_OFFSET = new THREE.Vector3(0, -0.37, 0.04);
 /** Time to slide from the stand position onto the chair when a sprint ends. */
 const SIT_SLIDE_SECONDS = 0.32;
+/** Time from the chair to the feet before the first step. */
+const RISE_SECONDS = 0.65;
 
 interface BoneRef {
 	bone: THREE.Bone;
@@ -206,6 +208,8 @@ interface AgentActor {
 	handoffTimer: number;
 	handoffFolderCommitted: boolean;
 	elevatorWaitTimer: number;
+	/** Seconds left of standing up from the chair. */
+	rise: number;
 	/** Hysteresis latch for the alert wave. */
 	waving: boolean;
 	/** Remaining slide from the stand position onto the chair (0 = seated). */
@@ -1096,6 +1100,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			handoffTimer: 0,
 			handoffFolderCommitted: false,
 			elevatorWaitTimer: 0,
+			rise: 0,
 			waving: false,
 			sitSlide: 0,
 			sitFrom: new THREE.Vector3(),
@@ -1121,8 +1126,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		if (!next.isRunning()) {
 			next.reset();
 			// Seated / standing loops start out of phase so a pod of four never moves in unison
-			// Between two gaits the same foot stays in front.
-			next.time = locomotionClip ? (prev && strides(actor.currentClip) ? (prev.time / prev.getClip().duration) * next.getClip().duration : 0) : (actor.phase / (Math.PI * 2)) * next.getClip().duration;
+			// Between two gaits the same foot stays in front. From a stand the walk begins as the right foot leaves the floor.
+			next.time = locomotionClip ? (prev && strides(actor.currentClip) ? (prev.time / prev.getClip().duration) * next.getClip().duration : next.getClip().duration * 0.14) : (actor.phase / (Math.PI * 2)) * next.getClip().duration;
 		}
 		next.enabled = true;
 		next.setEffectiveTimeScale(1);
@@ -2332,6 +2337,12 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				actor.locomotion === "walking-to-conference" ||
 				actor.locomotion === "walking-to-huddle" ||
 				actor.locomotion === "leaving-to-elevator";
+			// Out of the chair first: the legs take the weight on the spot, then the first step follows.
+			if (isMovingState && actor.currentClip?.startsWith("Seated") && actor.elevatorWaitTimer <= 0) {
+				actor.elevatorWaitTimer = RISE_SECONDS;
+				actor.rise = RISE_SECONDS;
+				actor.groundSpeed = 0;
+			}
 			if (isMovingState) {
 				if (actor.elevatorWaitTimer > 0) {
 					actor.elevatorWaitTimer = Math.max(0, actor.elevatorWaitTimer - dt);
@@ -2470,6 +2481,10 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const relax = Math.exp(-dt * 6);
 				actor.leanPitch *= relax;
 				actor.leanRoll *= relax;
+			}
+			if (actor.rise > 0) {
+				actor.rise = isMoving ? Math.max(0, actor.rise - dt) : 0;
+				actor.leanPitch = 0.12 * Math.sin((Math.PI * actor.rise) / RISE_SECONDS);
 			}
 			const isAtBoss = actor.locomotion === "at-boss-desk";
 			const isCoffee = actor.locomotion === "coffee-social";
@@ -2662,7 +2677,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 													: "SeatedIdle";
 				const desired = actor.actions[wanted] ? wanted : (CLIP_STAND_IN[wanted] ?? wanted);
 				const firstFrame = actor.currentClip === null;
-				const clipDriven = playClip(actor, desired, firstFrame ? 0 : CLIP_FADE[desired]);
+				const clipDriven = playClip(actor, desired, firstFrame ? 0 : actor.rise > 0 ? RISE_SECONDS : CLIP_FADE[desired]);
 
 				// Organic desk typing burst / pause / think-pause rhythm
 				if (isSeated && isBusy && !isAlert && !isListeningToPlayer && !actor.waving) {
