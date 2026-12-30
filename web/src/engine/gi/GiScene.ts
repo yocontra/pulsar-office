@@ -168,7 +168,8 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 		box(l.x - l.halfX, l.y, l.z - l.halfZ, l.x + l.halfX, l.y + 0.03, l.z + l.halfZ, GI_ALBEDO.white, { emit: scale(WARM, 42), lightId: `sign/picture-${i}`, facing: "-y" });
 	});
 	// Battery egress lamps: dark until the power fails, then dim red pools along the corridor and at the lobby doors.
-	const red: Rgb = [5.2, 0.32, 0.18];
+	// A trace of white in the red: a real lens leaks some, and objects keep a little of their own colour.
+	const red: Rgb = [7.4, 0.95, 0.62];
 	const c = layout.corridor;
 	for (let i = 0, z = c.maxZ - 2.2; z > c.minZ + 1; z -= 5.5, i++) {
 		const x = i % 2 ? c.minX + 0.03 : c.maxX - 0.03;
@@ -191,7 +192,7 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 		const x = nx > 0.5 ? r.maxX - 0.16 : nx < -0.5 ? r.minX + 0.16 : pos.x, z = nz > 0.5 ? r.maxZ - 0.16 : nz < -0.5 ? r.minZ + 0.16 : pos.z;
 		const hx = Math.abs(nz) > 0.5 ? 0.22 : 0.03, hz = Math.abs(nz) > 0.5 ? 0.03 : 0.22;
 		box(x - hx, 2.56, z - hz, x + hx, 2.64, z + hz, GI_ALBEDO.white, {
-			emit: scale(red, 8),
+			emit: scale(red, 15),
 			lightId: `emergency/${id}`,
 			facing: nx > 0.5 ? "-x" : nx < -0.5 ? "+x" : nz > 0.5 ? "-z" : "+z",
 		});

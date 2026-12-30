@@ -2,6 +2,7 @@
  * Decades of use, as static dressing: ceiling hardware, wiring, paper, notices and wear.
  * Everything is merged by material, so the whole floor is ten draw calls.
  */
+import { roomCeilingGrid } from "../materials/ceilingGrid.ts";
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
@@ -126,21 +127,21 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 
 	// --- Ceiling hardware ------------------------------------------------------------------------------
 	const sprinklerRose = lathe([[0.013, -0.014], [0.034, -0.006], [0.037, 0], [0, 0]], 20);
-	const ceilZone = (key: string, z: { minX: number; maxX: number; minZ: number; maxZ: number }, y: number, cell: number, vents: number | null) => {
+	const ceilZone = (key: string, z: { minX: number; maxX: number; minZ: number; maxZ: number }, y: number, vents: boolean) => {
 		const r = seeded(`${key}#ceiling`);
 		const w = z.maxX - z.minX, d = z.maxZ - z.minZ;
-		const nx = Math.max(1, Math.round(w / cell)), nz = Math.max(1, Math.round(d / cell));
+		const grid = roomCeilingGrid(w, d), sx = w / grid.nx, sz = d / grid.nz;
 		const Y = y + 0.022;
-		const grilles: Array<[number, number]> = [];
-		if (vents) for (let x = z.minX + 1.8; x < z.maxX - 1.2; x += vents) for (let q = z.minZ + 1.8; q < z.maxZ - 1.2; q += vents) grilles.push([x, q]);
+		// Every fitting sits in the centre of its own tile. Lights, grilles and the cut tiles along the walls stay free.
+		const used = new Set<string>();
+		for (const ix of grid.xs) for (const iz of grid.zs) used.add(`${ix}/${iz}`).add(`${ix + 1}/${iz}`);
+		if (vents) for (const [ix, iz] of grid.grilles) used.add(`${ix}/${iz}`);
 		const free: Array<[number, number]> = [];
-		for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
-			if (i % 2 === 0 && j % 2 === 0) continue; // light panel
-			const x = z.minX + ((i + 0.5) * w) / nx, q = z.minZ + ((j + 0.5) * d) / nz;
-			if (!grilles.some(([gx, gz]) => Math.hypot(gx - x, gz - q) < 0.75)) free.push([x, q]);
+		for (let i = 1; i < grid.nx - 1; i++) for (let j = 1; j < grid.nz - 1; j++) {
+			if (!used.has(`${i}/${j}`)) free.push([z.minX + (i + 0.5) * sx, z.minZ + (j + 0.5) * sz]);
 		}
 		for (let i = free.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [free[i], free[j]] = [free[j]!, free[i]!]; }
-		const take = (): [number, number] | null => { const c = free.pop(); return c ? [c[0] + span(r, -0.3, 0.3), c[1] + span(r, -0.3, 0.3)] : null; };
+		const take = (): [number, number] | null => { const c = free.pop(); return c ?? null; };
 		const area = w * d;
 		for (let i = Math.max(1, Math.round(area / 22)); i > 0; i--) {
 			const c = take(); if (!c) break;
@@ -162,21 +163,19 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 			cSatin.add(new THREE.CylinderGeometry(0.114, 0.114, 0.003, 32), mat(c[0], Y - 0.002, c[1]), 0x9c9a8d);
 			for (let k = -4; k <= 4; k++) { const half = Math.sqrt(Math.max(0, 0.108 ** 2 - (k * 0.0235) ** 2)); cSatin.add(cube, mat(c[0] + k * 0.0235, Y - 0.006, c[1], 0, 0, 0, [0.005, 0.005, half * 2]), 0xd4d0c0); }
 		}
-		for (const [gx, gz] of grilles) {
-			// White louvres over the dark return grilles, and the dust that they have blown out.
-			for (const s of [-1, 1]) cSatin.add(cube, mat(gx + s * 0.29, y - 0.018, gz, 0, 0, 0, [0.035, 0.026, 0.615]), IVORY).add(cube, mat(gx, y - 0.018, gz + s * 0.29, 0, 0, 0, [0.545, 0.026, 0.035]), IVORY);
-			for (let k = -4; k <= 4; k++) cSatin.add(cube, mat(gx + k * 0.06, y - 0.022, gz, 0, 0, 0.6, [0.04, 0.0022, 0.55]), 0xcfcbbd);
-			const a = r() * 6.28;
-			cDecal.add(quad, mat(gx + Math.cos(a) * 0.05, Y - 0.001, gz + Math.sin(a) * 0.05, a, Math.PI / 2, 0, [1.45, 1.45, 1]), 0xffffff, grime.dust);
+		// The dust that the return grilles have pulled out of the room.
+		if (vents) for (const [ix, iz] of grid.grilles) {
+			cDecal.add(quad, mat(z.minX + (ix + 0.5) * sx, Y - 0.001, z.minZ + (iz + 0.5) * sz, r() * 6.28, Math.PI / 2, 0, [1.1, 1.1, 1]), 0xffffff, grime.dust);
 		}
-		if (r() < 0.65) { const c = free[0]; if (c) cDecal.add(quad, mat(c[0] + 0.2, Y - 0.0014, c[1] - 0.16, r() * 6, Math.PI / 2, 0, [0.72, 0.62, 1]), 0xffffff, grime.leak); }
+		// One leak in the whole building, over the coffee machine. Everybody knows it.
+		if (key === "coffee") { const c = free[0]; if (c) cDecal.add(quad, mat(c[0] + 0.2, Y - 0.0014, c[1] - 0.16, r() * 6, Math.PI / 2, 0, [0.72, 0.62, 1]), 0xffffff, grime.leak); }
 	};
-	for (const room of layout.rooms) ceilZone(room.id, room, room.ceilingY, 1.5, 4.8);
-	ceilZone("lobby", layout.lobby, layout.lobby.ceilingY, 1.6, null);
-	ceilZone("boss", layout.bossOffice, layout.bossOffice.ceilingY, 1.5, 4.2);
-	ceilZone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, 1.5, null);
-	ceilZone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, 1.6, 4.2);
-	for (const c of layout.conferenceRooms) ceilZone(c.id, c, c.ceilingY, 1.6, 4.4);
+	for (const room of layout.rooms) ceilZone(room.id, room, room.ceilingY, true);
+	ceilZone("lobby", layout.lobby, layout.lobby.ceilingY, false);
+	ceilZone("boss", layout.bossOffice, layout.bossOffice.ceilingY, true);
+	ceilZone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, false);
+	ceilZone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, true);
+	for (const c of layout.conferenceRooms) ceilZone(c.id, c, c.ceilingY, true);
 	{
 		// The corridor ceiling is all light panels: hardware sits on the bars between them.
 		const c = layout.corridor, r = seeded("corridor#ceiling");
@@ -313,8 +312,8 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		pinned(atlas.calendar, near, 1.5, room.center.z - span(r, 1.5, 1.8), doorYaw, 0.26, 0.33, span(r, -0.03, 0.03));
 		pinned(pick(r, atlas.notices), near, 1.52, room.center.z + span(r, 1.5, 1.7), doorYaw, 0.28, 0.196, span(r, -0.05, 0.05));
 		// Scuffs at shoe and chair-back height, more of them beside the door
-		for (let i = 0; i < 5; i++) wallDecal(pick(r, grime.scuffs), near, span(r, 0.16, 0.5), room.center.z + (r() < 0.5 ? -1 : 1) * span(r, 1.1, 2.6), span(r, 0.4, 0.8), 0.2, doorYaw, span(r, -0.1, 0.1));
-		for (let i = 0; i < 4; i++) { const s = r() < 0.5; wallDecal(pick(r, grime.scuffs), room.center.x + span(r, -3.6, 3.6), span(r, 0.2, 0.85), s ? room.minZ : room.maxZ, span(r, 0.4, 0.9), 0.2, s ? 0 : Math.PI, span(r, -0.12, 0.12)); }
+		for (let i = 0; i < 2; i++) wallDecal(pick(r, grime.scuffs), near, span(r, 0.16, 0.5), room.center.z + (r() < 0.5 ? -1 : 1) * span(r, 1.1, 2.6), span(r, 0.4, 0.8), 0.2, doorYaw, span(r, -0.1, 0.1));
+		for (let i = 0; i < 1; i++) { const s = r() < 0.5; wallDecal(pick(r, grime.scuffs), room.center.x + span(r, -3.6, 3.6), span(r, 0.2, 0.85), s ? room.minZ : room.maxZ, span(r, 0.4, 0.9), 0.2, s ? 0 : Math.PI, span(r, -0.12, 0.12)); }
 		// Letter tray and desk fan on the credenza
 		const kx = west ? room.minX + 0.25 : room.maxX - 0.25;
 		for (let k = 0; k < 3; k++) {
@@ -372,8 +371,8 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		frame(atlas.certs[1]!, L.minX, 1.7, -3.7, Math.PI / 2, 0.42, 0.296, 0.012);
 		frame(atlas.certs[2]!, L.maxX, 1.72, -1.5, -Math.PI / 2, 0.4, 0.282, -0.016);
 		outlet(L.maxX, -3.95, -Math.PI / 2); outlet(L.minX, 3.1, Math.PI / 2); outlet(-4.6, L.minZ, 0);
-		for (let i = 0; i < 9; i++) floorDecal(pick(r, grime.scuffs), span(r, -2.6, 2.6), 0, span(r, 0.6, 4.4), span(r, 0.35, 0.7), 0.2, r() * 6.28, 0xcccccc);
-		for (let i = 0; i < 8; i++) { const s = r() < 0.5 ? -1 : 1; wallDecal(pick(r, grime.scuffs), s * L.maxX, span(r, 0.16, 0.5), (r() < 0.5 ? -1 : 1) * span(r, 1.2, 4.5), span(r, 0.4, 0.8), 0.2, (-s * Math.PI) / 2, span(r, -0.1, 0.1)); }
+		for (let i = 0; i < 4; i++) floorDecal(pick(r, grime.scuffs), span(r, -2.6, 2.6), 0, span(r, 0.6, 4.4), span(r, 0.35, 0.7), 0.2, r() * 6.28, 0xcccccc);
+		for (let i = 0; i < 3; i++) { const s = r() < 0.5 ? -1 : 1; wallDecal(pick(r, grime.scuffs), s * L.maxX, span(r, 0.16, 0.5), (r() < 0.5 ? -1 : 1) * span(r, 1.2, 4.5), span(r, 0.4, 0.8), 0.2, (-s * Math.PI) / 2, span(r, -0.1, 0.1)); }
 	}
 
 	// --- Corridor --------------------------------------------------------------------------------------
@@ -381,7 +380,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		const c = layout.corridor, r = seeded("corridor#dress");
 		const doors = [layout.coffeeRoom.door, ...layout.rooms.map((x) => x.door), ...layout.conferenceRooms.filter((x) => x.side !== "north").map((x) => x.door)];
 		const clear = (z: number, east: boolean) => !doors.some((d) => (d.pos.x > 0) === east && Math.abs(d.pos.z - z) < 1.35);
-		for (let z = c.maxZ - 1; z > c.minZ + 1; z -= span(r, 1.1, 2.3)) {
+		for (let z = c.maxZ - 1; z > c.minZ + 1; z -= span(r, 3.2, 6.5)) {
 			const east = r() < 0.5;
 			const x = east ? c.maxX : c.minX, yaw = east ? -Math.PI / 2 : Math.PI / 2;
 			if (clear(z, east)) wallDecal(pick(r, grime.scuffs), x, r() < 0.6 ? span(r, 0.16, 0.4) : span(r, 0.75, 0.95), z, span(r, 0.4, 0.9), span(r, 0.12, 0.24), yaw, span(r, -0.06, 0.06));
@@ -449,8 +448,8 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		for (const t of c.tables) for (let i = 0; i < 4; i++) { const a = r() * 6.28, q = span(r, 0.1, 0.4); floorDecal(pick(r, grime.rings), t.x + Math.cos(a) * q, CAFE_TOP_Y, t.z + Math.sin(a) * q, 0.095, 0.095, r() * 6.28); }
 		magazineOn(c.tables[0]!.x - 0.05, CAFE_TOP_Y, c.tables[0]!.z + 0.05, 0.6, atlas.mags[2]!);
 		floorDecal(grime.spills[1]!, x - 0.95, 0, z - 0.75, 0.42, 0.42, 0.4); floorDecal(grime.spills[0]!, x - 1.3, 0, z - 0.45, 0.16, 0.16, 2.2);
-		for (let i = 0; i < 8; i++) floorDecal(pick(r, grime.scuffs), span(r, c.minX + 1, x - 0.6), 0, span(r, c.minZ + 0.8, c.maxZ - 0.8), 0.55, 0.2, r() * 6.28, 0xcccccc);
-		for (let i = 0; i < 7; i++) wallDecal(pick(r, grime.scuffs), span(r, c.minX + 0.6, c.maxX - 1.4), span(r, 0.16, 0.8), i % 2 ? c.minZ : c.maxZ, 0.7, 0.2, i % 2 ? 0 : Math.PI, span(r, -0.1, 0.1));
+		for (let i = 0; i < 4; i++) floorDecal(pick(r, grime.scuffs), span(r, c.minX + 1, x - 0.6), 0, span(r, c.minZ + 0.8, c.maxZ - 0.8), 0.55, 0.2, r() * 6.28, 0xcccccc);
+		for (let i = 0; i < 3; i++) wallDecal(pick(r, grime.scuffs), span(r, c.minX + 0.6, c.maxX - 1.4), span(r, 0.16, 0.8), i % 2 ? c.minZ : c.maxZ, 0.7, 0.2, i % 2 ? 0 : Math.PI, span(r, -0.1, 0.1));
 		outlet(c.maxX, z - 0.35, -Math.PI / 2, 1.13); outlet(c.maxX, z + 0.7, -Math.PI / 2, 1.13); plug(c.maxX, z - 0.35, -Math.PI / 2, 1.154);
 		matte.add(tube([[c.maxX - 0.045, 1.15, z - 0.35], [c.maxX - 0.07, 1.02, z - 0.37], [c.maxX - 0.08, Y + 0.006, z - 0.5], [c.maxX - 0.06, Y + 0.006, z - 1.1], [x + 0.2, Y + 0.03, z - 1.4]], 0.0045, 18, 6), null, CHAR);
 		outlet(c.minX + 1.35, c.minZ, 0);

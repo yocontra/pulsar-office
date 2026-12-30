@@ -29,6 +29,7 @@ import {
 	wallGeometry,
 } from "./materials/index.ts";
 import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, roundTop, rubberPlant } from "./materials/props.ts";
+import { roomCeilingGrid } from "./materials/ceilingGrid.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -540,8 +541,9 @@ export function buildArchitecture(
 		const w = maxX - minX, d = maxZ - minZ;
 		const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
 		const even = (v: number) => Math.max(2, Math.round(v / 1.2) * 2);
-		const nx = kind === "corridor" ? even(w) : Math.max(2, Math.round(w / 0.6));
-		const nz = kind === "corridor" ? even(d) : Math.max(2, Math.round(d / 0.6));
+		const grid = roomCeilingGrid(w, d);
+		const nx = kind === "corridor" ? even(w) : grid.nx;
+		const nz = kind === "corridor" ? even(d) : grid.nz;
 		const sx = w / nx, sz = d / nz;
 		const tiles = new THREE.Mesh(ceilingGeometry(w, d, nx, nz), ceilingTileMat);
 		tiles.rotation.x = Math.PI / 2;
@@ -550,16 +552,10 @@ export function buildArchitecture(
 		ceilingGroup.add(tiles);
 
 		const spanX = 2, spanZ = kind === "corridor" ? 2 : 1;
-		const starts = (n: number, span: number, pitch: number) => {
-			// At least one tile stays free along each wall.
-			const count = Math.max(1, Math.floor((n - 2 - span) / pitch) + 1);
-			const first = Math.max(0, Math.round((n - (count - 1) * pitch - span) / 2));
-			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
-		};
 		// The unbroken light spine of the Severance corridors.
 		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
-		const xs = kind === "corridor" ? [nx / 2 - 1] : starts(nx, spanX, 5);
-		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
+		const xs = kind === "corridor" ? [nx / 2 - 1] : grid.xs;
+		const zs = kind === "corridor" ? strip(nz) : grid.zs;
 		for (const ix of xs) {
 			for (const iz of zs) {
 				const x = minX + (ix + spanX / 2) * sx, z = minZ + (iz + spanZ / 2) * sz;
@@ -575,11 +571,7 @@ export function buildArchitecture(
 		}
 		if (!grilles) return;
 		// Return-air grilles take the place of single tiles between the troffers.
-		for (let gx = 0; gx < xs.length - 1; gx += 2) {
-			for (let gz = 0; gz < zs.length; gz += 2) {
-				pushBox(grilleMatrices, minX + (xs[gx]! + 2.5) * sx, cy - 0.012, minZ + (zs[gz]! + 0.5) * sz, sx - 0.024, 1, sz - 0.024);
-			}
-		}
+		for (const [ix, iz] of grid.grilles) pushBox(grilleMatrices, minX + (ix + 0.5) * sx, cy - 0.012, minZ + (iz + 0.5) * sz, sx - 0.024, 1, sz - 0.024);
 	};
 
 	const { lobby, corridor } = layout;
@@ -2690,7 +2682,7 @@ export function buildArchitecture(
 			if (target && target.dist < 28) {
 				const d = target.dc.spec;
 				light.position.set(d.pos.x + d.normalX * 0.85, 2.58, d.pos.z + d.normalZ * 0.85);
-				light.intensity = 4.6 + pulse * 2.8;
+				light.intensity = 0.5 + pulse * 0.4; // a hint on the door frame, not a red corridor
 			} else {
 				light.intensity = 0;
 			}

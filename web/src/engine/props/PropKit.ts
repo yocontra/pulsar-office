@@ -319,8 +319,9 @@ export function buildGrimeAtlas(aniso: number) {
 		for (let i = 0; i < 9; i++) { const t = rnd() * 6.28, d = w * (0.4 + rnd() * 0.07); c.beginPath(); c.arc(w / 2 + Math.cos(t) * d, w / 2 + Math.sin(t) * d, 1.5 + rnd() * 4, 0, 7); c.fillStyle = "rgba(80,36,8,0.7)"; c.fill(); }
 	};
 	const spills = [a.cell(256, 256, spill(0.4)), a.cell(256, 256, spill(2.3))];
-	const scuffs = [0, 1].map(() => a.cell(256, 96, (c, w, h) => {
-		for (let i = 0; i < 11; i++) { const x = 20 + rnd() * (w - 130), y = 14 + rnd() * (h - 28), l = 30 + rnd() * 80; const g = c.createLinearGradient(x, 0, x + l, 0); g.addColorStop(0, "rgba(18,18,17,0)"); g.addColorStop(0.3, `rgba(18,18,17,${0.12 + rnd() * 0.3})`); g.addColorStop(1, "rgba(18,18,17,0)"); c.strokeStyle = g; c.lineWidth = 1 + rnd() * 4; c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + l / 2, y + (rnd() - 0.5) * 16, x + l, y + (rnd() - 0.5) * 12); c.stroke(); }
+	// Six different ones, from a single heel mark to a cluster: the eye finds a copied mark at once.
+	const scuffs = [2, 3, 5, 7, 9, 12].map((marks) => a.cell(256, 96, (c, w, h) => {
+		for (let i = 0; i < marks; i++) { const x = 20 + rnd() * (w - 130), y = 14 + rnd() * (h - 28), l = 30 + rnd() * 80; const g = c.createLinearGradient(x, 0, x + l, 0); g.addColorStop(0, "rgba(18,18,17,0)"); g.addColorStop(0.3, `rgba(18,18,17,${0.12 + rnd() * 0.3})`); g.addColorStop(1, "rgba(18,18,17,0)"); c.strokeStyle = g; c.lineWidth = 1 + rnd() * 4; c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + l / 2, y + (rnd() - 0.5) * 16, x + l, y + (rnd() - 0.5) * 12); c.stroke(); }
 	}));
 	/** Five caster dents and the worn arc between them. */
 	const dents = a.cell(256, 256, (c, w) => {
