@@ -40,8 +40,10 @@ export type SampleKey =
 	| `impact:${PropMaterial}:${number}`
 	| `breath:${"in" | "out"}:${number}`
 	| `${"creak" | "glug" | "handling" | "relay" | "lightfail" | "ballast"}:${number}`
+	| `${"key" | "bigkey" | "lamp"}:${number}`
+	| `life:${synth.LifeKind}:${number}`
 	| `hann:${number}:${number}`
-	| "hvac" | "compressor" | "cloth" | "elevator" | "power:up" | "power:down";
+	| "tick" | "compressor" | "cloth" | "elevator" | "power:up" | "power:down";
 
 export class SampleLibrary {
 	private readonly buffers = new Map<SampleKey, AudioBuffer>();
@@ -58,13 +60,23 @@ export class SampleLibrary {
 		return b;
 	}
 
+	/** The long bed of air, in many short steps. It is not in the library: only RoomBeds plays it. */
+	*air(): Generator<void, AudioBuffer> {
+		const data = yield* synth.airLoopSteps(this.ctx.sampleRate), b = this.ctx.createBuffer(1, data.length, this.ctx.sampleRate);
+		b.copyToChannel(data as Float32Array<ArrayBuffer>, 0);
+		return b;
+	}
+
 	/** Makes everything that a player can trigger, one sample per idle slice. */
 	*warm(): Generator<void> {
 		const keys: SampleKey[] = [];
+		for (let i = 0; i < synth.KEY_VARIANTS; i++) keys.push(`key:${i}`, `bigkey:${i % 3}`);
 		for (const s of ["carpet", "terrazzo", "tile"] as const) for (let i = 0; i < synth.STEP_VARIANTS; i++) keys.push(`step:${s}:heel:${i}`, `step:${s}:toe:${i}`);
 		for (const m of ["ceramic", "paper", "plastic", "metal", "wood", "glass"] as const) for (let i = 0; i < synth.IMPACT_VARIANTS; i++) keys.push(`impact:${m}:${i}`);
 		for (let i = 0; i < 3; i++) keys.push(`breath:in:${i}`, `breath:out:${i}`, `creak:${i}`, `glug:${i}`, `handling:${i}`, `relay:${i}`, `lightfail:${i}`);
-		keys.push("elevator", "power:down", "power:up");
+		for (const k of ["door", "cough", "phone", "capsule", "chair"] as const) for (let i = 0; i < synth.LIFE_VARIANTS; i++) keys.push(`life:${k}:${i}`);
+		for (let i = 0; i < 3; i++) keys.push(`lamp:${i}`);
+		keys.push("tick", "elevator", "power:down", "power:up");
 		for (const k of keys) { this.get(k); yield; }
 	}
 
@@ -81,11 +93,15 @@ export class SampleLibrary {
 			case "lightfail": return synth.lightFail(sr, 8000 + n * 5);
 			case "ballast": return synth.ballastLoop(sr, 8500 + n);
 			case "hann": return synth.hannNoise(sr, Number(p[1]) / 1000, 9000 + n);
-			case "hvac": return synth.hvacLoop(sr);
+			case "key": return synth.keyClick(sr, 9500 + n * 11, false);
+			case "bigkey": return synth.keyClick(sr, 9700 + n * 11, true);
+			case "lamp": return synth.lampRelay(sr, 9800 + n * 7);
+			case "life": return synth.distantLife(p[1] as synth.LifeKind, sr, 9900 + n * 19);
+			case "tick": return synth.clockTick(sr);
 			case "compressor": return synth.compressorLoop(sr);
 			case "cloth": return synth.clothLoop(sr);
 			case "elevator": return synth.distantElevator(sr);
-			default: return synth.powerSweep(key === "power:up", sr);
+			default: return key === "power:up" ? synth.powerSweep(sr) : synth.powerCut(sr);
 		}
 	}
 }
