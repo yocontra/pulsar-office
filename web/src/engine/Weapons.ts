@@ -164,7 +164,7 @@ const SAW_WALL: ViewPose = { pos: [0.22, -0.20, -0.33], rot: [0.05, Math.PI * 0.
 
 /** Bat poses by grip centre and barrel direction: that is how a person thinks about a swing. */
 interface BatPose { grip: V3; dir: V3 }
-const BAT_REST: BatPose = { grip: [0.17, -0.265, -0.47], dir: [-0.20, 0.86, -0.46] };
+const BAT_REST: BatPose = { grip: [0.19, -0.285, -0.47], dir: [-0.24, 0.80, -0.55] };
 const BAT_READY: BatPose = { grip: [0.22, -0.20, -0.42], dir: [0.12, 0.96, -0.10] };
 const BAT_SPRINT: BatPose = { grip: [0.20, -0.27, -0.40], dir: [0.34, 0.88, 0.05] };
 const BAT_WALL: BatPose = { grip: [0.21, -0.29, -0.40], dir: [0.34, 0.92, 0.12] };
@@ -282,6 +282,7 @@ export class WeaponSystem {
 	private readonly swingFrom = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
 	private contactDone = true;
 	private contactQueue: Array<() => void> = [];
+	private struck = false;
 	private weaponHold = 0;
 	private interactTimer = 0;
 	private spread = 0;
@@ -472,7 +473,8 @@ export class WeaponSystem {
 		this.charging = false;
 		this.chargeTime = 0;
 		this.attackTimer = 0;
-		this.flushContact();
+		this.contactDone = true;
+		this.contactQueue.length = 0;
 		for (const k of WEAPON_KINDS) this.models[k].visible = k === kind;
 	}
 
@@ -484,11 +486,14 @@ export class WeaponSystem {
 		return this.aiming && this.equipped !== null;
 	}
 
-	/** Seconds from now until the current bat or saw stroke lands; 0 for the gun and after contact. */
-	timeToContact(): number {
-		if (this.attackTimer <= 0 || this.contactDone) return 0;
-		const at = this.equipped === "bat" ? SWING.contact : SAW_CONTACT;
-		return Math.max(0, this.attackTimer - this.attackDuration * (1 - at));
+	/**
+	 * Run fn when the current bat or saw stroke lands. Returns false when there is no stroke to wait for,
+	 * and then fn is not used.
+	 */
+	whenContact(fn: () => void): boolean {
+		if (!this.equipped || this.equipped === "gun" || this.attackTimer <= 0 || this.contactDone) return false;
+		this.contactQueue.push(fn);
+		return true;
 	}
 
 	getMuzzleWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
@@ -528,8 +533,7 @@ export class WeaponSystem {
 
 	/** Effects of a melee hit wait until the bat or saw is really there. */
 	private atContact(fn: () => void): void {
-		if (this.equipped && this.equipped !== "gun" && this.attackTimer > 0 && !this.contactDone) this.contactQueue.push(fn);
-		else fn();
+		if (!this.whenContact(fn)) fn();
 	}
 
 	private flushContact(): void {
@@ -542,6 +546,7 @@ export class WeaponSystem {
 	spawnImpactSparks(worldPos: THREE.Vector3, heavy = false): void {
 		const p = worldPos.clone();
 		this.atContact(() => {
+			this.struck = true;
 			this.fx.sparks(p, heavy ? 14 : 8, heavy ? 2.8 : 2);
 			this.fx.puff(p, this.va.set(0, 0.15, 0), 0.08, 0.3, 0.5, heavy ? 0.3 : 0.2, 0xd9d5c8);
 		});
@@ -731,10 +736,10 @@ export class WeaponSystem {
 	}
 
 	private meleeContact(eq: WeaponKind): void {
-		const struck = this.contactQueue.length > 0;
+		this.struck = false;
 		this.flushContact();
-		let solid = struck;
-		if (!struck && playerMotion.layout) {
+		let solid: boolean = this.struck;
+		if (!solid && playerMotion.layout) {
 			const o = this.camera.position, d = this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
 			const hit = raycastLayout(playerMotion.layout, o.x, o.y, o.z, d.x, d.y, d.z, eq === "bat" ? 1.35 : 1.0);
 			if (hit) {
