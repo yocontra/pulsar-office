@@ -555,8 +555,8 @@ export function buildArchitecture(
 			const first = Math.max(0, Math.round((n - (count - 1) * pitch - span) / 2));
 			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
 		};
-		// One lamp, then two dark bays: the walls go from bright to dim and back, as in a real corridor.
-		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2).filter((_, i) => i % 3 === 1);
+		// The unbroken light spine of the Severance corridors.
+		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
 		const xs = kind === "corridor" ? [nx / 2 - 1] : starts(nx, spanX, 5);
 		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
 		for (const ix of xs) {
@@ -624,12 +624,22 @@ export function buildArchitecture(
 		trimDummy.updateMatrix();
 		intercomMats.push(trimDummy.matrix.clone());
 	}
-	for (const cz of [layout.lobby.minZ + 0.03, layout.corridor.minZ + 0.03]) {
-		trimDummy.position.set(layout.corridor.maxX - 0.35, 1.24, cz);
+	// On the lobby wall beside the corridor entrance, and on the end wall of the corridor.
+	for (const [cx, cz] of [[layout.corridor.maxX + 0.32, layout.lobby.minZ + 0.03], [layout.corridor.maxX - 0.35, layout.corridor.minZ + 0.03]] as const) {
+		trimDummy.position.set(cx, 1.24, cz);
 		trimDummy.rotation.set(0, 0, 0);
 		trimDummy.scale.set(0.11, 0.14, 0.04);
 		trimDummy.updateMatrix();
 		pullMats.push(trimDummy.matrix.clone());
+		// White pull bar and the break rod below it.
+		trimDummy.position.set(cx, 1.235, cz + 0.024);
+		trimDummy.scale.set(0.074, 0.02, 0.016);
+		trimDummy.updateMatrix();
+		switchMats.push(trimDummy.matrix.clone());
+		trimDummy.position.set(cx, 1.285, cz + 0.0205);
+		trimDummy.scale.set(0.05, 0.012, 0.002);
+		trimDummy.updateMatrix();
+		switchMats.push(trimDummy.matrix.clone());
 	}
 	if (switchMats.length > 0) {
 		const swInst = new THREE.InstancedMesh(boxGeo, switchMat, switchMats.length);

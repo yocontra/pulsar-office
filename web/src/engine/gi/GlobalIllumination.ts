@@ -271,7 +271,7 @@ export class GlobalIllumination {
 		for (let i = 0; i < n; i++) {
 			const [x, y, z, hx, hy, hz] = boxes[i]!;
 			const size = 4 * Math.max(hx * hy, hy * hz, hx * hz);
-			shared.uGiOcc.value[i]!.set(x, y, z, size * 14);
+			shared.uGiOcc.value[i]!.set(x, y, z, size * 30);
 			shared.uGiOccHalf.value[i]!.set(hx, hy, hz, 0);
 		}
 		shared.uGiOccCount.value = n;
@@ -425,18 +425,23 @@ const LIGHT = /* glsl */ `
 	float giOcc = giOcclusion( giP, giG );
 	iblIrradiance += giIrradiance( giP, giN, giG ) * giOcc;
 	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI * giOcc;
-	float giSharp = 1.0 - smoothstep( 0.14, 0.42, material.roughness );
+	float giSharp = 1.0 - smoothstep( 0.14, 0.42, material.roughness ); // below 6 % it is not worth a ray
 		// Blur grows with distance. Where it is wider than the scene detail, the volume light takes over and the ray stops.
 		float giSpread = 0.003 + material.roughness * material.roughness * 1.4;
-	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
+	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.06 && dot( giR, giG ) > 0.0 ) {
 		GiHit h;
 		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 1.1 / giSpread ), h ) ) {
 			vec3 hp = giP + giR * h.t;
 			float giCone = h.t * giSpread;
 			// The thin side of a lamp gets the same cone filter as its lens. Without it the reflection has a bright outline.
-			vec3 giE = ( h.n.y < -0.5 && hp.y > 2.5 ) || hp.y > 3.02 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
+			bool giLamp = ( h.n.y < -0.5 && hp.y > 2.5 ) || hp.y > 3.02;
+			vec3 giE = giLamp ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
+			// A thin tube (picture lamp) is far smaller than the blur of the floor. As a sharp hit it would draw a white line.
+			ivec2 giB = ivec2( ( h.box & 255 ) * 4, h.box >> 8 );
+			vec3 giS = texelFetch( uGiBoxes, giB + ivec2( 1, 0 ), 0 ).xyz - texelFetch( uGiBoxes, giB, 0 ).xyz;
+			float giKeep = step( 0.05, min( giS.x, giS.z ) );
 			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
-			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.35, 1.1, giCone ) ) );
+			giSpec = mix( giSpec, L, giKeep * giSharp * ( 1.0 - smoothstep( giLamp ? 0.35 : 0.06, giLamp ? 1.1 : 0.5, giCone ) ) ); // the lamps are filtered already; box edges are not
 		}
 	}
 	radiance += giSpec;

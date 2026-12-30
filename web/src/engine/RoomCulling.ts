@@ -45,14 +45,19 @@ export class RoomGraph {
 		return this.zones.find((q) => x >= q.minX - pad && x <= q.maxX + pad && z >= q.minZ - pad && z <= q.maxZ + pad) ?? null;
 	}
 
-	/** Ids of the rooms that a camera at x,z can see. `halfAngle` is half the horizontal view. Null: draw everything. */
-	visibleFrom(x: number, z: number, dirX: number, dirZ: number, halfAngle: number): Set<string> | null {
+	/**
+	 * The rooms that a camera at x,z can see, each with the wedges (from, to angle) that the doorways leave open.
+	 * `halfAngle` is half the horizontal view. Null: draw everything.
+	 */
+	visibleFrom(x: number, z: number, dirX: number, dirZ: number, halfAngle: number): Map<string, number[]> | null {
 		const start = this.zoneAt(x, z);
 		if (!start) return null;
-		const seen = new Set<string>();
+		const seen = new Map<string, number[]>();
 		const angle = (px: number, pz: number) => Math.atan2(dirX * (pz - z) - dirZ * (px - x), dirX * (px - x) + dirZ * (pz - z));
 		const visit = (q: Zone, lo: number, hi: number, from: Portal | null, depth: number) => {
-			seen.add(q.id);
+			const w = seen.get(q.id);
+			if (w) w.push(lo, hi);
+			else seen.set(q.id, [lo, hi]);
 			if (depth === 0) return;
 			for (const p of q.portals) {
 				if (from && p.ax === from.ax && p.az === from.az && p.bx === from.bx) continue;
@@ -84,10 +89,9 @@ export class RoomGraph {
  */
 export class RoomCulling {
 	private readonly graph: RoomGraph;
-	private readonly fixed = new Map<string, THREE.Object3D[]>();
+	private readonly fixed = new Map<string, Array<{ o: THREE.Object3D; x: number; z: number; r: number; on: boolean }>>();
 	private moverGroups: readonly THREE.Object3D[] = [];
 	private readonly hidden = new WeakSet<THREE.Object3D>();
-	private shown: Set<string> | null = null;
 	private readonly dir = new THREE.Vector3();
 	private readonly box = new THREE.Box3();
 
@@ -110,9 +114,10 @@ export class RoomCulling {
 			// A wall between two rooms shows on both sides. The margin covers rounding where it ends exactly on the edge of the next room.
 			const both = this.graph.zones.some((q) => q !== zone && min.x <= q.maxX + EDGE && max.x >= q.minX - EDGE && min.z <= q.maxZ + EDGE && max.z >= q.minZ - EDGE);
 			if (both) return;
+			const item = { o, x: (min.x + max.x) / 2, z: (min.z + max.z) / 2, r: Math.hypot(max.x - min.x, max.z - min.z) / 2 + 0.05, on: true };
 			const list = this.fixed.get(zone.id);
-			if (list) list.push(o);
-			else this.fixed.set(zone.id, [o]);
+			if (list) list.push(item);
+			else this.fixed.set(zone.id, [item]);
 		});
 	}
 
@@ -131,16 +136,32 @@ export class RoomCulling {
 		// Looking far up or down turns the view cone into the whole room.
 		const half = flat < 0.75 ? Math.PI : Math.atan((Math.tan((camera.fov * Math.PI) / 360) * camera.aspect) / flat) + 0.12;
 		const now = off ? null : this.graph.visibleFrom(e[12]!, e[14]!, this.dir.x / (flat || 1), this.dir.z / (flat || 1), half);
+		const x = e[12]!, z = e[14]!, dx = this.dir.x, dz = this.dir.z;
+		/** True when a circle on the floor plan touches one of the wedges. */
+		const inWedge = (wedges: number[] | undefined, px: number, pz: number, r: number): boolean => {
+			if (!wedges) return false;
+			const vx = px - x, vz = pz - z, d = Math.hypot(vx, vz);
+			if (d <= r + 0.3) return true;
+			const c = Math.atan2(dx * vz - dz * vx, dx * vx + dz * vz), w = Math.asin(r / d) + 0.01;
+			for (let i = 0; i < wedges.length; i += 2) {
+				const lo = wedges[i]! - w, hi = wedges[i + 1]! + w;
+				if ((c >= lo && c <= hi) || c + Math.PI * 2 <= hi || c - Math.PI * 2 >= lo) return true;
+			}
+			return false;
+		};
 		for (const [id, list] of this.fixed) {
-			const on = !now || now.has(id);
-			if (on === (!this.shown || this.shown.has(id))) continue;
-			for (const o of list) o.layers.mask = on ? 1 : 0;
+			const wedges = now?.get(id);
+			for (const item of list) {
+				const on = !now || inWedge(wedges, item.x, item.z, item.r);
+				if (on === item.on) continue;
+				item.on = on;
+				item.o.layers.mask = on ? 1 : 0;
+			}
 		}
-		this.shown = now;
 		for (const group of this.moverGroups) for (const root of group.children) {
 			if ((root as THREE.InstancedMesh).isInstancedMesh || this.moverGroups.includes(root)) continue;
 			const zone = now ? this.graph.zoneAt(root.position.x, root.position.z, -0.5) : null;
-			const on = !now || !zone || now.has(zone.id);
+			const on = !now || !zone || inWedge(now.get(zone.id), root.position.x, root.position.z, 2);
 			if (on === !this.hidden.has(root)) continue;
 			if (on) this.hidden.delete(root);
 			else this.hidden.add(root);

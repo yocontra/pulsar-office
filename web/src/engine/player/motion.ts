@@ -29,12 +29,14 @@ export interface PlayerMotion {
 	wallDistance: number;
 	/** 1, or a small factor when the user prefers reduced motion. */
 	comfort: number;
+	/** Metres that the body leans in to a stroke or to the weapon rack. Written by the weapons. */
+	lunge: number;
 	layout: FloorLayout | null;
 }
 
 export const playerMotion: PlayerMotion = {
 	yawRate: 0, pitchRate: 0, velRight: 0, velForward: 0, velUp: 0, speed: 0, step: 0, gait: 0, strike: 0, dip: 0,
-	breath: 0, exertion: 0, sprinting: false, crouch: 0, wallDistance: 9, comfort: 1, layout: null,
+	breath: 0, exertion: 0, sprinting: false, crouch: 0, wallDistance: 9, comfort: 1, lunge: 0, layout: null,
 };
 
 const reducedQuery = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;

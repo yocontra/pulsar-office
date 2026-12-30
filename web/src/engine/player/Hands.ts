@@ -132,10 +132,10 @@ export class HandRig {
 	 * Close the hand around `at`. `up` is the handle direction on the thumb side, `forward` is where the
 	 * knuckles point, `elbow` is where the arm comes from. All in view space.
 	 */
-	hold(grip: Grip, at: THREE.Vector3, up: THREE.Vector3, forward: THREE.Vector3, elbow: THREE.Vector3): void {
-		const p = pose(grip), t = this.grip === null ? 1 : this.step, flip = this.side === "Left" ? -1 : 1;
+	hold(grip: Grip, at: THREE.Vector3, up: THREE.Vector3, forward: THREE.Vector3, elbow: THREE.Vector3, open = false): void {
+		const p = pose(open ? "relaxed" : grip), centre = pose(grip).centre, t = this.grip === null ? 1 : this.step, flip = this.side === "Left" ? -1 : 1;
 		this.grip = grip;
-		this.centre.lerp(this.v.copy(p.centre).setX(p.centre.x * flip), t);
+		this.centre.lerp(this.v.copy(centre).setX(centre.x * flip), t);
 		this.x.copy(up).multiplyScalar(-flip).normalize();
 		this.z.copy(forward).negate();
 		this.z.addScaledVector(this.x, -this.z.dot(this.x)).normalize();
@@ -150,6 +150,8 @@ export class HandRig {
 		this.y.crossVectors(back, this.x);
 		this.forearm.quaternion.setFromRotationMatrix(this.m.makeBasis(this.x, this.y, back));
 		this.forearm.position.copy(this.wrist);
+		// The sleeve covers the whole arm when the hand reaches far out.
+		this.forearm.scale.z = Math.max(1, this.wrist.distanceTo(elbow) / 0.46);
 		const body = this.skin ?? this.standIn;
 		body.position.copy(this.wrist);
 		body.quaternion.copy(this.hand);

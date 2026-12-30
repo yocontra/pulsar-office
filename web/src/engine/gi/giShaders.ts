@@ -75,8 +75,9 @@ vec3 giCeilingGlow(vec3 hp, float width) {
 		int b = giIndexAt(int(c.x) + i);
 		ivec2 bt = ivec2((b & 255) * 4, b >> 8);
 		vec4 first = texelFetch(uGiBoxes, bt, 0);
-		if (first.w > 1.5 || first.y < 2.55) continue; // side lamps and picture lamps are not in the ceiling
+		if (first.w > 1.5) continue; // a side lamp is not in the ceiling
 		vec2 lo = first.xz, hi = texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz;
+		if (min(hi.x - lo.x, hi.y - lo.y) < 0.05) continue; // nor is a picture lamp
 		vec2 k = smoothstep(lo - w, lo + w, hp.xz) * (1.0 - smoothstep(hi - w, hi + w, hp.xz));
 		sum += giEmission(b) * k.x * k.y;
 	}
@@ -245,6 +246,6 @@ float giOcclusion(vec3 p, vec3 n) {
 		v *= 1.0 - c * area / (3.1416 * d2 + area) * (1.0 - d2 / s.w);
 	}
 	// Many boxes together (legs, seat, chair, person) hide the same part of the ceiling more than once. Bounced light stays.
-	return 0.34 + 0.66 * v;
+	return 0.24 + 0.76 * pow(v, 1.7);
 }
 `;
