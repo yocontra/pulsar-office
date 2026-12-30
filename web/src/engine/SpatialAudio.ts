@@ -6,7 +6,7 @@ import { planStep, PlayerFoley, STEP_LEVEL } from "./audio/foley.ts";
 import { IdleQueue, MixGraph, SampleLibrary, VOICE_LEVEL, type SampleKey } from "./audio/mix.ts";
 import { computePropagation, OPEN_LOWPASS_HZ, sameSpace } from "./audio/propagation.ts";
 import { pickVariant } from "./audio/rng.ts";
-import { IMPACT_VARIANTS, KEY_VARIANTS, STEP_VARIANTS, type FloorSurface, type PropMaterial } from "./audio/synth.ts";
+import { HURT_VARIANTS, IMPACT_VARIANTS, KEY_VARIANTS, STEP_VARIANTS, type FloorSurface, type PropMaterial } from "./audio/synth.ts";
 import { VoicePool, type Voice } from "./audio/voices.ts";
 
 export type { PropMaterial } from "./audio/synth.ts";
@@ -81,6 +81,7 @@ function readStoredMuted(): boolean {
 }
 
 export class SpatialAudio {
+	private readonly hurtAt = new Map<string, number>();
 	private ctx: BaseAudioContext | null = null;
 	private busSum: GainNode | null = null;
 	private mix: MixGraph | null = null;
@@ -829,6 +830,22 @@ export class SpatialAudio {
 		this.playBuffer(`impact:${material}:${this.variant(material, IMPACT_VARIANTS)}`, pos, {
 			gain: 0.4 * level * v ** 1.2, ref: 1.6, max: 26, priority: 3, rate: 0.93 + Math.random() * 0.14, lowpassHz: 1800 + 3400 * speed,
 		});
+	}
+
+	/** Wood on something hard enough to answer. */
+	playBatCrack(pos: Vec3, heavy = false): void {
+		this.playBuffer(`batcrack:${this.variant("batcrack", 3)}`, pos, { gain: heavy ? 0.85 : 0.66, ref: 2.2, max: 34, priority: 5, rate: (heavy ? 0.92 : 1) * (0.96 + Math.random() * 0.08) });
+	}
+
+	/** The cry of somebody who is hit. `id` gives each person a pitch of their own. */
+	playHurt(id: string, voiceId: string, pos: Vec3, hard: boolean): void {
+		const now = performance.now();
+		if (now - (this.hurtAt.get(id) ?? -1e9) < 260) return;
+		this.hurtAt.set(id, now);
+		let h = 0;
+		for (const c of id) h = (h * 31 + c.charCodeAt(0)) | 0;
+		const own = 0.92 + ((h >>> 0) % 17) / 100, sex = /^[ab]f_/.test(voiceId) ? "f" : "m";
+		this.playBuffer(`hurt:${sex}:${this.variant("hurt", HURT_VARIANTS)}`, pos, { gain: hard ? 0.62 : 0.48, ref: 1.8, max: 30, priority: 5, rate: own * (0.97 + Math.random() * 0.06) });
 	}
 
 	/** Mains off: the contactor drops, and the air, ballasts, tubes and machines stop together. */

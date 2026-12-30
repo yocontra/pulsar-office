@@ -1438,6 +1438,11 @@ export class OfficeEngine {
 			this.props?.burst(o.box, [...new Set(o.parts.map((p) => p.color))], fwd, o.material);
 			if (eq === "gun") { bestId = null; bestHitPos = null; }
 		}
+		if (eq === "bat") {
+			const wall = this.distanceToWall(origin, fwd, reach);
+			const d = bestHitPos ? bestDist : targets[0] ? targets[0].box.distanceToPoint(origin) : (first?.dist ?? (wall < reach ? wall : null));
+			if (d !== null) { const p = origin.clone().addScaledVector(fwd, d); this.audio.playBatCrack({ x: p.x, y: p.y, z: p.z }, heavy); }
+		}
 		if (eq === "gun" && !bestHitPos && !targets.length) {
 			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
 			if (lamp) this.weapons.breakLamp(lamp, origin, fwd);
@@ -1463,6 +1468,8 @@ export class OfficeEngine {
 		if (bestId && bestHitPos) {
 			this.weapons.spawnImpactSparks(bestHitPos, heavy || bestHeadshot);
 			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z }, heavy, bestHeadshot);
+			const face = this.getAgentHeadPos(bestId) ?? bestHitPos;
+			this.audio.playHurt(bestId, this.agentsById.get(bestId)?.voiceId ?? "", { x: face.x, y: face.y, z: face.z }, heavy || eq === "gun");
 			// A struck person shakes what stands near them.
 			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 3 : 2) : 0.8, 1.2);
 			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy, hitZone);

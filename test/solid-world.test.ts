@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { rayCapsule } from "../web/src/engine/rayCapsule.ts";
 import { solidBoxes } from "../web/src/engine/SolidMap.ts";
 import { OCC_CELLS, OCC_PER_CELL, OccluderGrid } from "../web/src/engine/gi/OccluderGrid.ts";
-import { footstep } from "../web/src/engine/audio/synth.ts";
+import { batCrack, footstep, hurt } from "../web/src/engine/audio/synth.ts";
 
 const v = (x: number, y: number, z: number) => ({ x, y, z });
 
@@ -69,5 +69,31 @@ describe("carpet steps", () => {
 			for (const s of x) { lp += (s - lp) * k; lo += lp * lp; hi += (s - lp) ** 2; }
 			expect(10 * Math.log10(hi / lo)).toBeLessThan(-9);
 		}
+	});
+});
+
+describe("hits", () => {
+	const sr = 48000;
+	/** Pitch by autocorrelation over 60 ms. */
+	const pitch = (x: Float32Array, at: number) => {
+		const n = 0.06 * sr, s = Math.floor(at * sr);
+		let best = 0, lag = 0;
+		for (let l = Math.floor(sr / 420); l < sr / 70; l++) {
+			let c = 0;
+			for (let i = 0; i < n; i++) c += x[s + i]! * x[s + i + l]!;
+			if (c > best * 1.02) { best = c; lag = l; }
+		}
+		return sr / lag;
+	};
+	it("a cry is voiced, falls in pitch, and differs between two people", () => {
+		const m = hurt(false, sr, 10400), f = hurt(true, sr, 10400);
+		expect(pitch(m, 0.05)).toBeGreaterThan(pitch(m, 0.22) * 1.1);
+		expect(pitch(f, 0.05)).toBeGreaterThan(pitch(m, 0.05) * 1.3);
+		expect(m.length / sr).toBeLessThan(0.6);
+	});
+	it("a bat cracks: the peak comes at once and is gone in a tenth of a second", () => {
+		const x = batCrack(sr, 10200), rms = (a: number, b: number) => Math.sqrt(x.slice(a * sr, b * sr).reduce((s, v) => s + v * v, 0) / ((b - a) * sr));
+		expect(x.findIndex((v) => Math.abs(v) > 0.6)).toBeLessThan(0.004 * sr);
+		expect(rms(0, 0.01)).toBeGreaterThan(rms(0.1, 0.14) * 20);
 	});
 });

@@ -155,6 +155,57 @@ function pink(n: number, rnd: Rng): Float32Array {
 	return out;
 }
 
+/** An ash bat that connects: a hard wooden crack with the short ring of the barrel, over the thud of what it struck. */
+export function batCrack(sr: number, seed: number): Float32Array {
+	const rnd = makeRng(seed), out = alloc(sr, 0.42), at = 0.0004;
+	burst(out, sr, at, 0.0001, 0.0011, 900, 9000, 2.4, rnd);
+	burst(out, sr, at, 0.0004, 0.007, 500, 3800, 1.3, rnd);
+	// Bending and hoop modes of a bat. Wood is lossy, so they last for hundredths of a second.
+	modes(out, sr, at, [[172, 0.11, 0.5], [585, 0.1, 0.8], [1190, 0.075, 1], [1720, 0.06, 0.95], [2480, 0.04, 0.6], [3350, 0.028, 0.35]], 0.8, 0.00012, rnd, 0.03);
+	burst(out, sr, at + 0.001, 0.003, 0.03, 50, 260, 2.2, rnd);
+	return finish(out, sr);
+}
+
+export const HURT_VARIANTS = 4;
+
+/** "Eugh": air driven out through a tight throat. The pitch jumps and falls, the vowel closes, and it ends as breath. */
+export function hurt(female: boolean, sr: number, seed: number): Float32Array {
+	const rnd = makeRng(seed), sec = 0.36 + rnd() * 0.18, out = alloc(sr, sec);
+	const top = (female ? 330 : 196) * (0.9 + rnd() * 0.22), low = top * (0.5 + rnd() * 0.1), tract = female ? 1.16 : 1;
+	const mix = (a: number, b: number, k: number) => a + (b - a) * k;
+	const bands = [[590, 440, 90, 1], [1480, 980, 130, 1.1], [2520, 2320, 190, 0.85], [3500, 3400, 280, 0.5]] as const;
+	const y1 = [0, 0, 0, 0], y2 = [0, 0, 0, 0];
+	let phase = 0, jitter = 1, shimmer = 1, prev = 0, cycle = 0;
+	for (let i = 0; i < out.length; i++) {
+		const t = i / sr, k = t / sec;
+		const f0 = mix(low, top, Math.min(1, t / 0.035) * (1 - Math.min(1, Math.max(0, (t - 0.05) / (sec - 0.05))) ** 0.8)) * jitter;
+		phase += f0 / sr;
+		if (phase >= 1) {
+			phase -= 1; cycle++;
+			// A strained voice is rough: every second pulse is weaker, and no two are equal.
+			jitter = 1 + (rnd() - 0.5) * 0.05;
+			shimmer = (cycle % 2 ? 1 : 0.74) * (0.88 + rnd() * 0.24);
+		}
+		// Rosenberg pulse: opens slowly, closes fast. Its slope excites the throat.
+		const flow = phase < 0.42 ? 0.5 - 0.5 * Math.cos((Math.PI * phase) / 0.42) : phase < 0.58 ? Math.cos((Math.PI * (phase - 0.42)) / 0.32) : 0;
+		const pulse = (flow - prev) * (sr / 48000) * shimmer;
+		prev = flow;
+		const voiced = Math.min(1, t / 0.012) * (1 - Math.max(0, (k - 0.62) / 0.38)) ** 1.3;
+		const breath = (rnd() * 2 - 1) * (0.02 + 0.075 * Math.min(1, Math.max(0, (k - 0.45) / 0.3))) * (1 - k) ** 0.6;
+		const x = pulse * voiced * 2 + breath;
+		let sum = 0;
+		for (let b = 0; b < 4; b++) {
+			const [from, to, width, level] = bands[b]!;
+			const f = mix(from, to, k ** 0.7) * tract, r = Math.exp((-Math.PI * width) / sr);
+			const y = x * (1 - r) * 8 + 2 * r * Math.cos((2 * Math.PI * f) / sr) * y1[b]! - r * r * y2[b]!;
+			y2[b] = y1[b]!; y1[b] = y;
+			sum += (b % 2 ? -1 : 1) * y * level;
+		}
+		out[i] = sum;
+	}
+	return finish(out, sr);
+}
+
 /** Longer than an ear remembers, and the channels and layers read it from different places. */
 export const AIR_LOOP_SEC = 24;
 

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require("/Users/contra/Projects/pulsar/node_modules/@playwright/test");
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || "@playwright/test");
 
 const ROOT = join(import.meta.dir, "..");
 const MEDIA_DIR = join(ROOT, "docs/media");

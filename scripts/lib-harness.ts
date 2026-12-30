@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 export const { chromium } = require(
-	process.env.PLAYWRIGHT_PATH || "/Users/contra/Projects/pulsar/node_modules/@playwright/test",
+	process.env.PLAYWRIGHT_PATH || "@playwright/test",
 );
 
 /** The CSP the daemon sends for this plugin (src/plugin/index.ts), so a blocked worker or WASM fails here too. */

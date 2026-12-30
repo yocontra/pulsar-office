@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 // Reuse Playwright installed in sibling pulsar repo if not installed locally
-const { chromium } = require("/Users/contra/Projects/pulsar/node_modules/@playwright/test");
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || "@playwright/test");
 
 const ROOT = join(import.meta.dir, "..");
 const OUT_DIR = process.env.OUT_DIR || join(ROOT, "tmp-captures");
