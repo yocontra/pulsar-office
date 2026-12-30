@@ -71,7 +71,7 @@ export class PropPhysics {
 			const p = this.planned.get(b.key)!;
 			this.setTint(kind, b.slot, p.tint);
 			this.writeMatrix(b, 1);
-			if (kind === "mug" && this.rng() < 0.3) { this.spilled.add(b); this.hideCoffee(b); } // an empty mug
+			if (kind === "mug" && (this.rng() < 0.2 || p.y > 1.5)) { this.spilled.add(b); this.hideCoffee(b); } // an empty mug
 		}
 		for (const kind of ["bullet", "dent", "coffee"] as const) {
 			const tex = decalTexture(kind);

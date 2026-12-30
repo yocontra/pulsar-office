@@ -104,7 +104,9 @@ export function planProps(layout: FloorLayout): PropPlan {
 		put(zone, "bin", x, 0.15, z, r() * 6.28);
 		for (let i = Math.floor(r() * 3); i > 0; i--) {
 			const a = r() * 6.28, d = span(r, 0.24, 0.5);
-			put(zone, "ball", x + Math.cos(a) * d, 0.02, z + Math.sin(a) * d, r() * 6.28);
+			const bx = x + Math.cos(a) * d, bz = z + Math.sin(a) * d;
+			if (statics.some((s) => s.minY < 0.06 && bx > s.minX - 0.05 && bx < s.maxX + 0.05 && bz > s.minZ - 0.05 && bz < s.maxZ + 0.05)) continue;
+			put(zone, "ball", bx, 0.02, bz, r() * 6.28);
 		}
 	};
 	/** A run of binders along Z on a credenza, some leaning gaps, facing +/-X. */
@@ -242,6 +244,7 @@ export function planProps(layout: FloorLayout): PropPlan {
 			for (const s of [-1, 1]) put("coffee", "stool", t.x + s * span(r, 0.72, 0.82), 0.241, t.z + span(r, -0.16, 0.16), r() * 6.28);
 		});
 		for (let i = 0; i < 4; i++) mug(r, "coffee", c.counterPos.x - span(r, 0.05, 0.3), COUNTER_TOP_Y, c.counterPos.z - 0.42 + i * 0.13);
+		for (let i = 0, z = c.counterPos.z - 1.5; i < 9; i++, z += r() < 0.3 ? span(r, 0.4, 0.55) : span(r, 0.11, 0.2)) mug(r, "coffee", c.maxX - span(r, 0.11, 0.16), 1.738, z);
 		bin(r, "coffee", c.counterPos.x - 0.62, c.counterPos.z + 1.9);
 	}
 
