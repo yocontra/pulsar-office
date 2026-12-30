@@ -29,6 +29,8 @@ export interface Piece {
 	lying: boolean;
 	/** Fast enough to be heard since the last sound. */
 	quietFor: number;
+	/** It lay still and starts to move again. */
+	onMove?: () => void;
 	onRest?: () => void;
 }
 export function makePiece(hull: THREE.Vector3[], box: THREE.Box3, material: PropMaterial, density: number, place: (m: THREE.Matrix4) => void): Piece {
@@ -60,6 +62,7 @@ export class Rubble {
 
 	launch(p: Piece, vel: THREE.Vector3, spin: THREE.Vector3): void {
 		if (!p.lying) { p.vel.add(vel); p.body?.setLinvel(p.vel, true); return; }
+		p.onMove?.();
 		p.lying = false; p.age = 0; p.speed = vel.length();
 		p.vel.copy(vel); p.spin.copy(spin);
 		const at = this.resting.indexOf(p);
@@ -91,6 +94,16 @@ export class Rubble {
 			if (p.pos.x > b.minX && p.pos.x < b.maxX && p.pos.z > b.minZ && p.pos.z < b.maxZ && p.pos.y < y1) continue;
 			this.walls.set(b, wd.w.createCollider(wd.R.ColliderDesc.cuboid(Math.max(0.01, (b.maxX - b.minX) / 2), (y1 - y0) / 2, Math.max(0.01, (b.maxZ - b.minZ) / 2)).setTranslation((b.minX + b.maxX) / 2, (y0 + y1) / 2, (b.minZ + b.maxZ) / 2).setFriction(0.6).setCollisionGroups(DEBRIS)));
 		}
+	}
+
+	/** Things that stood here are gone: what they held up falls, and nothing bounces off them any more. */
+	refresh(gone: THREE.Box3 | null): void {
+		const wd = sharedWorld(), now = new Set(this.solids());
+		for (const [b, c] of this.walls) if (!now.has(b)) { wd?.w.removeCollider(c, true); this.walls.delete(b); }
+		if (this.active.length && wd) for (const p of this.active) this.enclose(p);
+		if (!gone) return;
+		const box = gone.clone().expandByVector(P.set(0.25, 0, 0.25)); box.min.y = 0.1; box.max.y += 0.9;
+		for (const p of [...this.resting]) if (box.containsPoint(p.pos)) this.launch(p, new THREE.Vector3(0, -0.05, 0), new THREE.Vector3());
 	}
 
 	/** Puts a piece down without a fall. */

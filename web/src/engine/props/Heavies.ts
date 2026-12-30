@@ -347,7 +347,9 @@ export class Heavies {
 		this.rubble.draw(body);
 		group.updateMatrixWorld(true);
 		for (const m of meshes) this.w.wrecks.addTarget(m);
-		return { chunk, body, group, meshes, loose, solid: null };
+		const p: Part = { chunk, body, group, meshes, loose, solid: null };
+		body.onMove = () => { for (const m of meshes) this.w.wrecks.hideTarget(m); if (p.solid) { this.unblock(p.solid); p.solid = null; } };
+		return p;
 	}
 	private discard(p: Part): void { this.rubble.drop(p.body); p.group.removeFromParent(); for (const m of p.meshes) this.w.wrecks.removeTarget(m); }
 
@@ -401,7 +403,7 @@ export class Heavies {
 	private show(c: Cell, dir: THREE.Vector3 | null, quiet: boolean, from: Stage = 0, punch = 0.6, h?: SurfaceHit): void {
 		const { ledger, props, fx } = this.w, r = ledger.records.get(c.key)!, rng = seeded(`${c.key}#break`);
 		const push = dir ? new THREE.Vector3(dir.x, 0, dir.z).normalize() : v3(r.dir).setY(0).normalize();
-		if (r.stage === 3) this.clearTop(c, push, quiet);
+		const riders = r.stage === 3 ? this.clearTop(c, push, quiet) : [];
 		this.take(c.asm);
 		if (c.whole) { this.discard(c.whole); c.whole = null; }
 		if (!c.chunk || isEmpty(c.chunk)) { if (r.stage === 3) this.gone(c); return; }
@@ -418,6 +420,7 @@ export class Heavies {
 			for (const p of pieces) c.parts.push(this.part(c, p.chunk, p.loose));
 			this.crack(c, box, rng);
 		}
+		for (const o of riders) c.parts.push(o);
 		const pivot = (p: Part) => p.body.pivot;
 		if (quiet) {
 			c.parts.forEach((p, i) => {
@@ -444,19 +447,25 @@ export class Heavies {
 			for (let i = 0; i < 3; i++) fx.dust(new THREE.Vector3(box.min.x + rng() * (box.max.x - box.min.x), mid.y * (0.4 + rng() * 0.8), box.min.z + rng() * (box.max.z - box.min.z)), UP, look[0]!, true);
 			props.onImpact?.({ pos: { x: mid.x, y: mid.y, z: mid.z }, speed: 6, material: "stone", kind: "mug", broke: true, sound: c.material });
 		}
+		this.gone(c);
 		const tall = c.kind === "case" || c.kind === "frame", lean = c.front ?? push, k = 0.35 + punch * 0.9;
-		c.parts.forEach((p) => {
+		c.parts.forEach((p, i) => {
 			if (p.loose && !p.body.lying) return;
 			const out = pivot(p).clone().sub(mid).setY(0), v = push.clone().multiplyScalar(k * 0.8).addScaledVector(out.lengthSq() > 1e-4 ? out.normalize() : out, 0.35 * k + rng() * 0.3);
 			const w = new THREE.Vector3((rng() - 0.5) * 1.6, (rng() - 0.5) * 1.2, (rng() - 0.5) * 1.6);
 			if (tall) {
 				// It goes over its lower edge, so the middle moves as fast as the turn asks for.
-				const way = c.kind === "frame" ? push.clone().multiplyScalar(rng() < 0.75 ? 1 : -1) : lean, turn = (c.kind === "frame" ? 1.1 : 1.7) + rng() * 0.7;
+				const way = c.kind === "frame" ? push.clone().multiplyScalar(rng() < 0.75 ? 1 : -1) : lean, turn = (c.kind === "frame" ? 1.3 : 2.5) + rng() * 0.9;
 				w.addScaledVector(new THREE.Vector3().crossVectors(UP, way), turn); v.addScaledVector(way, turn * Math.max(0.2, pivot(p).y) * 0.9);
-			} else if (c.kind === "chair") { v.addScaledVector(push, 0.9 * k); v.y += 0.8 * k; w.multiplyScalar(2.4); }
+			} else if (c.kind === "seat") {
+				// The back folds over the seat; the halves of the seat drop apart.
+				if (i === 0) { w.addScaledVector(new THREE.Vector3().crossVectors(UP, lean), 3.2); v.addScaledVector(lean, 1.3).setY(1.1); }
+				else { w.addScaledVector(new THREE.Vector3().crossVectors(UP, out), 1.8 + rng()); v.y += 0.9; }
+			} else if (c.kind === "counter") w.addScaledVector(new THREE.Vector3().crossVectors(UP, push), 1.3 + rng() * 1.2);
+			else if (c.kind === "chair") { v.addScaledVector(push, 0.9 * k); v.y += 0.8 * k; w.multiplyScalar(2.4); }
 			this.free(c, p, v, w);
 		});
-		this.gone(c);
+		this.rubble.refresh(c.box);
 		this.w.startle(mid.x, mid.z);
 	}
 
@@ -494,8 +503,6 @@ export class Heavies {
 	}
 
 	private free(c: Cell, p: Part, vel: THREE.Vector3, spin: THREE.Vector3): void {
-		for (const m of p.meshes) this.w.wrecks.hideTarget(m);
-		if (p.solid) { this.unblock(p.solid); p.solid = null; }
 		p.body.onRest = () => { this.landed(c, p); this.save(c); };
 		this.rubble.launch(p.body, vel, spin);
 	}
@@ -521,13 +528,19 @@ export class Heavies {
 
 	// ------------------------------------------------------------------------------------------------ what stood on it, and the way
 
-	private clearTop(c: Cell, dir: THREE.Vector3, quiet: boolean): void {
+	private clearTop(c: Cell, dir: THREE.Vector3, quiet: boolean): Part[] {
 		const { breakables, wrecks, props, arch } = this.w, top = c.kind === "desk" ? 0.745 : c.box.max.y, zone = c.box.clone();
 		zone.min.x += 0.02; zone.min.z += 0.02; zone.max.x -= 0.02; zone.max.z -= 0.02;
 		zone.max.y = top + 0.75;
-		if (c.kind === "frame" || c.kind === "chair" || c.box.min.y > 0.3) { if (c.box.min.y > 0.3) zone.min.y = c.box.min.y - 0.02; else return; }
-		const mid = new THREE.Vector3(), list = [...(arch.userData.fixtures as Fixture[]), ...(arch.userData.liveFixtures as () => Fixture[])()];
-		for (const f of list) if (!wrecks.isDown(f)) { wrecks.boxOf(f).getCenter(mid); if (zone.containsPoint(mid)) wrecks.fell(f, dir, quiet); }
+		if (c.kind === "frame" || c.kind === "chair" || c.box.min.y > 0.3) { if (c.box.min.y > 0.3) zone.min.y = c.box.min.y - 0.02; else return []; }
+		const riders: Part[] = [], mid = new THREE.Vector3(), list = [...(arch.userData.fixtures as Fixture[]), ...(arch.userData.liveFixtures as () => Fixture[])()];
+		for (const f of list) {
+			wrecks.boxOf(f).getCenter(mid);
+			if (!zone.containsPoint(mid)) continue;
+			wrecks.fell(f, dir, quiet);
+			// A terminal without a cable to a desk is no loose object. It falls as one piece.
+			if (f.kind === "crt") { const p = this.rider(c, f.objects!); if (p) riders.push(p); }
+		}
 		for (const k of c.desks) if (c.kind === "desk") wrecks.fellTerminal(k, dir, quiet);
 		let loud = quiet ? 0 : 7;
 		for (const o of breakables.objects) { if (o.broken) continue; o.box.getCenter(mid); if (!zone.containsPoint(mid)) continue; if (loud-- > 0) wrecks.breakObject(o, dir); else breakables.smash(o); }
@@ -546,6 +559,21 @@ export class Heavies {
 		this.erase(skin);
 		const shade = arch.getObjectByName("ContactShadowDecals") as THREE.InstancedMesh | undefined;
 		if (shade) for (let i = 0, m = new THREE.Matrix4(); i < shade.count; i++) { shade.getMatrixAt(i, m); mid.setFromMatrixPosition(m); if (holds(c.asm.box, mid.x, 0.5, mid.z) && c.asm.cells.every((q) => this.w.ledger.stage(q.key) === 3)) { shade.setMatrixAt(i, m.makeScale(0, 0, 0)); shade.instanceMatrix.needsUpdate = true; } }
+		return riders;
+	}
+
+	/** A whole object that stood on the furniture, as a piece. */
+	private rider(c: Cell, objects: readonly THREE.Object3D[]): Part | null {
+		const chunk = emptyChunk();
+		for (const o of objects) { o.updateWorldMatrix(true, true); o.traverse((q) => {
+			const m = q as THREE.Mesh;
+			if (!m.isMesh || !shown(m) || Array.isArray(m.material) || m.material.transparent) return;
+			const g = m.geometry, n = g.index ? g.index.count : g.attributes.position!.count;
+			chunk.refs.set(makeSource(m, -1, m.material, () => ({ surface: "plastic", color: 0x3a3d3c })), Array.from({ length: n }, (_, i) => (g.index ? g.index.getX(i) : i)));
+		}); }
+		if (isEmpty(chunk)) return null;
+		for (const o of objects) o.visible = false;
+		return this.part(c, chunk, false);
 	}
 
 	/** Takes flat leftovers of the merged dressing out of a space. */
@@ -575,11 +603,11 @@ export class Heavies {
 		const s = this.solids;
 		if (!s) return;
 		const { min, max } = c.asm.box;
-		if (c.asm.cells.length === 1) { s.remove(min.x, max.x, min.z, max.z, 0); return; }
 		s.remove(min.x, max.x, min.z, max.z, 0);
 		for (const q of c.asm.cells) if (q.solid) { this.unblock(q.solid); q.solid = null; }
 		for (const q of c.asm.cells) if (this.w.ledger.stage(q.key) < 3) { q.solid = this.boxOf(q); s.add(q.solid as AABB & { maxY: number }); }
 		for (const q of c.asm.cells) for (const p of q.parts) if (p.solid) { p.solid = null; this.landed(q, p); }
+		this.rubble.refresh(null);
 	}
 	private boxOf(c: Cell): AABB { const e = 0.05; return { minX: c.box.min.x + e, maxX: c.box.max.x - e, minZ: c.box.min.z + e, maxZ: c.box.max.z - e, minY: 0, maxY: c.kind === "desk" ? 0.745 : c.box.max.y, label: c.kind === "desk" || c.kind === "table" ? "desk-part" : "part" }; }
 

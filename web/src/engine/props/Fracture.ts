@@ -27,7 +27,7 @@ export interface Chunk { refs: Map<Source, number[]>; cut: Map<Source, Vert[]>; 
 export const emptyChunk = (): Chunk => ({ refs: new Map(), cut: new Map(), core: [] });
 
 /** What shows inside a broken thing. */
-export const CORE: Record<Surface, number> = { wood: 0xc79f6c, metal: 0x6d7174, plastic: 0x55585a, cloth: 0xd9c489, paper: 0xd8d2c0, plaster: 0xd9d6cb, glass: 0xb9c6c2, carpet: 0x8a8678, lamp: 0xd8d8d8 };
+export const CORE: Record<Surface, number> = { wood: 0xa07c54, metal: 0x6d7174, plastic: 0x55585a, cloth: 0xd9c489, paper: 0xd8d2c0, plaster: 0xd9d6cb, glass: 0xb9c6c2, carpet: 0x8a8678, lamp: 0xd8d8d8 };
 
 const V = new THREE.Vector3();
 export function worldOf(s: Source, i: number): number {
