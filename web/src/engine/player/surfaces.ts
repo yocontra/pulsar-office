@@ -8,13 +8,13 @@ const SURFACES: Record<string, Surface> = {
 	GunSlate: { color: 0x7d848b, roughness: 0.42, metalness: 1, detail: "steel" },
 	GunChrome: { color: 0xc4c8ca, roughness: 0.26, metalness: 1, detail: "steel" },
 	GunBrass: { color: 0xd8b066, roughness: 0.34, metalness: 1, detail: "steel" },
-	GunWalnut: { color: 0x85583a, roughness: 0.55, metalness: 0, detail: "wood-y", clearcoat: 0.1 },
-	BatWalnut: { color: 0x9a6a42, roughness: 0.5, metalness: 0, detail: "wood-y", clearcoat: 0.25 },
+	GunWalnut: { color: 0x5c3d2a, roughness: 0.55, metalness: 0, detail: "wood-y", clearcoat: 0.1 },
+	BatWalnut: { color: 0x6e4a30, roughness: 0.5, metalness: 0, detail: "wood-y", clearcoat: 0.25 },
 	BatLeather: { color: 0x43372e, roughness: 0.8, metalness: 0, detail: "leather" },
 	BatBrass: { color: 0xd8b066, roughness: 0.36, metalness: 1, detail: "steel" },
 	SawSteel: { color: 0xc3c7c9, roughness: 0.32, metalness: 1, detail: "steel" },
 	SawBrass: { color: 0xd8b066, roughness: 0.36, metalness: 1, detail: "steel" },
-	SawWalnut: { color: 0x8c5e3b, roughness: 0.52, metalness: 0, detail: "wood-x", clearcoat: 0.15 },
+	SawWalnut: { color: 0x65432c, roughness: 0.52, metalness: 0, detail: "wood-x", clearcoat: 0.15 },
 	FPArmSuit: { color: 0x3a4148, roughness: 0.88, metalness: 0, detail: "cloth" },
 	FPArmSuitDark: { color: 0x2b3036, roughness: 0.9, metalness: 0 },
 	FPArmCuff: { color: 0xe4e3dc, roughness: 0.82, metalness: 0 },
@@ -31,9 +31,10 @@ float dNoise(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 *
 const WOOD = (p: string): string => /* glsl */ `
 	vec3 wp = ${p};
 	float warp = dNoise(wp * vec3(38.0, 5.0, 38.0)) * 1.4 + dNoise(wp * vec3(9.0, 2.0, 9.0)) * 2.5;
-	float ring = 0.5 + 0.5 * sin((wp.x * 1.0 + wp.z * 0.45) * 620.0 + warp * 4.0);
+	float ring = 0.5 + 0.5 * sin((wp.x * 1.0 + wp.z * 0.45) * 430.0 + warp * 5.5);
+	ring = ring * ring;
 	float pore = smoothstep(0.62, 0.9, dNoise(wp * vec3(900.0, 34.0, 900.0)));
-	diffuseColor.rgb *= mix(0.56, 1.12, ring * 0.65 + 0.35 * dNoise(wp * vec3(60.0, 3.0, 60.0))) * (1.0 - 0.42 * pore);
+	diffuseColor.rgb *= mix(0.72, 1.14, ring * 0.45 + 0.55 * dNoise(wp * vec3(60.0, 3.0, 60.0))) * (1.0 - 0.42 * pore);
 	dRough = 0.16 * pore - 0.05 * ring;`;
 const BODY: Record<Detail, string> = {
 	"wood-y": WOOD("vObj"),

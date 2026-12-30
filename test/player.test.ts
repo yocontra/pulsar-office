@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { AABB } from "../web/src/engine/FloorLayout.ts";
-import { PLAYER_RADIUS } from "../web/src/engine/FloorLayout.ts";
 import { HeadMotion, type StepEvent } from "../web/src/engine/player/HeadMotion.ts";
 import { canSprint, type LocomotionState, type MoveIntent, SPRINT_SPEED, stepLocomotion, WALK_SPEED } from "../web/src/engine/player/Locomotion.ts";
 import { Spring } from "../web/src/engine/player/math.ts";
+import { raycastLayout } from "../web/src/engine/player/raycast.ts";
+import { buildFloorLayout, PLAYER_RADIUS } from "../web/src/engine/FloorLayout.ts";
 
 const still: MoveIntent = { forward: 0, right: 0, yaw: 0, sprint: false, crouch: false, grounded: true };
 const start = (): LocomotionState => ({ x: 0, z: 0, vx: 0, vz: 0 });
@@ -136,5 +137,19 @@ describe("head motion", () => {
 			expect(a.x).toBeCloseTo(b.x, 10);
 			expect(a.v).toBeCloseTo(b.v, 10);
 		}
+	});
+});
+
+describe("shot surfaces", () => {
+	const l = buildFloorLayout([], ["alpha", "beta"]);
+	it("finds walls, floor and ceiling with a normal that faces the shooter", () => {
+		const z = (l.corridor.minZ + l.corridor.maxZ) / 2;
+		const down = raycastLayout(l, 0, 1.6, z, 0, -1, 0, 40)!, up = raycastLayout(l, 0, 1.6, z, 0, 1, 0, 40)!;
+		expect([down.surface, down.ny, down.t]).toEqual(["carpet", 1, 1.6]);
+		expect([up.surface, up.ny]).toEqual(["ceiling", -1]);
+		const wall = l.walls.find((w) => w.kind === "corridor" || w.kind === "room")!;
+		const side = raycastLayout(l, wall.cx + wall.width / 2 + 0.5, (wall.baseY ?? 0) + wall.height / 2, wall.cz, -1, 0, 0, 5)!;
+		expect(side.t).toBeLessThanOrEqual(0.5 + 1e-9);
+		expect(side.nx).toBe(1);
 	});
 });

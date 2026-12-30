@@ -79,7 +79,7 @@ export class EffectPools {
 			shell: make(case9, new THREE.MeshStandardMaterial({ color: 0xd9b063, metalness: 1, roughness: 0.28, side: THREE.DoubleSide }), 24),
 			spark: make(new THREE.BoxGeometry(0.003, 0.003, 0.018), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.9, 1.1) }), 64),
 			paper: make(new THREE.PlaneGeometry(0.148, 0.21), new THREE.MeshStandardMaterial({ color: 0xf0eadb, roughness: 0.9, side: THREE.DoubleSide }), 48),
-			chip: make(new THREE.TetrahedronGeometry(0.006), new THREE.MeshStandardMaterial({ roughness: 0.9 }), 96),
+			chip: make(new THREE.DodecahedronGeometry(0.0032).scale(1, 0.55, 1.3), new THREE.MeshStandardMaterial({ roughness: 0.9 }), 96),
 			hole: make(hole, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), 24),
 		};
 		for (let i = 0; i < 96; i++) this.pools.chip.mesh.setColorAt(i, this.color.setHex(0xffffff));
@@ -175,7 +175,7 @@ export class EffectPools {
 		const d = DUST[surface];
 		const chip = this.pools.chip;
 		for (let i = 0; i < Math.round(d.chips * power); i++) {
-			const slot = chip.next, p = this.spawn("chip", pos, rand(0.5, 1.1), rand(0.4, 1.25));
+			const slot = chip.next, p = this.spawn("chip", pos, rand(0.5, 1.1), rand(0.35, 1.3));
 			chip.mesh.setColorAt(slot, this.color.setHex(d.color).multiplyScalar(rand(0.7, 1.05)));
 			p.vel.set(rand(-1, 1), rand(-0.6, 1.1), rand(-1, 1)).multiplyScalar(1.3).addScaledVector(normal, rand(0.8, 2.6));
 			p.spin.set(rand(-20, 20), rand(-20, 20), rand(-20, 20));
