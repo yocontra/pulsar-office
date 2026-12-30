@@ -1,3 +1,4 @@
+import { MANTLE, STEP_UP, type SolidWorld } from "./SolidMap.ts";
 import { breakerPosition } from "./MainBreaker.ts";
 import * as THREE from "three";
 import {
@@ -5,8 +6,7 @@ import {
 	type FloorLayout,
 	PLAYER_EYE_HEIGHT,
 	PLAYER_RADIUS,
-	resolvePlayerCollision,
-} from "./FloorLayout.ts";
+	resolvePlayerCollision, type AABB } from "./FloorLayout.ts";
 import type { SpatialAudio } from "./SpatialAudio.ts";
 import { HeadMotion, type StepEvent } from "./player/HeadMotion.ts";
 import { canSprint, type MoveIntent, stepLocomotion } from "./player/Locomotion.ts";
@@ -33,12 +33,12 @@ export interface PlayerStepEvent extends StepEvent {
 }
 
 const GRAVITY = 14.5;
-/** A standing jump lifts the eye 0.45 m. */
-const JUMP_SPEED = Math.sqrt(2 * 14.5 * 0.45);
+/** A jump lifts the feet 0.62 m; the hands add the rest onto a table. */
+const JUMP_SPEED = Math.sqrt(2 * 14.5 * 0.62);
 /** The knees take the same visible load as from the higher jump that the landing was tuned for. */
 const LAND_WEIGHT = 1.27;
 /** Head height above the eye line that still clears the corridor ceiling. */
-const MAX_JUMP = 0.5;
+const MAX_JUMP = 0.72;
 const CROUCH_DROP = 0.62;
 
 export class PlayerController {
@@ -79,7 +79,16 @@ export class PlayerController {
 	private exitLeanTimer: ReturnType<typeof setTimeout> | null = null;
 	private enabled = true;
 	private touchMoveVec = new THREE.Vector2(0, 0);
+	/** Height of the feet over the floor of the building. */
 	private verticalOffset = 0;
+	/** Height of what the player jumped from. */
+	private jumpFrom = 0;
+	/** The eye follows a climb a little later than the feet. */
+	private climbLag = 0;
+	private girth = PLAYER_RADIUS;
+	/** The built world, and the people near by; both from the engine. */
+	solids: SolidWorld | null = null;
+	readonly people: AABB[] = [];
 	private verticalVel = 0;
 	private grounded = true;
 
@@ -169,7 +178,7 @@ export class PlayerController {
 	private settleBody(): void {
 		this.velocity.set(0, 0, 0);
 		this.verticalVel = 0;
-		this.verticalOffset = 0;
+		this.verticalOffset = this.climbLag = 0;
 		this.grounded = true;
 		this.head.rest();
 		this.crouchSpring.reset();
@@ -422,7 +431,11 @@ export class PlayerController {
 		const b = this.body;
 		b.x = this.pos.x; b.z = this.pos.z; b.vx = this.velocity.x; b.vz = this.velocity.z;
 		const before = -b.vx * Math.sin(this.yaw) - b.vz * Math.cos(this.yaw);
-		const travelled = stepLocomotion(b, i, dt, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
+		const step = this.grounded ? STEP_UP : MANTLE;
+		// On furniture there is little room: a person there stands narrow. The width comes back slowly, so nothing shoves.
+		this.girth += ((this.verticalOffset > 0.3 ? 0.2 : PLAYER_RADIUS) - this.girth) * (1 - Math.exp(-dt * (this.verticalOffset > 0.3 ? 30 : 7)));
+		const travelled = stepLocomotion(b, i, dt, this.girth, this.solids?.around(b.x, b.z, this.verticalOffset, step, this.people) ?? layout.colliders);
+		const floor = this.solids?.support(b.x, b.z, this.verticalOffset + step) ?? 0;
 		this.pos.x = b.x;
 		this.pos.z = b.z;
 		this.velocity.set(b.vx, 0, b.vz);
@@ -436,21 +449,28 @@ export class PlayerController {
 		this.groundTime += dt;
 		if (this.enabled && this.grounded && this.groundTime > 0.09 && this.keys.has("Space")) {
 			this.verticalVel = JUMP_SPEED;
+			this.jumpFrom = this.verticalOffset;
 			this.grounded = false;
 			this.head.takeOff();
 			this.audio.playJump(floorSurfaceAt(layout, b.x, b.z));
 		}
+		if (this.grounded && floor > this.verticalOffset) { this.climbLag += floor - this.verticalOffset; this.verticalOffset = floor; }
+		else if (this.grounded && floor < this.verticalOffset - 0.02) { this.grounded = false; this.verticalVel = 0; this.jumpFrom = this.verticalOffset; }
+		this.climbLag *= Math.exp(-dt * 11);
 		if (!this.grounded) {
 			this.verticalOffset += this.verticalVel * dt - 0.5 * GRAVITY * dt * dt;
 			this.verticalVel -= GRAVITY * dt;
-			if (this.verticalOffset > MAX_JUMP) {
-				this.verticalOffset = MAX_JUMP;
+			// The head stays under the ceiling.
+			const top = Math.min(this.jumpFrom + MAX_JUMP, layout.corridor.ceilingY - PLAYER_EYE_HEIGHT - 0.16);
+			if (this.verticalOffset > top) {
+				this.verticalOffset = top;
 				if (this.verticalVel > 0) this.verticalVel = 0;
 			}
-			if (this.verticalOffset <= 0) {
+			if (this.verticalOffset <= floor && this.verticalVel <= 0) {
 				// Speed at the floor from the energy balance, so it does not depend on where in the frame contact was.
-				const impact = Math.sqrt(Math.max(0, this.verticalVel * this.verticalVel + 2 * GRAVITY * this.verticalOffset));
-				this.verticalOffset = 0;
+				const impact = Math.sqrt(Math.max(0, this.verticalVel * this.verticalVel + 2 * GRAVITY * (this.verticalOffset - floor)));
+				this.climbLag += floor - this.verticalOffset;
+				this.verticalOffset = floor;
 				this.verticalVel = 0;
 				this.grounded = true;
 				this.groundTime = 0;
@@ -461,7 +481,7 @@ export class PlayerController {
 			}
 		}
 		const crouch = this.crouchSpring.step(i.crouch ? 1 : 0, dt);
-		this.pos.y = PLAYER_EYE_HEIGHT + this.verticalOffset - crouch * CROUCH_DROP;
+		this.pos.y = PLAYER_EYE_HEIGHT + this.verticalOffset - this.climbLag - crouch * CROUCH_DROP;
 
 		const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
 		const velRight = b.vx * cos - b.vz * sin;

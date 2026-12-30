@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as THREE from "three";
 import { rayCapsule } from "../web/src/engine/rayCapsule.ts";
-import { solidBoxes } from "../web/src/engine/SolidMap.ts";
+import { buildSolidWorld } from "../web/src/engine/SolidMap.ts";
 import { OCC_CELLS, OCC_PER_CELL, OccluderGrid } from "../web/src/engine/gi/OccluderGrid.ts";
 import { batCrack, footstep, hurt } from "../web/src/engine/audio/synth.ts";
 
@@ -26,20 +26,30 @@ describe("solid world", () => {
 		return m;
 	};
 	const bounds = { minX: -5, maxX: 5, minZ: -5, maxZ: 5 };
-	const solidAt = (boxes: ReturnType<typeof solidBoxes>, x: number, z: number, r = 0.36) =>
+	const solidAt = (boxes: ReturnType<typeof buildSolidWorld>["boxes"], x: number, z: number, r = 0.36) =>
 		boxes.some((b) => Math.hypot(x - Math.max(b.minX, Math.min(x, b.maxX)), z - Math.max(b.minZ, Math.min(z, b.maxZ))) < r);
 	it("stops a body at a cabinet, not at a rug, a sign or a decal", () => {
 		const g = new THREE.Group();
 		g.add(box(1, 1.2, 0.5, 2, 0.6, 0), box(2, 0.02, 2, -3, 0.01, 0), box(0.6, 0.3, 0.1, -3, 2.4, 3), box(1, 1, 0.01, -3, 1, -3, new THREE.MeshBasicMaterial({ depthWrite: false })));
-		const b = solidBoxes([g], bounds, [], []);
+		const b = buildSolidWorld([g], bounds, [], []).boxes;
 		expect(solidAt(b, 2, 0.4)).toBe(true);
 		expect(solidAt(b, 2, 0.75)).toBe(false);
 		for (const [x, z] of [[-3, 0], [-3, 3], [-3, -3]] as const) expect(solidAt(b, x, z)).toBe(false);
 	});
+	it("knows how high a table is, and what stands on it", () => {
+		const g = new THREE.Group();
+		g.add(box(1.6, 0.75, 0.8, 0, 0.375, 0), box(0.4, 0.4, 0.4, 0.5, 0.95, 0));
+		const w = buildSolidWorld([g], bounds, [], [{ minX: -0.8, maxX: 0.8, minZ: -0.4, maxZ: 0.4 }]);
+		expect(w.support(-0.3, 0, 1)).toBeCloseTo(0.75, 1);
+		expect(w.support(-0.3, 0, 0.5)).toBe(0);
+		expect(solidAt(w.around(-0.3, 0, 0, 0.14, []), -0.3, 0)).toBe(true);
+		expect(solidAt(w.around(-0.3, 0, 0.75, 0.14, []), -0.3, 0, 0.2)).toBe(false);
+		expect(solidAt(w.around(0.5, 0, 0.75, 0.14, []), 0.5, 0, 0.2)).toBe(true);
+	});
 	it("keeps a doorway open", () => {
 		const g = new THREE.Group();
 		g.add(box(4, 2, 0.1, 0, 1, 0));
-		expect(solidAt(solidBoxes([g], bounds, [{ minX: -0.6, maxX: 0.6, minZ: -0.7, maxZ: 0.7 }], []), 0, 0)).toBe(false);
+		expect(solidAt(buildSolidWorld([g], bounds, [{ minX: -0.6, maxX: 0.6, minZ: -0.7, maxZ: 0.7 }], []).boxes, 0, 0)).toBe(false);
 	});
 });
 

@@ -5,32 +5,44 @@ const CELL = 0.08;
 /** Between shin and chest: what stops a walking person. Paper, cables and door sills are below, signs and lamps above. */
 const LOW = 0.28;
 const HIGH = 1.45;
+/** Something above a surface up to here means that nobody can stand on it. */
+const HEADROOM = 2.2;
+const TALL = 99;
+/** What a foot climbs without a jump, and what the arms add at the end of a jump. */
+export const STEP_UP = 0.14;
+export const MANTLE = 0.26;
 
 /** Marks on a floor grid every place where a triangle passes through the height of a body. */
 export class SolidGrid {
 	readonly nx: number;
 	readonly nz: number;
 	readonly cells: Uint8Array;
+	/** Height of the highest surface in the cell. */
+	readonly tops: Float32Array;
 	constructor(readonly minX: number, readonly minZ: number, maxX: number, maxZ: number) {
 		this.nx = Math.max(1, Math.ceil((maxX - minX) / CELL));
 		this.nz = Math.max(1, Math.ceil((maxZ - minZ) / CELL));
 		this.cells = new Uint8Array(this.nx * this.nz);
+		this.tops = new Float32Array(this.nx * this.nz);
 	}
 
-	private mark(x: number, z: number): void {
+	private mark(x: number, y: number, z: number): void {
 		const i = Math.floor((x - this.minX) / CELL), j = Math.floor((z - this.minZ) / CELL);
-		if (i >= 0 && j >= 0 && i < this.nx && j < this.nz) this.cells[j * this.nx + i] = 1;
+		if (i < 0 || j < 0 || i >= this.nx || j >= this.nz) return;
+		const k = j * this.nx + i;
+		if (y <= HIGH) this.cells[k] = 1;
+		this.tops[k] = Math.max(this.tops[k]!, y);
 	}
 
 	triangle(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): void {
-		if (Math.max(a.y, b.y, c.y) < LOW || Math.min(a.y, b.y, c.y) > HIGH) return;
+		if (Math.max(a.y, b.y, c.y) < LOW || Math.min(a.y, b.y, c.y) > HEADROOM) return;
 		const ab = a.distanceTo(b), ac = a.distanceTo(c), bc = b.distanceTo(c);
 		const n = Math.min(400, Math.ceil(Math.max(ab, ac, bc) / (CELL * 0.7)));
 		for (let i = 0; i <= n; i++) for (let j = 0; j <= n - i; j++) {
 			const u = n ? i / n : 0, v = n ? j / n : 0, w = 1 - u - v;
 			const y = a.y * w + b.y * u + c.y * v;
-			if (y < LOW || y > HIGH) continue;
-			this.mark(a.x * w + b.x * u + c.x * v, a.z * w + b.z * u + c.z * v);
+			if (y < LOW || y > HEADROOM) continue;
+			this.mark(a.x * w + b.x * u + c.x * v, y, a.z * w + b.z * u + c.z * v);
 		}
 	}
 
@@ -46,21 +58,49 @@ export class SolidGrid {
 		}
 	}
 
-	/** Covers the marked cells with as few boxes as a greedy pass finds. */
+	topAt(k: number): number { return this.cells[k] ? (this.tops[k]! > HIGH ? TALL : this.tops[k]!) : 0; }
+
+	/** The usual height of what stands in this rectangle: a desk counts as its top, not as the terminal on it. */
+	height(b: AABB): number {
+		const list: number[] = [];
+		for (let j = Math.max(0, Math.floor((b.minZ - this.minZ) / CELL)); j < this.nz && this.minZ + j * CELL < b.maxZ; j++)
+			for (let i = Math.max(0, Math.floor((b.minX - this.minX) / CELL)); i < this.nx && this.minX + i * CELL < b.maxX; i++) {
+				const t = this.topAt(j * this.nx + i);
+				if (t) list.push(t);
+			}
+		return list.length ? list.sort((p, q) => p - q)[list.length >> 1]! : TALL;
+	}
+
+	/** The highest surface under a foot that is not above `reach`. */
+	support(x: number, z: number, reach: number): number {
+		let best = 0;
+		const i0 = Math.floor((x - 0.1 - this.minX) / CELL), i1 = Math.floor((x + 0.1 - this.minX) / CELL);
+		const j0 = Math.floor((z - 0.1 - this.minZ) / CELL), j1 = Math.floor((z + 0.1 - this.minZ) / CELL);
+		for (let j = Math.max(0, j0); j <= Math.min(this.nz - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(this.nx - 1, i1); i++) {
+			const t = this.topAt(j * this.nx + i);
+			if (t <= reach && t > best) best = t;
+		}
+		return best;
+	}
+
+	/** Covers the marked cells with as few boxes as a greedy pass finds. Each box has one height. */
 	boxes(): AABB[] {
-		const { nx, nz } = this, left = this.cells.slice(), out: AABB[] = [];
+		const { nx, nz } = this, out: AABB[] = [];
+		// Heights in steps of 6 cm; 255 is too tall to climb.
+		const left = this.cells.map((c, k) => (c ? (this.tops[k]! > HIGH ? 255 : Math.max(1, Math.round(this.tops[k]! / 0.06))) : 0));
 		for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-			if (!left[j * nx + i]) continue;
+			const level = left[j * nx + i]!;
+			if (!level) continue;
 			let w = 1, h = 1;
-			while (i + w < nx && left[j * nx + i + w]) w++;
+			while (i + w < nx && left[j * nx + i + w] === level) w++;
 			grow: while (j + h < nz) {
-				for (let k = 0; k < w; k++) if (!left[(j + h) * nx + i + k]) break grow;
+				for (let k = 0; k < w; k++) if (left[(j + h) * nx + i + k] !== level) break grow;
 				h++;
 			}
 			for (let r = 0; r < h; r++) left.fill(0, (j + r) * nx + i, (j + r) * nx + i + w);
 			// A body turns its shoulder past furniture, so these boxes are a little smaller than what they stand for.
 			const sx = Math.min(0.1, (w * CELL) / 2 - 0.01), sz = Math.min(0.1, (h * CELL) / 2 - 0.01);
-			out.push({ minX: this.minX + i * CELL + sx, maxX: this.minX + (i + w) * CELL - sx, minZ: this.minZ + j * CELL + sz, maxZ: this.minZ + (j + h) * CELL - sz, label: "solid" });
+			out.push({ maxY: level === 255 ? TALL : level * 0.06, minX: this.minX + i * CELL + sx, maxX: this.minX + (i + w) * CELL - sx, minZ: this.minZ + j * CELL + sz, maxZ: this.minZ + (j + h) * CELL - sz, label: "solid" });
 		}
 		return out;
 	}
@@ -70,7 +110,7 @@ export class SolidGrid {
  * Boxes of everything that is visibly there and that the plan of the floor does not know: plants, carts, cabinets,
  * benches, easels, chairs of the meeting rooms. What you can see, you cannot walk through.
  */
-export function solidBoxes(groups: readonly THREE.Object3D[], bounds: { minX: number; maxX: number; minZ: number; maxZ: number }, open: readonly AABB[], known: readonly AABB[]): AABB[] {
+export function buildSolidWorld(groups: readonly THREE.Object3D[], bounds: { minX: number; maxX: number; minZ: number; maxZ: number }, open: readonly AABB[], known: readonly AABB[]): SolidWorld {
 	const grid = new SolidGrid(bounds.minX, bounds.minZ, bounds.maxX, bounds.maxZ);
 	const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), m = new THREE.Matrix4();
 	const visit = (o: THREE.Object3D): void => {
@@ -98,7 +138,34 @@ export function solidBoxes(groups: readonly THREE.Object3D[], bounds: { minX: nu
 	};
 	for (const g of groups) { g.updateMatrixWorld(true); visit(g); }
 	for (const o of open) grid.clear(o);
-	// Walls and desks have their exact boxes already.
-	for (const k of known) if ((k.minY ?? 0) < LOW + 0.3) grid.clear({ ...k, minX: k.minX - CELL, maxX: k.maxX + CELL, minZ: k.minZ - CELL, maxZ: k.maxZ + CELL });
-	return grid.boxes();
+	// Walls and desks have exact boxes in the plan. Their height comes from what stands there.
+	const plan = known.map((k) => ({ ...k, maxY: k.maxY ?? grid.height(k) }));
+	const inside = (b: AABB) => known.some((k) => (k.minY ?? 0) < LOW + 0.3 && (b.minX + b.maxX) / 2 > k.minX - CELL && (b.minX + b.maxX) / 2 < k.maxX + CELL && (b.minZ + b.maxZ) / 2 > k.minZ - CELL && (b.minZ + b.maxZ) / 2 < k.maxZ + CELL);
+	const loose: AABB[] = [], onTop: AABB[] = [];
+	for (const b of grid.boxes()) (inside(b) ? onTop : loose).push(b);
+	return new SolidWorld(grid, [...plan, ...loose], onTop);
+}
+
+/** Everything that stops a walking person, with the height of its top, so that a jump can end on it. */
+export class SolidWorld {
+	private readonly near: AABB[] = [];
+	/** `onTop` stands on something of the plan (a terminal on a desk): it matters only to who climbed up there. */
+	constructor(readonly grid: SolidGrid, readonly boxes: AABB[], readonly onTop: AABB[]) {}
+
+	support(x: number, z: number, reach: number): number { return this.grid.support(x, z, reach); }
+
+	/** What is in the way of a body with its feet at this height. The list is reused. */
+	around(x: number, z: number, feet: number, step: number, people: readonly AABB[]): AABB[] {
+		const list = this.near;
+		list.length = 0;
+		const add = (b: AABB) => {
+			if (b.minX > x + 1.6 || b.maxX < x - 1.6 || b.minZ > z + 1.6 || b.maxZ < z - 1.6) return;
+			if ((b.maxY ?? TALL) <= feet + step || (b.minY ?? 0) > feet + 1.7) return;
+			list.push(b);
+		};
+		for (const b of this.boxes) add(b);
+		if (feet > 0.3) for (const b of this.onTop) add(b);
+		for (const b of people) add(b);
+		return list;
+	}
 }

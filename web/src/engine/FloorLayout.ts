@@ -209,8 +209,6 @@ export interface FloorLayout {
 	desksByKey: Map<string, DeskSlot>;
 	desksByAgent: Map<string, DeskSlot>;
 	colliders: AABB[];
-	/** What stops the player: `colliders`, every other visible thing, and the people near by. Filled when the world is built. */
-	playerColliders?: AABB[];
 	walls: WallSegment[];
 	tubeManifoldY: number;
 	/** World points forming the corridor ceiling pneumatic spine */

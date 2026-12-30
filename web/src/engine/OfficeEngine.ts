@@ -54,7 +54,7 @@ import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { Breakables, type BreakPart, instanceParts } from "./props/Breakables.ts";
-import { solidBoxes } from "./SolidMap.ts";
+import { buildSolidWorld, type SolidWorld } from "./SolidMap.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
 import { WeaponOverlayPass } from "./WeaponOverlayPass.ts";
@@ -158,7 +158,8 @@ export class OfficeEngine {
 	private emergencyLenses: THREE.InstancedMesh | null = null;
 	private emergencyMat: THREE.MeshStandardMaterial | null = null;
 	private emergencyIds: string[] = [];
-	private solids: AABB[] = [];
+	/** Belongs to the built world. A live update of the plan must not lose it. */
+	private solids: SolidWorld | null = null;
 	private breakables: Breakables | null = null;
 	/** What the player broke stays broken when the floor is rebuilt. */
 	private readonly smashed = new Set<string>();
@@ -841,8 +842,8 @@ export class OfficeEngine {
 			const alongZ = Math.abs(normalX) > 0.5, hx = alongZ ? 0.7 : width / 2 - 0.04, hz = alongZ ? width / 2 - 0.04 : 0.7;
 			return { minX: pos.x - hx, maxX: pos.x + hx, minZ: pos.z - hz, maxZ: pos.z + hz };
 		});
-		this.solids = [...layout.colliders, ...solidBoxes([this.arch.group, this.dressing.group], layout.bounds, open, layout.colliders)];
-		layout.playerColliders = [...this.solids];
+		this.solids = buildSolidWorld([this.arch.group, this.dressing.group, ...(this.workstations ? [this.workstations.group] : [])], layout.bounds, open, layout.colliders);
+		this.player.solids = this.solids;
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
@@ -890,7 +891,7 @@ export class OfficeEngine {
 					const dz = this.player.pos.z - prevRoom.door.pos.z;
 					const clampedX = Math.max(nextRoom.minX + 0.65, Math.min(nextRoom.maxX - 0.65, nextRoom.door.pos.x + dx));
 					const clampedZ = Math.max(nextRoom.minZ + 0.65, Math.min(nextRoom.maxZ - 0.65, nextRoom.door.pos.z + dz));
-					const safe = resolvePlayerCollision({ x: clampedX, y: this.player.pos.y, z: clampedZ }, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
+					const safe = resolvePlayerCollision({ x: clampedX, y: this.player.pos.y, z: clampedZ }, PLAYER_RADIUS, this.solids?.boxes ?? layout.colliders);
 					this.player.pos.set(safe.x, safe.y, safe.z);
 				} else {
 					this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
@@ -904,7 +905,7 @@ export class OfficeEngine {
 				);
 				this.player.pos.set(safe.x, safe.y, safe.z);
 			} else {
-				const safe = resolvePlayerCollision(this.player.pos, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
+				const safe = resolvePlayerCollision(this.player.pos, PLAYER_RADIUS, this.solids?.boxes ?? layout.colliders);
 				this.player.pos.set(safe.x, safe.y, safe.z);
 			}
 		} else if (!prevLayout && this.player.pos.lengthSq() < 15 && this.player.pos.z === 3.4) {
@@ -1573,10 +1574,9 @@ export class OfficeEngine {
 	}
 
 	/** People and desk chairs near the player stop them too. Everything else is in `solids` since the build. */
-	private refreshPeopleColliders(layout: FloorLayout): void {
-		const list = layout.playerColliders;
-		if (!list) return;
-		list.length = this.solids.length;
+	private refreshPeopleColliders(): void {
+		const list = this.player.people;
+		list.length = 0;
 		const { x, z } = this.player.pos;
 		for (const p of this.getAgentPositions()) {
 			const d = Math.hypot(p.x - x, p.z - z);
@@ -1826,7 +1826,7 @@ export class OfficeEngine {
 
 		if (this.layout) {
 			if (!this.overviewActive) {
-				this.refreshPeopleColliders(this.layout);
+				this.refreshPeopleColliders();
 				this.player.update(fullDt, this.layout);
 				const isAimingGun = this.weapons.isAiming() && this.weapons.getEquipped() === "gun";
 				const targetFov = isAimingGun ? 50 : this.player.isSprinting ? 66 : 62;
