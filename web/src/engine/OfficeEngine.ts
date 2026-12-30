@@ -1362,7 +1362,8 @@ export class OfficeEngine {
 	): void {
 		if (!this.layout) return;
 		// Full-body vertical capsule ray hit detection (works standing, seated, or knocked down!)
-		const maxDist = eq === "gun" ? 24.0 : eq === "bat" ? (heavy ? 3.9 : 3.6) : 3.4;
+		// A step, an arm and the weapon.
+		const maxDist = eq === "gun" ? 24.0 : eq === "bat" ? (heavy ? 2.6 : 2.4) : 2.1;
 		const rayRadius = eq === "gun" ? (this.weapons.isAiming() ? 0.34 : 0.42) : eq === "bat" ? (heavy ? 0.78 : 0.68) : 0.58;
 		const minDot = eq === "bat" ? 0.52 : eq === "saw" ? 0.62 : 0.90;
 		const origin = this.camera.position;
