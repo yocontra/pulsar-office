@@ -31,6 +31,8 @@ import {
 import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, roundTop, rubberPlant } from "./materials/props.ts";
 import { roomCeilingGrid } from "./materials/ceilingGrid.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
+import { buildFurniture } from "./props/Furniture.ts";
+import { LOBBY_BENCH, LOBBY_TABLE, planFurniture } from "./props/PropPlan.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
 /** Mesh node of each weapon GLB that the rack pegs carry, and the two hold points in that mesh's frame. */
@@ -739,6 +741,18 @@ export function buildArchitecture(
 	pushContactShadow(layout.coffeeRoom.coolerPos.x, layout.coffeeRoom.coolerPos.z, 0.72, 0.72);
 	pushContactShadow(layout.coffeeRoom.maxX - 0.55, layout.coffeeRoom.minZ + 0.65, 0.85, 0.85);
 	pushContactShadow(layout.coffeeRoom.maxX - 0.55, layout.coffeeRoom.maxZ - 0.65, 0.85, 0.85);
+	// Lobby bench and side table: a wide soft patch, and a small dark one at each foot
+	pushContactShadow(LOBBY_BENCH.x, LOBBY_BENCH.z, 1.0, 2.3);
+	pushContactShadow(LOBBY_TABLE.x, LOBBY_TABLE.z, 0.85, 0.85);
+	for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+		pushContactShadow(LOBBY_BENCH.x + sx * 0.27, LOBBY_BENCH.z + sz * 0.8, 0.13, 0.13);
+		pushContactShadow(LOBBY_TABLE.x + sx * 0.215, LOBBY_TABLE.z + sz * 0.215, 0.1, 0.1);
+	}
+	for (const p of planFurniture(layout)) {
+		if (p.kind !== "sofa" && p.kind !== "archive" && p.kind !== "fridge" && p.kind !== "vending" && p.kind !== "coatStand") continue;
+		const turned = Math.abs(Math.sin(p.yaw)) > 0.7, hx = turned ? p.hz : p.hx, hz = turned ? p.hx : p.hz;
+		pushContactShadow(p.x, p.z, hx * 2 + 0.5, hz * 2 + 0.5);
+	}
 	if (contactPlacements.length > 0) {
 		const aoCanvas = document.createElement("canvas");
 		aoCanvas.width = 128;
@@ -2118,9 +2132,9 @@ export function buildArchitecture(
 
 	// --- Severance Armory / Weapons Room (Steel pegboard, workbench, gallery track light & 3 pickable weapons) ---
 	// Grey linoleum bench top, enamelled steel legs and stands, light perforated steel board behind the weapons.
-	const benchMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x6f7a74, roughness: 0.5 }), "enamel", surf);
+	const benchMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x6f7a74, roughness: 0.36 }), "enamel", surf);
 	const pegMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x59635e, roughness: 0.42 }), "enamel", surf);
-	const pegBoardMat = applySurface(new THREE.MeshStandardMaterial({ color: 0xc6cbc3, roughness: 0.44 }), "perforated", surf);
+	const pegBoardMat = applySurface(new THREE.MeshStandardMaterial({ color: 0xc6cbc3, roughness: 0.33 }), "perforated", surf);
 	const redAccentMat = new THREE.MeshStandardMaterial({
 		color: 0xd93a49,
 		emissive: 0xff2a3c,
@@ -2276,6 +2290,11 @@ export function buildArchitecture(
 		const pm = weaponPlaqueMats.get(kind);
 		if (pm) glow(pm, visible ? 0.72 : 0.18);
 	};
+
+	// Upholstery, sheet metal, cartons and the coat: props/Furniture.ts, one mesh per room
+	const furniture = buildFurniture(layout, surf);
+	disposables.push(furniture);
+	group.add(furniture.group);
 
 	// Physical 3D Work Folder container on the Boss's walnut desk
 	const folderGroup = new THREE.Group();

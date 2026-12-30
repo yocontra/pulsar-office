@@ -2,8 +2,9 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type { FloorLayout } from "../FloorLayout.ts";
+import { cartonsOf, type Place, placer, placerFrom } from "./Furniture.ts";
 import { type Batch, lathe, mat, type PrintAtlas, type Rect, tube } from "./PropKit.ts";
-import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, type FurniturePiece, LOBBY_BENCH, pick, type PropPlan, type Rng, seeded, span } from "./PropPlan.ts";
+import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, type FurniturePiece, LOBBY_BENCH, LOBBY_TABLE, pick, type PropPlan, type Rng, seeded, span } from "./PropPlan.ts";
 
 export interface StoryKit {
 	matte: Batch; satin: Batch; metal: Batch; print: Batch; walnut: Batch; pane: Batch;
@@ -18,11 +19,6 @@ const STEEL = 0xb9bcbc, BRASS = 0xb08a3e, KRAFT = 0xa07c50, CHAR = 0x36393a, OXB
 const quad = new THREE.PlaneGeometry(1, 1);
 const cube = new THREE.BoxGeometry(1, 1, 1);
 
-type Place = (x: number, y: number, z: number, ry?: number, rx?: number, rz?: number, s?: number | [number, number, number]) => THREE.Matrix4;
-const placer = (x: number, y: number, z: number, yaw: number): Place => {
-	const base = new THREE.Matrix4().makeRotationY(yaw).setPosition(x, y, z);
-	return (dx, dy, dz, ry = 0, rx = 0, rz = 0, s = 1) => base.clone().multiply(mat(dx, dy, dz, ry, rx, rz, s));
-};
 const rbox = (w: number, h: number, d: number, r: number, seg = 2) => new RoundedBoxGeometry(w, h, d, seg, r);
 
 /** Flat plate cut to a shape in the floor plane (x, z), from y0 to y1, with a soft edge. */
@@ -33,52 +29,6 @@ const plate = (pts: Array<[number, number]>, y0: number, y1: number, soft = 0.00
 };
 /** Part of a printed cell, in pixels of a `w` x `h` drawing. */
 const crop = (c: Rect, w: number, h: number, x: number, y: number, cw: number, ch: number): Rect => ({ u: c.u + (x / w) * c.w, v: c.v + (1 - (y + ch) / h) * c.h, w: (cw / w) * c.w, h: (ch / h) * c.h });
-
-/** Overcoat on a peg: folds that open towards the hem, an overlapped front, and a hem with thickness. Front is +Z. */
-function coatGeometry(): THREE.BufferGeometry {
-	const prof: Array<[number, number, number]> = [[1.605, 0.05, 0.8], [1.585, 0.085, 0.62], [1.555, 0.15, 0.5], [1.515, 0.195, 0.47], [1.44, 0.208, 0.5], [1.3, 0.2, 0.53], [1.12, 0.188, 0.56], [0.95, 0.196, 0.58], [0.78, 0.212, 0.6], [0.62, 0.232, 0.62], [0.565, 0.238, 0.62], [0.56, 0.232, 0.62], [0.6, 0.222, 0.62]];
-	const spine = new THREE.CatmullRomCurve3(prof.map(([y, rx, k]) => new THREE.Vector3(rx, y, k))), rows = 38, seg = 112;
-	const g = new THREE.PlaneGeometry(1, 1, seg, rows), p = g.attributes.position!, v = new THREE.Vector3();
-	for (let j = 0; j <= rows; j++) {
-		spine.getPoint(j / rows, v);
-		const drop = Math.min(1, Math.max(0, (1.5 - v.y) / 0.9));
-		for (let i = 0; i <= seg; i++) {
-			// The seam of the surface is the front edge: one side lies 11 mm over the other.
-			const u = i / seg, a = Math.PI / 2 + 0.13 + u * (Math.PI * 2 + 0.24);
-			const fold = drop * (0.12 * Math.sin(a * 6 + 0.7) + 0.075 * Math.sin(a * 11 - 1.1 + v.y * 1.5)) + 0.014 * Math.sin(v.y * 26 + a * 2.5) * (1 - drop);
-			const calm = 1 - 0.75 * Math.exp(-(((a - Math.PI * 2.5) / 0.55) ** 2)) - 0.75 * Math.exp(-(((a - Math.PI / 2) / 0.55) ** 2));
-			const over = 0.011 * Math.max(0, Math.min(1, (u - 0.9) / 0.03));
-			const rad = v.x * (1 + fold * calm);
-			p.setXYZ(j * (seg + 1) + i, Math.cos(a) * rad, v.y, Math.sin(a) * (rad * v.z + over));
-		}
-	}
-	// The angle runs from +Z towards -X, so the rows turn the faces outwards.
-	g.computeVertexNormals();
-	const n = g.attributes.normal!, mid = 20 * (seg + 1) + 28;
-	if (n.getX(mid) * p.getX(mid) + n.getZ(mid) * p.getZ(mid) < 0) {
-		const ix = g.index!;
-		for (let i = 0; i < ix.count; i += 3) { const t = ix.getX(i); ix.setX(i, ix.getX(i + 1)); ix.setX(i + 1, t); }
-		g.computeVertexNormals();
-	}
-	return g;
-}
-
-/** Empty sleeve that narrows to a turned cuff and creases at the elbow. */
-function sleeveGeometry(s: number): THREE.BufferGeometry {
-	const path = new THREE.CatmullRomCurve3([[0.1, 1.535, 0], [0.185, 1.485, 0.002], [0.226, 1.4, 0.006], [0.247, 1.27, 0.014], [0.25, 1.1, 0.034], [0.243, 0.95, 0.06], [0.24, 0.9, 0.068]].map(([x, y, z]) => new THREE.Vector3(s * x!, y!, z!)));
-	const g = new THREE.TubeGeometry(path, 40, 1, 20), p = g.attributes.position!, c = new THREE.Vector3();
-	for (let j = 0; j <= 40; j++) {
-		const t = j / 40;
-		path.getPointAt(t, c);
-		const cuff = t > 0.86 ? 0.004 : 0, elbow = 0.0045 * Math.exp(-(((t - 0.52) / 0.16) ** 2));
-		for (let i = 0; i <= 20; i++) {
-			const k = j * 21 + i, r = (0.066 - 0.02 * t) * Math.min(1, 0.55 + t * 4.5) + cuff + elbow * Math.sin(t * 95 + i * 0.6) + 0.002 * Math.sin(i * 0.94 + t * 7);
-			p.setXYZ(k, c.x + (p.getX(k) - c.x) * r, c.y + (p.getY(k) - c.y) * r, c.z + (p.getZ(k) - c.z) * r);
-		}
-	}
-	g.computeVertexNormals();
-	return g;
-}
 
 export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: StoryKit): void {
 	const { matte, satin, metal, print, walnut, pane, atlas, pinned, frame } = kit;
@@ -102,18 +52,11 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		for (const s of [-1, 1]) metal.add(cube, at((s * w) / 2, 0.03, 0, 0, 0, 0, [0.004, 0.056, d]), 0x4a5253);
 		metal.add(cube, at(0, 0.03, -d / 2, 0, 0, 0, [w, 0.056, 0.004]), 0x4a5253);
 	};
-	const carton = (at: Place, w: number, h: number, d: number, open: boolean, label: Rect, r: Rng) => {
-		const c = pick(r, [KRAFT, 0x96734a, 0xa98659]);
-		if (!open) matte.add(rbox(w, h, d, 0.004, 1), at(0, h / 2, 0), c).add(cube, at(0, h + 0.0006, 0, 0, 0, 0, [0.05, 0.0012, d * 1.002]), 0x8a7448);
-		else {
-			matte.add(cube, at(0, 0.004, 0, 0, 0, 0, [w, 0.006, d]), c);
-			for (const s of [-1, 1]) {
-				matte.add(cube, at((s * w) / 2, h / 2, 0, 0, 0, 0, [0.005, h, d]), c).add(cube, at(0, h / 2, (s * d) / 2, 0, 0, 0, [w, h, 0.005]), c);
-				matte.add(cube, at(s * (w / 2 + 0.05), h - 0.02, 0, 0, 0, s * -0.5, [0.12, 0.004, d]), 0xb18e60);
-			}
-		}
-		flat(label, at(0, h * 0.55, d / 2 + 0.0035, 0, 0, span(r, -0.03, 0.03), [Math.min(0.24, w * 0.7), Math.min(0.06, w * 0.175), 1]));
-	};
+	/** Labels of the cartons in Furniture.ts, each one stuck on by hand. */
+	const labels = (p: FurniturePiece) => cartonsOf(p).forEach((c, i) => {
+		const m = placerFrom(c.m);
+		flat(story.label.get(c.label)!, m(((i * 37) % 5 - 3) * 0.012, c.h * 0.6, c.d / 2 + (c.open ? 0.0072 : 0.0025), 0, 0, [0.03, -0.05, 0.015, -0.02][i % 4]!, [Math.min(0.24, c.w * 0.62), Math.min(0.06, c.w * 0.155), 1]));
+	});
 	const easel = (at: Place, rect: Rect) => {
 		for (const s of [-1, 1]) walnut.add(cube, at(s * 0.2, 0.86, 0.02, 0, -0.13, s * 0.1, [0.032, 1.74, 0.022]), 0xffffff);
 		walnut.add(cube, at(0, 0.8, -0.24, 0, 0.2, 0, [0.03, 1.62, 0.022]), 0xffffff);
@@ -126,21 +69,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 	};
 
 	const build: Record<FurniturePiece["kind"], (p: FurniturePiece, at: Place, r: Rng) => void> = {
-		sofa: (p, at) => {
-			const w = p.hx * 2, d = p.hz * 2, arm = 0.13, seat = (w - arm * 2) / 3;
-			satin.add(rbox(w - 0.04, 0.12, d - 0.06, 0.02), at(0, 0.2, 0), 0x3b1e1b);
-			for (let i = 0; i < 3; i++) {
-				const x = (i - 1) * seat, used = i === 1 ? 0.012 : 0;
-				satin.add(rbox(seat - 0.006, 0.17, d - 0.2, 0.045, 4), at(x, 0.335 - used, 0.075), i === 1 ? 0x553029 : OXBLOOD);
-				satin.add(rbox(seat - 0.006, 0.42, 0.18, 0.06, 4), at(x, 0.6 - used, -d / 2 + 0.13, 0, -0.14), OXBLOOD);
-				for (const b of [-1, 1]) satin.add(new THREE.SphereGeometry(0.011, 10, 8), at(x + b * seat * 0.22, 0.62, -d / 2 + 0.219, 0, 0, 0, [1, 1, 0.5]), 0x351a17);
-			}
-			for (const s of [-1, 1]) satin.add(rbox(arm, 0.42, d - 0.02, 0.05, 4), at(s * (w / 2 - arm / 2), 0.38, 0), OXBLOOD);
-			for (const s of [-1, 1]) for (const q of [-1, 1]) metal.add(new THREE.CylinderGeometry(0.016, 0.011, 0.15, 12), at(s * (w / 2 - 0.1), 0.075, q * (d / 2 - 0.1)), BRASS);
-			// Somebody sleeps here: a folded blanket and a cushion with a head in it.
-			for (let i = 0; i < 3; i++) matte.add(rbox(0.4 - i * 0.012, 0.028, 0.32 - i * 0.01, 0.012), at(seat + 0.01, 0.435 + i * 0.026, 0.06, 0.06 - i * 0.03), [0x6d7a6a, 0x7a8776, 0x6d7a6a][i]!);
-			matte.add(rbox(0.4, 0.13, 0.36, 0.06, 4), at(-seat - 0.02, 0.5, 0.0, 0.2, -0.5), 0xb7a274);
-		},
+		sofa: () => {},
 		lowTable: (p, at) => {
 			walnut.add(rbox(p.hx * 2, 0.035, p.hz * 2, 0.012), at(0, p.h - 0.0175, 0), 0xffffff);
 			for (const s of [-1, 1]) for (const q of [-1, 1]) walnut.add(new THREE.CylinderGeometry(0.016, 0.01, p.h - 0.03, 10), at(s * (p.hx - 0.07), (p.h - 0.03) / 2, q * (p.hz - 0.06), 0, q * 0.1, s * -0.1), 0xffffff);
@@ -169,14 +98,10 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			if (p.variant === 0) heap(r, placerFrom(at(0, p.h - 0.002, 0.02, 0.1)), 0.23, 0.31, 0.2, 0.03);
 			else satin.add(lathe([[0, 0], [0.07, 0], [0.09, 0.1], [0.094, 0.13], [0.086, 0.13], [0.08, 0.1], [0, 0.09]], 28), at(0.03, p.h - 0.002, 0.05), 0xb9b09a);
 		},
-		archive: (p, at, r) => {
-			const names = ["UNREAD 1974", "UNREAD 1975", "UNREAD (URGENT)"];
-			for (let i = 0; i < 2; i++) {
-				const m = placerFrom(at(-p.hx + 0.2 + (i ? 0.012 : 0), i * 0.262, 0, i ? 0.07 : 0));
-				carton(m, 0.38, 0.26, p.hz * 2 - 0.03, i === 1, story.label.get(names[i]!)!, r);
-				if (i === 1) for (let k = 0; k < 16; k++) matte.add(cube, m(span(r, -0.01, 0.01), 0.155 + span(r, 0, 0.05), -p.hz + 0.05 + k * 0.03, 0, span(r, -0.2, 0.2), span(r, -0.05, 0.05), [0.33, 0.22, 0.006 + r() * 0.012]), pick(r, [0xc9a866, 0xe6e2d4, 0xdfd9c6, 0xd2b67a]));
-			}
-			carton(placerFrom(at(p.hx - 0.2, 0, 0.02, -0.05)), 0.38, 0.26, p.hz * 2 - 0.05, false, story.label.get(names[2]!)!, r);
+		archive: (p, _at, r) => {
+			labels(p);
+			const m = placerFrom(cartonsOf(p)[1]!.m);
+			for (let k = 0; k < 16; k++) matte.add(cube, m(span(r, -0.01, 0.01), 0.15 + span(r, 0, 0.045), -p.hz + 0.05 + k * 0.0195, 0, span(r, -0.16, 0.16), span(r, -0.05, 0.05), [0.33, 0.22, 0.003 + r() * 0.01]), pick(r, [0xc9a866, 0xe6e2d4, 0xdfd9c6, 0xd2b67a]));
 		},
 		coatStand: (_p, at) => {
 			walnut.add(new THREE.CylinderGeometry(0.016, 0.02, 1.74, 14), at(0, 0.89, 0), 0xffffff);
@@ -186,25 +111,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 				walnut.add(tube([[0, 1.62, 0], [0.08, 1.64, 0], [0.13, 1.69, 0], [0.135, 1.74, 0]], 0.008, 12, 8), at(0, 0, 0, a), 0xffffff);
 			}
 			walnut.add(new THREE.SphereGeometry(0.026, 16, 12), at(0, 1.775, 0), 0xffffff);
-			// Overcoat with a dust line on the shoulders, and a hat that nobody has claimed
-			const coat = placerFrom(at(0.1, 0, 0.06, 0.4)), wool = 0x6d5c46, dark = 0x5d4d3a;
-			matte.add(coatGeometry(), coat(0, 0, 0), wool);
-			for (const s of [-1, 1]) {
-				matte.add(sleeveGeometry(s), coat(0, 0, 0), wool);
-				matte.add(new THREE.CircleGeometry(0.043, 20).rotateX(Math.PI / 2), coat(s * 0.24, 0.908, 0.067), 0x2f2a24);
-				// Lapel, collar, pocket flap
-				const lapel = plate([[0, 0], [0.062, 0.035], [0.092, 0.1], [0.07, 0.112], [0.086, 0.135], [0.012, 0.33], [0, 0.33]].map(([x, y]) => [s * x!, y!] as [number, number]), 0, 0.007, 0.0025);
-				matte.add(lapel, coat(s * 0.006, 1.565, 0.094, 0, Math.PI / 2 - 0.115, 0), dark);
-				matte.add(rbox(0.1, 0.05, 0.014, 0.006), coat(s * 0.118, 1.02, 0.113, s * 0.5, -0.02, s * -0.06), dark);
-				for (let i = 0; i < 3; i++) satin.add(lathe([[0, 0.005], [0.008, 0.0045], [0.0105, 0.0065], [0.013, 0.004], [0.012, 0], [0, 0]], 16), coat(s * 0.042, 1.2 - i * 0.13, 0.113 + i * 0.002, 0, Math.PI / 2), 0x35291d);
-			}
-			// Collar: stands at the neck, falls over the shoulder, open at the front
-			const fall = new THREE.LatheGeometry([[0.068, 1.575], [0.066, 1.625], [0.074, 1.637], [0.086, 1.63], [0.128, 1.562], [0.124, 1.556], [0.086, 1.6], [0.076, 1.58]].map(([x, y]) => new THREE.Vector2(x, y)), 36, 0.42, Math.PI * 2 - 0.84);
-			for (const side of [false, true]) {
-				const f = fall.clone(), ix = f.index!;
-				if (side) { for (let i = 0; i < ix.count; i += 3) { const k = ix.getX(i); ix.setX(i, ix.getX(i + 1)); ix.setX(i + 1, k); } f.computeVertexNormals(); }
-				matte.add(f, coat(0, 0, 0.004, 0, 0, 0, [1.06, 1, 0.8]), dark);
-			}
+			// A hat that nobody has claimed. The overcoat is in Furniture.ts.
 			matte.add(lathe([[0.15, 0], [0.152, 0.006], [0.09, 0.012], [0.086, 0.09], [0.06, 0.112], [0, 0.098]], 28), at(-0.09, 1.73, 0.03, 0, 0.18, 0.3), 0x36393c);
 			satin.add(lathe([[0.0915, 0.014], [0.0905, 0.036], [0.088, 0.036]], 28), at(-0.09, 1.73, 0.03, 0, 0.18, 0.3), 0x363a3c);
 		},
@@ -251,24 +158,8 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			flat(story.label.get("RETURN TO: US")!, at(0, h * 0.5, d / 2 + 0.0012, 0, 0, 0.01, [0.32, 0.08, 1]));
 		},
 		fridge: (p, at, r) => {
-			const w = p.hx * 2, d = p.hz * 2, G = 0x7b7f4c, split = p.h * 0.72;
-			satin.add(rbox(w - 0.008, p.h - 0.075, d - 0.085, 0.045, 4), at(0, p.h / 2 + 0.0375, -0.0425), G);
-			matte.add(cube, at(0, 0.05, -0.01, 0, 0, 0, [w - 0.07, 0.09, d - 0.09]), CHAR);
-			// Kick plate with slots
-			for (let i = 0; i < 6; i++) metal.add(rbox(w - 0.1, 0.006, 0.012, 0.0025, 1), at(0, 0.024 + i * 0.0105, d / 2 - 0.052), 0x7d8280);
-			for (const [y0, y1] of [[0.095, split - 0.006], [split + 0.006, p.h - 0.002]] as const) {
-				const h = y1 - y0, y = (y0 + y1) / 2;
-				// Dark gasket, then a deep door with a soft front
-				matte.add(rbox(w - 0.03, h - 0.02, 0.016, 0.006, 1), at(0, y, d / 2 - 0.079), 0x34352c);
-				satin.add(rbox(w, h, 0.07, 0.032, 4), at(0, y, d / 2 - 0.035), G);
-				const low = y0 < 0.2, len = low ? 0.42 : 0.2, hy = low ? y1 - 0.05 - len / 2 : y0 + 0.05 + len / 2, hx = -w / 2 + 0.055;
-				metal.add(rbox(0.026, len, 0.013, 0.006, 3), at(hx, hy, d / 2 + 0.034), STEEL);
-				satin.add(rbox(0.014, len - 0.05, 0.004, 0.0018, 2), at(hx, hy, d / 2 + 0.0412), 0x4a3020);
-				for (const s of [-1, 1]) metal.add(rbox(0.024, 0.03, 0.036, 0.007, 2), at(hx, hy + s * (len / 2 - 0.017), d / 2 + 0.013), STEEL);
-				for (const s of low ? [-1, 1] : [1]) metal.add(rbox(0.07, 0.012, 0.05, 0.005, 2), at(w / 2 - 0.06, s > 0 ? y1 + 0.004 : y0 - 0.006, d / 2 - 0.04), 0x8f9491);
-			}
-			metal.add(rbox(w - 0.06, 0.012, 0.005, 0.002, 1), at(0, split + 0.036, d / 2 + 0.0012), STEEL);
-			metal.add(rbox(0.13, 0.024, 0.007, 0.003, 2), at(w / 2 - 0.13, p.h - 0.075, d / 2 + 0.002), STEEL);
+			// Cabinet, doors, handles and hinges: Furniture.ts
+			const w = p.hx * 2, d = p.hz * 2;
 			flat(story.label.get("MISC.")!, at(w / 2 - 0.13, p.h - 0.075, d / 2 + 0.0058, 0, 0, 0, [0.072, 0.018, 1]));
 			// The correspondence
 			const z = d / 2 + 0.0015;
@@ -287,16 +178,11 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			for (let i = 0; i < 5; i++) matte.add(tube([[0, 0.08, 0], [0.02, 0.2 - i * 0.015, 0], [0.07, 0.19 - i * 0.03, 0], [0.105, 0.07 - i * 0.01, 0]], 0.0035, 10, 5), at(-0.18, p.h, 0, i * 1.26), 0x7a6a3a);
 		},
 		vending: (p, at) => {
-			const w = p.hx * 2, d = p.hz * 2, C = 0x8a7d62, F = d / 2, wx = -0.1, ww = w * 0.72, s = (p.h * 0.7) / 640, y0 = p.h * 0.21, y1 = y0 + 548 * s, top = p.h - 0.012, DEEP = 0.17;
-			// Carcass, and a front frame round an open cabinet
-			satin.add(rbox(w, p.h - 0.06, d - DEEP - 0.012, 0.022, 4), at(0, p.h / 2 + 0.03, -DEEP / 2 - 0.006), C);
-			const left = wx - ww / 2, right = wx + ww / 2, zc = F - DEEP / 2;
-			for (const [x0, x1, a, b] of [[-w / 2, left, 0.06, top], [right, w / 2, 0.06, top], [left - 0.01, right + 0.01, 0.06, y0], [left - 0.01, right + 0.01, y1, top]] as const) satin.add(rbox(x1 - x0, b - a, DEEP, 0.014, 3), at((x0 + x1) / 2, (a + b) / 2, zc - (x0 > -w / 2 && x1 < w / 2 ? 0.003 : 0)), C);
-			for (const q of [-1, 1]) satin.add(rbox(0.006, 0.26, d - 0.07, 0.0028, 1), at(q * (w / 2 + 0.001), p.h * 0.56, 0), 0x5a3a24);
-			matte.add(cube, at(0, 0.035, 0, 0, 0, 0, [w - 0.06, 0.07, d - 0.08]), CHAR);
+			const w = p.hx * 2, d = p.hz * 2, F = d / 2, wx = -0.1, ww = w * 0.72, s = (p.h * 0.7) / 640, y0 = p.h * 0.21, y1 = y0 + 548 * s, DEEP = 0.17;
+			// Cabinet, door and sign box: Furniture.ts
+			const left = wx - ww / 2, right = wx + ww / 2;
 			matte.add(cube, at(wx, (y0 + y1) / 2, F - DEEP + 0.004, 0, 0, 0, [ww, y1 - y0, 0.004]), 0x35332d);
 			// Sign box above the window
-			satin.add(rbox(ww + 0.03, 92 * s + 0.024, 0.034, 0.01, 3), at(wx, y1 + 46 * s + 0.008, F + 0.004), 0x5a3a24);
 			flat(crop(story.vending, 400, 640, 0, 0, 400, 92), at(wx, y1 + 46 * s + 0.008, F + 0.0216, 0, 0, 0, [ww, 92 * s, 1]));
 			// Shelves, wire coils, and one flavour
 			const px = ww / 400;
@@ -358,12 +244,8 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			}
 		},
 		moving: (p, at, r) => {
-			const L = (n: string) => story.label.get(n)!;
-			carton(placerFrom(at(-0.42, 0, 0, 0.04)), 0.5, 0.36, 0.42, false, L("THIS ROOM > THIS ROOM"), r);
-			carton(placerFrom(at(-0.4, 0.362, 0.01, -0.09)), 0.46, 0.33, 0.4, false, L("FRAGILE-ISH"), r);
-			carton(placerFrom(at(-0.43, 0.694, 0, 0.12)), 0.36, 0.24, 0.3, false, L("BOX OF BOXES"), r);
+			labels(p);
 			const open = placerFrom(at(0.16, 0, 0.02, -0.05));
-			carton(open, 0.5, 0.36, 0.42, true, L("THIS ROOM > THIS ROOM"), r);
 			satin.add(lathe([[0, 0], [0.07, 0], [0.09, 0.02], [0.03, 0.05], [0.012, 0.07], [0.012, 0.3]], 20), open(-0.12, 0.2, 0, 0, 0.1, 0.2), 0x2f5d4c);
 			satin.add(lathe([[0.03, 0.3], [0.1, 0.22], [0.105, 0.22], [0.034, 0.31]], 24), open(-0.17, 0.215, 0.02, 0, 0.1, 0.2), 0xb98a2e);
 			for (let i = 0; i < 3; i++) matte.add(new THREE.CylinderGeometry(0.022, 0.022, 0.62, 14), open(0.08 + i * 0.045, 0.36, -0.08 + i * 0.05, 0, 0.12, -0.15 - i * 0.05), [0xe6e2d4, 0xd8cfb4, 0xe6e2d4][i]!);
@@ -389,7 +271,8 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 
 	// --- Lobby: the queue ---
 	{
-		const L = layout.lobby, b = LOBBY_BENCH;
+		const L = layout.lobby, b = LOBBY_BENCH, t = LOBBY_TABLE;
+		walnut.add(rbox(t.half * 2, 0.028, t.half * 2, 0.007, 3), mat(t.x, t.topY - 0.014, t.z), 0xffffff);
 		const at = placer(L.maxX, 2.02, b.z, -Math.PI / 2);
 		satin.add(rbox(0.66, 0.36, 0.05, 0.012), at(0, 0, 0.025), 0x373938);
 		flat(story.serving, at(0, 0, 0.0505, 0, 0, 0, [0.62, 0.31, 1]));
@@ -454,11 +337,26 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		matte.add(new THREE.CylinderGeometry(0.0125, 0.0095, 0.25, 12).translate(0, 0.85, 0), putter(0, 0, 0, 0, -0.2, 0.18), 0x383939);
 		metal.add(rbox(0.11, 0.024, 0.02, 0.006), putter(0.03, 0.014, 0.0), BRASS);
 		// World clocks. The world is small.
-		(["LOBBY", "CORRIDOR", "ANNEX"] as const).forEach((name, i) => {
-			const at = placer(b.maxX, 1.98, 2.0 + i * 0.52, -Math.PI / 2);
-			metal.add(lathe([[0, 0], [0.155, 0], [0.16, 0.012], [0.155, 0.034], [0.143, 0.036], [0.14, 0.024], [0, 0.022]], 48).rotateX(Math.PI / 2), at(0, 0, 0), BRASS);
-			print.add(new THREE.CircleGeometry(0.5, 48), at(0, 0, 0.0245, 0, 0, 0, [0.28, 0.28, 1]), 0xffffff, story.dial);
-			flat(story.label.get(name)!, at(0, -0.23, 0.004, 0, 0, 0, [0.22, 0.055, 1]));
+		// Three purchases from three decades: brass with a flat dial, black bakelite, and a steel one that hangs a little crooked.
+		const clocks = [
+			{ name: "LOBBY", R: 0.155, rim: BRASS, depth: 0.036, y: 0, roll: 0.012, h: 5.0, m: 1.05, s: 3.6, hand: 0x1a1a1a, sweep: 0xa3271f },
+			{ name: "CORRIDOR", R: 0.176, rim: 0x23211f, depth: 0.058, y: 0.004, roll: -0.02, h: 5.03, m: 1.41, s: 0.9, hand: 0x15181a, sweep: 0x15181a },
+			{ name: "ANNEX", R: 0.142, rim: STEEL, depth: 0.028, y: -0.006, roll: 0.05, h: 4.93, m: 0.21, s: 5.2, hand: 0x23303c, sweep: 0xb06a24 },
+		] as const;
+		clocks.forEach((k, i) => {
+			const at = placerFrom(placer(b.maxX, 1.98 + k.y, 2.0 + i * 0.52, -Math.PI / 2)(0, 0, 0, 0, 0, k.roll)), { R, depth: D } = k, face = D * 0.55;
+			const rim: Array<[number, number]> = i === 1
+				? [[0, 0], [R * 0.93, 0], [R, D * 0.3], [R, D * 0.55], [R * 0.95, D * 0.88], [R * 0.88, D], [R * 0.84, D * 0.92], [R * 0.82, face], [0, face - 0.002]]
+				: i === 0 ? [[0, 0], [R, 0], [R * 1.03, D * 0.35], [R, D * 0.94], [R * 0.94, D], [R * 0.91, face], [0, face - 0.002]]
+				: [[0, 0], [R, 0], [R, D * 0.97], [R * 0.985, D], [R * 0.965, D], [R * 0.955, face], [0, face - 0.002]];
+			(i === 1 ? satin : metal).add(lathe(rim, 56).rotateX(Math.PI / 2), at(0, 0, 0), k.rim);
+			const dialR = R * [0.91, 0.82, 0.955][i]!;
+			print.add(new THREE.CircleGeometry(0.5, 48), at(0, 0, face, 0, 0, 0, [dialR * 2, dialR * 2, 1]), 0xffffff, story.dials[i]!);
+			const hand = (a: number, len: number, wide: number, z: number, c: number) => matte.add(cube, at(0, 0, face + z, 0, 0, -a).multiply(mat(0, len * 0.4, 0, 0, 0, 0, [wide, len * 1.2, 0.0012])), c);
+			hand(k.h, dialR * 0.5, i === 1 ? 0.012 : 0.008, 0.003, k.hand); hand(k.m, dialR * 0.78, i === 1 ? 0.008 : 0.005, 0.0055, k.hand); hand(k.s, dialR * 0.84, 0.0016, 0.008, k.sweep);
+			metal.add(new THREE.CylinderGeometry(0.006, 0.006, 0.01, 16).rotateX(Math.PI / 2), at(0, 0, face + 0.005), k.rim === STEEL ? STEEL : BRASS);
+			pane.add(new THREE.CircleGeometry(dialR, 40), at(0, 0, face + 0.0105), 0xffffff);
+			flat(story.label.get(k.name)!, placer(b.maxX, 1.75, 2.0 + i * 0.52, -Math.PI / 2)(0, 0, 0.004, 0, 0, [0.01, -0.006, 0.02][i]!, [0.22, 0.055, 1]));
 		});
 	}
 
@@ -480,31 +378,13 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		matte.add(new THREE.TorusGeometry(0.072, 0.007, 8, 28, Math.PI), mat(bx + 0.05, Y + 0.055, -0.66, 1.57), 0x383939);
 		metal.add(lathe([[0, 0], [0.036, 0], [0.036, 0.07], [0.012, 0.1], [0.006, 0.11], [0.003, 0.2], [0, 0.2]], 20), mat(bx - 0.12, Y, -0.86), 0x8d3a28);
 		matte.add(rbox(0.2, 0.016, 0.15, 0.007), mat(bx + 0.12, Y + 0.008, -0.9, 0.4), 0x9c8f74).add(rbox(0.14, 0.014, 0.12, 0.006), mat(bx + 0.1, Y + 0.022, -0.88, 0.9), 0x8f8267);
-		// Workbench: tube frame, steel edge, a drawer unit, a slatted shelf
-		const wx = w.minX + 0.64, front = wx + 0.46, G = 0x59635e;
+		// Workbench: steel edge with rivets, a slatted shelf. Legs, drawers and the board are in Furniture.ts.
+		const wx = w.minX + 0.64, front = wx + 0.46;
 		metal.add(rbox(0.006, 0.05, 4.79, 0.002, 1), mat(front + 0.001, 0.828, 0), 0x9da3a0);
 		for (let i = 0; i < 17; i++) metal.add(new THREE.SphereGeometry(0.006, 10, 6), mat(front + 0.0035, 0.826, -2.3 + i * 0.2875, 0, 0, 0, [0.45, 1, 1]), STEEL);
-		for (const x of [wx - 0.38, wx + 0.38]) satin.add(rbox(0.04, 0.07, 4.6, 0.008), mat(x, 0.783, 0), G);
-		for (const z of [-2.26, -0.75, 0.75, 2.26]) {
-			for (const x of [wx - 0.38, wx + 0.38]) {
-				satin.add(rbox(0.045, 0.79, 0.045, 0.009, 3), mat(x, 0.4, z), G);
-				metal.add(new THREE.CylinderGeometry(0.027, 0.03, 0.014, 20), mat(x, 0.007, z), 0x6d7371);
-			}
-			satin.add(rbox(0.72, 0.035, 0.035, 0.008), mat(wx, 0.13, z), G);
-		}
 		for (let i = 0; i < 5; i++) walnut.add(rbox(0.125, 0.018, 4.5, 0.004, 1), mat(wx - 0.29 + i * 0.145, 0.157, 0), 0xffffff);
-		{
-			const unit = placer(front - 0.03, 0, 1.5, Math.PI / 2);
-			satin.add(rbox(0.86, 0.36, 0.7, 0.008), unit(0, 0.585, -0.37), 0x4f5a54);
-			for (let i = 0; i < 2; i++) for (let k = 0; k < 2; k++) {
-				const x = -0.212 + i * 0.424, y = 0.675 - k * 0.176, out = i === 1 && k === 0 ? 0.05 : 0;
-				satin.add(rbox(0.412, 0.164, 0.022, 0.007, 3), unit(x, y, -0.008 + out), 0x66716b);
-				if (out) satin.add(cube, unit(x, y - 0.01, -0.02, 0, 0, 0, [0.38, 0.12, 0.09]), 0x4f5a54);
-				metal.add(tube([[-0.055, 0, 0], [-0.05, 0, 0.026], [0.05, 0, 0.026], [0.055, 0, 0]], 0.0045, 16, 8), unit(x, y - 0.03, 0.002 + out), STEEL);
-				metal.add(rbox(0.082, 0.03, 0.004, 0.0015, 1), unit(x, y + 0.035, 0.0045 + out), STEEL);
-				flat(story.label.get(["MISC.", "A - A", "B - Z", "A - A (CONT.)"][i * 2 + k]!)!, unit(x, y + 0.035, 0.0072 + out, 0, 0, 0, [0.07, 0.0175, 1]));
-			}
-		}
+		const unit = placer(front - 0.03, 0, 1.5, Math.PI / 2);
+		for (let i = 0; i < 2; i++) for (let k = 0; k < 2; k++) flat(story.label.get(["MISC.", "A - A", "B - Z", "A - A (CONT.)"][i * 2 + k]!)!, unit(-0.21 + i * 0.42, 0.709 - k * 0.176, 0.0075 + (i === 1 && k === 0 ? 0.05 : [0, 0.002, 0, 0.004][i * 2 + k]!), 0, 0, 0, [0.07, 0.0175, 1]));
 		// Ammunition cans on the shelf: pressed sides, a lid with a rolled edge, a latch, a wire bail
 		for (const [z, yaw] of [[-1.18, 0.08], [-0.98, -0.05], [-0.36, 0.14], [0.1, -0.03], [0.3, 0.06]] as const) {
 			const at = placer(w.minX + 0.86, 0.166, z, Math.PI / 2 + yaw), O = 0x3d4632, L = 0x46503a;
@@ -599,9 +479,4 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		const card = at(0.06, 0, -0.14, -0.05);
 		for (const s of [0, Math.PI]) flat(story.label.get("YOU")!, card.clone().multiply(mat(0, 0.0275, Math.cos(s) * 0.0145, s, -0.46, 0, [0.2, 0.05, 1])));
 	}
-}
-
-/** Nested frame of reference. */
-function placerFrom(base: THREE.Matrix4): Place {
-	return (dx, dy, dz, ry = 0, rx = 0, rz = 0, s = 1) => base.clone().multiply(mat(dx, dy, dz, ry, rx, rz, s));
 }
