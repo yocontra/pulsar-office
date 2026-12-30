@@ -1,0 +1,73 @@
+/**
+ * First-person stills: each weapon at rest, on the move, and through its action, as one contact sheet per shot list.
+ *   bun scripts/capture-weapons.ts --out <dir> [--shots gun-rest,bat-swing] [--web dist/web] [--size 1280x720]
+ */
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView } from "./lib-harness.ts";
+
+const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
+const ROOT = join(import.meta.dir, "..");
+const OUT = resolve(arg("out", join(ROOT, "tmp-captures")));
+const only = arg("shots").split(",").filter(Boolean);
+const [w, h] = arg("size", "1280x720").split("x").map(Number) as [number, number];
+await mkdir(OUT, { recursive: true });
+
+type Kind = "bat" | "saw" | "gun" | null;
+/** Steps: number = pump that many 60 Hz frames; string "+KeyW"/"-KeyW" = key down/up; "aim"/"fire"/"heavy"/"reload"; "@name" = still. */
+interface Shot { weapon: Kind; view?: string; pose?: [number[], number[]]; steps: Array<number | string> }
+const SHOTS: Record<string, Shot> = {
+	"unarmed-rest": { weapon: null, steps: [40, "@a"] },
+	"gun-rest": { weapon: "gun", steps: [40, "@a"] },
+	"gun-ads": { weapon: "gun", steps: [30, "aim", 30, "@a", "fire", 1, "@b", 3, "@c"] },
+	"gun-fire": { weapon: "gun", steps: [40, "fire", 1, "@a", 1, "@b", 2, "@c", 4, "@d", 8, "@e", 16, "@f"] },
+	"gun-reload": { weapon: "gun", steps: [40, "fire", 12, "reload", 12, "@a", 18, "@b", 18, "@c", 14, "@d"] },
+	"gun-walk": { weapon: "gun", steps: [30, "+KeyW", 24, "@a", 8, "@b", 8, "@c", "-KeyW", 12, "@d"] },
+	"gun-sprint": { weapon: "gun", steps: [30, "+ShiftLeft", "+KeyW", 20, "@a", 8, "@b", 8, "@c", "-KeyW", "-ShiftLeft"] },
+	"bat-rest": { weapon: "bat", steps: [40, "@a"] },
+	"bat-swing": { weapon: "bat", steps: [40, "heavy", 3, "@a", 3, "@b", 2, "@c", 2, "@d", 2, "@e", 3, "@f", 5, "@g", 10, "@h"] },
+	"bat-sprint": { weapon: "bat", steps: [30, "+ShiftLeft", "+KeyW", 24, "@a", "-KeyW", "-ShiftLeft"] },
+	"saw-rest": { weapon: "saw", steps: [40, "@a"] },
+	"saw-swing": { weapon: "saw", steps: [40, "fire", 3, "@a", 3, "@b", 3, "@c", 4, "@d"] },
+	"wall": { weapon: "gun", view: "wall", steps: [40, "@a"] },
+	"wall-bat": { weapon: "bat", view: "wall", steps: [40, "@a"] },
+};
+
+const server = serveWeb(resolve(arg("web", join(ROOT, "dist/web"))));
+await gpuLock();
+const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
+const errors: string[] = [];
+const t0 = performance.now();
+try {
+	const page = await openOffice(browser, `http://127.0.0.1:${server.port}`, w, h, 1, errors);
+	console.log(`ready ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+	await page.keyboard.press("u");
+	const views = await getViews(page);
+	const wallX = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getLayout().corridor.minX);
+	views.wall = [[wallX + 0.45, 1.68, views.corridor![0][2]! - 3], [wallX - 2, 1.6, views.corridor![0][2]! - 3]];
+	const pump = (n: number) => page.evaluate((k: number) => (window as any).__H.pump(k), n);
+	const dbg = (fn: string, ...a: any[]) => page.evaluate(([f, x]: any) => (window as any).__PULSAR_OFFICE_DEBUG__[f]?.(...x), [fn, a]);
+	for (const [name, shot] of Object.entries(SHOTS)) {
+		if (only.length && !only.includes(name)) continue;
+		await setView(page, shot.pose ?? (views[shot.view ?? "corridor"] as any));
+		await dbg("equipWeapon", null);
+		await pump(2);
+		await dbg("equipWeapon", shot.weapon);
+		for (const s of shot.steps) {
+			if (typeof s === "number") await pump(s);
+			else if (s === "aim") { await page.mouse.move(w / 2, h / 2); await page.mouse.down({ button: "right" }); }
+			else if (s === "fire") await dbg("attack", false);
+			else if (s === "heavy") await dbg("attack", true);
+			else if (s === "reload") await page.keyboard.press("r");
+			else if (s[0] === "+") await page.keyboard.down(s.slice(1));
+			else if (s[0] === "-") await page.keyboard.up(s.slice(1));
+			else if (s[0] === "@") await page.screenshot({ path: join(OUT, `${name}-${s.slice(1)}.jpg`), type: "jpeg", quality: 92 });
+		}
+		if (shot.steps.includes("aim")) await page.mouse.up({ button: "right" });
+	}
+} finally {
+	await Promise.race([browser.close(), Bun.sleep(2500)]);
+	server.stop(true);
+}
+console.log(`done ${((performance.now() - t0) / 1000).toFixed(1)}s errors=${errors.length}`, errors.slice(0, 5));
+process.exit(errors.length ? 1 : 0);
