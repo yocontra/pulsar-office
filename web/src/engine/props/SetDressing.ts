@@ -7,7 +7,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
 import { DESK_HEIGHT, DOOR_HEIGHT, type AABB, type FloorLayout } from "../FloorLayout.ts";
 import { buildRoomStories } from "./RoomStories.ts";
-import { Batch, buildGrimeAtlas, buildPrintAtlas, lathe, mat, type PrintAtlas, type Rect, tube } from "./PropKit.ts";
+import { Batch, buildGrimeAtlas, buildPrintAtlas, lathe, mat, type PrintAtlas, type Rect, tube, splitByRoom } from "./PropKit.ts";
 import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, CREDENZA_TOP_Y, LOBBY_BENCH, LOBBY_TABLE, pick, planProps, type PropPlan, RECEPTION_TOP_Y, type Rng, seeded, span, UMBRELLA_STAND } from "./PropPlan.ts";
 
 export interface SetDressing {
@@ -461,15 +461,20 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	for (const t of walnutMaps) if (t) disposables.push(t);
 	const paint = (roughness: number, metalness = 0) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness });
 	const grimeMat = new THREE.MeshStandardMaterial({ map: grime.texture, vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, roughness: 0.85 });
-	const mesh = (b: Batch, m: THREE.Material, name: string, parent: THREE.Group, shadow: boolean) => {
+	const rects = [layout.corridor, layout.lobby, ...layout.rooms, ...layout.conferenceRooms, layout.coffeeRoom, layout.bossOffice, layout.weaponsRoom];
+	const mesh = (b: Batch, m: THREE.Material, name: string, parent: THREE.Group, shadow: boolean, split = true) => {
 		if (b.empty) return;
-		const o = new THREE.Mesh(b.geometry(), m);
-		o.name = `Dressing_${name}`;
-		o.castShadow = shadow; o.receiveShadow = true;
-		o.matrixAutoUpdate = false;
-		o.raycast = () => {};
-		parent.add(o);
-		disposables.push(o.geometry, m);
+		const whole = b.geometry();
+		disposables.push(m);
+		for (const g of split ? splitByRoom(whole, rects) : [whole]) {
+			const o = new THREE.Mesh(g, m);
+			o.name = `Dressing_${name}`;
+			o.castShadow = shadow; o.receiveShadow = true;
+			o.matrixAutoUpdate = false;
+			o.raycast = () => {};
+			parent.add(o);
+			disposables.push(g);
+		}
 	};
 	const matteMat = paint(0.88), satinMat = paint(0.44), metalMat = paint(0.34, 1);
 	mesh(matte, matteMat, "Matte", group, true);
@@ -477,7 +482,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	mesh(metal, metalMat, "Metal", group, true);
 	const printMat = new THREE.MeshStandardMaterial({ map: atlas.texture, vertexColors: true, roughness: 0.86, side: THREE.DoubleSide });
 	mesh(print, printMat, "Print", group, false);
-	mesh(bezel, printMat, "BezelNotes", group, false);
+	mesh(bezel, printMat, "BezelNotes", group, false, false);
 	const notes = (group.getObjectByName("Dressing_BezelNotes") as THREE.Mesh | undefined)?.geometry;
 	const rest = notes ? { p: notes.attributes.position!.clone(), n: notes.attributes.normal!.clone() } : null;
 	const v = new THREE.Vector3(), delta = new THREE.Matrix4();

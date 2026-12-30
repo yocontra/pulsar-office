@@ -114,7 +114,10 @@ export class PropPhysics {
 			}
 			const r = b.r;
 			const half = (i: number) => Math.abs(r[i]!) * b.hx + Math.abs(r[i + 1]!) * b.hy + Math.abs(r[i + 2]!) * b.hz;
-			yield [b.x, b.y, b.z, half(0), half(3), half(6)];
+			// The shader leaves points on the box lit, with a margin of 8 % and 6 mm. The box is that much shorter, or else
+			// the support counts as a part of the item and shows as a lit square around it.
+			const fit = b.shape === "cylinder" && upright ? 0.9 / (Math.abs(r[0]!) + Math.abs(r[2]!)) : 1;
+			yield [b.x, b.y, b.z, half(0) * fit, Math.max(0.002, (half(3) - 0.0075) / 1.08), half(6) * fit];
 		}
 	}
 

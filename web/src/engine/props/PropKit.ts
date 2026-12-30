@@ -51,6 +51,37 @@ export class Batch {
 	}
 }
 
+export interface RoomRect { minX: number; maxX: number; minZ: number; maxZ: number }
+
+/**
+ * Cuts a floor-wide merged geometry into one index range per room. All parts share the vertex data, and each
+ * has its own bounds, so the camera and the room culling can skip the rooms that nobody sees.
+ */
+export function splitByRoom(g: THREE.BufferGeometry, rooms: readonly RoomRect[]): THREE.BufferGeometry[] {
+	const p = g.attributes.position!, ix = g.index!;
+	const lists: number[][] = rooms.map(() => []);
+	for (let i = 0; i < ix.count; i += 3) {
+		const a = ix.getX(i), b = ix.getX(i + 1), c = ix.getX(i + 2);
+		const x = (p.getX(a) + p.getX(b) + p.getX(c)) / 3, z = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3;
+		let best = 0, dist = Infinity;
+		for (let k = 0; k < rooms.length; k++) {
+			const r = rooms[k]!, d = Math.max(r.minX - x, x - r.maxX, r.minZ - z, z - r.maxZ);
+			if (d < dist) { dist = d; best = k; }
+		}
+		lists[best]!.push(a, b, c);
+	}
+	const v = new THREE.Vector3();
+	return lists.filter((l) => l.length > 0).map((l) => {
+		const part = new THREE.BufferGeometry();
+		for (const [name, attr] of Object.entries(g.attributes)) part.setAttribute(name, attr);
+		part.setIndex(p.count > 65535 ? new THREE.Uint32BufferAttribute(l, 1) : new THREE.Uint16BufferAttribute(l, 1));
+		part.boundingBox = new THREE.Box3();
+		for (const i of l) part.boundingBox.expandByPoint(v.fromBufferAttribute(p, i));
+		part.boundingSphere = part.boundingBox.getBoundingSphere(new THREE.Sphere());
+		return part;
+	});
+}
+
 const EULER = new THREE.Euler();
 const QUAT = new THREE.Quaternion();
 /** Position + YXZ euler + scale. */
