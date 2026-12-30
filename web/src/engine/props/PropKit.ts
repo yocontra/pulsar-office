@@ -314,8 +314,8 @@ export function buildGrimeAtlas(aniso: number) {
 	};
 	const rings = [a.cell(128, 128, ring(false)), a.cell(128, 128, ring(true))];
 	const spill = (p: number): Draw => (c, w) => {
-		outline(c, w / 2, w / 2, w * 0.34, 0.1, p); c.fillStyle = "rgba(82,37,8,0.82)"; c.fill(); c.strokeStyle = "rgba(54,22,4,0.86)"; c.lineWidth = 3; c.stroke();
-		outline(c, w / 2 + 6, w / 2 - 4, w * 0.24, 0.12, p + 1); c.fillStyle = "rgba(70,30,6,0.3)"; c.fill();
+		outline(c, w / 2, w / 2, w * 0.34, 0.1, p); c.fillStyle = "rgba(82,46,20,0.34)"; c.fill(); c.strokeStyle = "rgba(54,28,10,0.42)"; c.lineWidth = 3; c.stroke();
+		outline(c, w / 2 + 6, w / 2 - 4, w * 0.24, 0.12, p + 1); c.fillStyle = "rgba(70,36,12,0.12)"; c.fill();
 		for (let i = 0; i < 9; i++) { const t = rnd() * 6.28, d = w * (0.4 + rnd() * 0.07); c.beginPath(); c.arc(w / 2 + Math.cos(t) * d, w / 2 + Math.sin(t) * d, 1.5 + rnd() * 4, 0, 7); c.fillStyle = "rgba(80,36,8,0.7)"; c.fill(); }
 	};
 	const spills = [a.cell(256, 256, spill(0.4)), a.cell(256, 256, spill(2.3))];

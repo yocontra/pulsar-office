@@ -97,7 +97,7 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 	};
 
 	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, scale(COOL, 8.3));
-	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 1.5));
+	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 3.6));
 	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, scale(COOL, 8.0));
 	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, scale(WARM, 7.8));
 	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, scale(WARM, 8.3));
