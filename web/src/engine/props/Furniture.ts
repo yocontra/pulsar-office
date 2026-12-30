@@ -24,7 +24,7 @@ type Build = (b: CraftBatch, p: FurniturePiece, at: Place) => void;
 
 /** Upholstered block with a welt on one face, or on two. */
 function pad(b: CraftBatch, m: THREE.Matrix4, w: number, h: number, d: number, r: number, color: number, f: Finish, axis: 0 | 1 | 2, sides: number[], deform: (p: THREE.Vector3) => void, ao: (p: THREE.Vector3) => number, wear?: (p: THREE.Vector3) => number): void {
-	const n = [w, h, d].map((L) => Math.max(2, Math.round((L - 2 * r) / 0.022))) as [number, number, number];
+	const n = [w, h, d].map((L) => Math.max(2, Math.round((L - 2 * r) / 0.032))) as [number, number, number];
 	b.add(softBox(w, h, d, r, { n, k: 3, deform, ao, wear }), m, color, f);
 	for (const s of sides) b.add(piping(w, h, d, r, axis, s, 0.0052, deform), m, color, [f[0] + 0.05, 0, Kind.Leather, 0.35]);
 }
@@ -129,7 +129,7 @@ const coatStand: Build = (b, _p, at) => {
 	const coat = placerFrom(at(px * 0.178, 0, pz * 0.178, Math.atan2(px, pz))), C = 0x5c5144, DARK = 0x4d4338, LINING = 0x2c2320;
 	const out = (q: THREE.Vector3) => new THREE.Vector3(q.x, 0, q.z * 2);
 	const put = (s: ReturnType<typeof sheet>, m: THREE.Matrix4, c: number, inner: number) => b.add(s.outer, m, c, WOOL).add(s.inner, m, inner, inner === LINING ? [0.5, 0, Kind.Plain] : WOOL).add(s.rim, m, c, WOOL);
-	put(sheet(coatPoint, 220, 64, 0.0045, out, coatShade), coat(0, 0, 0), C, LINING);
+	put(sheet(coatPoint, 168, 42, 0.0045, out, coatShade), coat(0, 0, 0), C, LINING);
 	/** Cloth that lies on the coat: lapels, flaps, tabs. */
 	const q = new THREE.Vector3(), q1 = new THREE.Vector3(), q2 = new THREE.Vector3();
 	const onCoat = (u: number, v: number, lift: number, o: THREE.Vector3) => {
@@ -143,10 +143,10 @@ const coatStand: Build = (b, _p, at) => {
 		// Lapel: widest at the notch, rolled over at the front edge
 		put(sheet((x, y, o) => {
 			const wide = 0.115 * (1 - y) ** 0.75 * (y < 0.2 ? 0.72 + y * 1.4 : 1) + 0.004;
-			onCoat(U(x * wide + 0.002), 0.075 + y * 0.36, 0.006 + 0.012 * Math.sin(x * Math.PI * 0.8) * (1 - y * 0.6), o);
+			onCoat(U(x * wide + 0.002), 0.105 + y * 0.33, 0.007 + 0.012 * Math.sin(x * Math.PI * 0.8) * (1 - y * 0.6), o);
 		}, 10, 28, 0.004, out, (x) => 1 - 0.25 * x), coat(0, 0, 0), DARK, DARK);
 		// Pocket flap
-		put(sheet((x, y, o) => onCoat(U(0.1 + x * 0.115), 0.585 + y * 0.052 + x * 0.004, 0.013 + 0.007 * y, o), 24, 5, 0.0035, out, (_x, y) => 0.7 + 0.3 * y), coat(0, 0, 0), DARK, DARK);
+		put(sheet((x, y, o) => onCoat(U(0.095 + x * 0.1), 0.585 + y * 0.034 + x * 0.004, 0.017 + 0.005 * y, o), 20, 4, 0.0035, out, (_x, y) => 0.7 + 0.3 * y), coat(0, 0, 0), DARK, DARK);
 		for (let i = 0; i < 3; i++) {
 			onCoat(U(s ? 0.022 : 0.05), 0.46 + i * 0.115, 0.007, q2);
 			const o = q2.clone();
@@ -163,7 +163,7 @@ const coatStand: Build = (b, _p, at) => {
 			if (v > 0.88) { o.x += (o.x - c.x) * 0.09; o.z += (o.z - c.z) * 0.09; }
 		};
 		const sOut = (p: THREE.Vector3) => { let near = 0, best = 9; for (let i = 0; i <= 12; i++) { path.getPoint(i / 12, c); const l = c.distanceToSquared(p); if (l < best) { best = l; near = i / 12; } } path.getPoint(near, c); return p.clone().sub(c); };
-		put(sheet(sleeve, 48, 84, 0.004, sOut, (u, v) => {
+		put(sheet(sleeve, 30, 54, 0.004, sOut, (u, v) => {
 			const t = u * Math.PI * 2;
 			return (1 - 0.5 * smooth(0.1, 0.5, v) * (1 - smooth(-1, 0.1, fold(t * 4 + 1 + s + v * 2.5)))) * (1 - 0.5 * bell(v - 0.52, 0.14) * (1 - smooth(-1, 0, fold(v * 58 + Math.sin(t + s) * 3.6)))) * (Math.cos(t) * sg < -0.2 ? 0.55 : 1) * (v > 0.865 && v < 0.885 ? 0.45 : 1);
 		}), coat(0, 0, 0), C, LINING);
@@ -172,8 +172,8 @@ const coatStand: Build = (b, _p, at) => {
 	put(sheet((u, v, o) => {
 		const a = Math.PI / 2 + 0.62 + u * (Math.PI * 2 - 1.24), back = smooth(0.4, -1, Math.sin(a)), over = smooth(0.35, 0.6, v), y0 = 1.625 - 0.028 * (1 - back);
 		const r = v < 0.45 ? 0.002 + 0.004 * v : 0.004 + 0.052 * (v - 0.45) * (1 + 0.5 * (1 - back)) + 0.01 * over;
-		o.set(Math.cos(a) * (0.066 + r * 1.35), y0 + (v < 0.45 ? v * 0.1 : 0.045 - (v - 0.45) * (0.13 + 0.03 * (1 - back))) + 0.012 * back, Math.sin(a) * (0.056 + r) - 0.004);
-	}, 60, 16, 0.004, out, (_u, v) => 0.6 + 0.4 * smooth(0.3, 0.7, v)), coat(0, 0, 0), DARK, DARK);
+		o.set(Math.cos(a) * (0.073 + r * 1.4), y0 + (v < 0.45 ? v * 0.1 : 0.045 - (v - 0.45) * (0.13 + 0.03 * (1 - back))) + 0.012 * back, Math.sin(a) * (0.066 + r) - 0.004);
+	}, 48, 12, 0.004, out, (_u, v) => 0.6 + 0.4 * smooth(0.3, 0.7, v)), coat(0, 0, 0), DARK, DARK);
 	b.add(tube([[-0.018, 1.632, -0.052], [-0.014, 1.672, -0.066], [0.014, 1.672, -0.066], [0.018, 1.632, -0.052]], 0.0022, 16, 6), coat(0, 0, 0), C_DARK, RUBBER);
 };
 

@@ -109,7 +109,7 @@ export function piping(w: number, h: number, d: number, r: number, axis: 0 | 1 |
 		const na = c === 0 || c === 1 ? -1 : 1, nb = c === 0 || c === 3 ? 1 : -1; // corner that comes next
 		for (let i = 1; i < 8; i++) { const f = i / 8, t = t0 + Math.PI / 2; put(THREE.MathUtils.lerp(sa * ia, na * ia, f) + Math.cos(t) * e, THREE.MathUtils.lerp(sb * ib, nb * ib, f) + Math.sin(t) * e); }
 	}
-	return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true, "catmullrom", 0.3), 120, radius, 6, true);
+	return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true, "catmullrom", 0.3), 84, radius, 5, true);
 }
 
 /** A sheet with thickness: the outer skin, the lining and the rim, from a surface function over u, v in 0..1. */
@@ -175,8 +175,9 @@ const FRAG = /* glsl */ `
 		bump = tn * 0.035 + (texture2D(uCfMacro, p * 0.37).rb - 0.5) * 0.045;
 		float chip = smoothstep(0.78, 0.86, wear * (0.52 + 0.75 * fine.r) + (mac.b - 0.4) * 0.25);
 		diffuseColor.rgb *= 0.97 + 0.06 * mac.r;
-		diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.19, 0.17), chip);
-		cfR = mix(cfR, 0.55, chip); cfM = mix(cfM, 0.7, chip);
+		// Bare steel inside a dark line of primer
+		diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.48, 0.44), chip) * (1.0 - 1.6 * chip * (1.0 - chip));
+		cfR = mix(cfR, 0.45, chip); cfM = mix(cfM, 0.6, chip);
 	} else if (k == 3.0) {
 		// Kraft liner: faint print-through of the flutes, fibres, and a pale fuzz on every handled edge.
 		float flute = sin(p.x * 780.0) * (1.0 - smoothstep(0.0015, 0.004, px));
