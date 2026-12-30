@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0 — 2026-12-30
+
+### Added
+- **Jump on things**: tables, desks and other furniture hold the player.
+- **Much more breaks**: laptops, terminals, boards, signs, phones, easels and wall fixtures. Bullets leave marks on walls, floors and furniture.
+- **Conference room screens**: one new design for every state, readable from the chairs. Boards can send `decision` and a metric `trend`.
+- **Laptops**: a new model with keys, ports, a hinge and a sharp screen.
+
+### Changed
+- People who fall use the Rapier physics library. Bodies keep their shape on the floor.
+- Built-in spoken lines are plain speech. The voice reads numbers, units and file names as words, and joins short sentences.
+- Voices have much less echo.
+- The game starts with lighter effects and adds more only while the player stands still. The resolution never changes.
+
+### Fixed
+- Furniture stopped the player only for the first seconds of a game. It now always does.
+- No wind noise in the rooms, no crackle on a look around, and no repeated whoosh from the message tubes.
+- The first run through the corridor no longer stutters: all rooms are prepared behind the loading screen.
+- The quality control now sees late frames on displays faster than 60 Hz.
+- The reception desk is solid from all sides.
+
 ## 0.3.0 — 2026-12-30
 
 ### Added
