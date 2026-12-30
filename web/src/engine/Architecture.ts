@@ -1626,6 +1626,7 @@ export function buildArchitecture(
 	const elevDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.38, 0.06), elevatorSteelMat);
 	elevDoorR.position.set(0.505, 1.19, -0.065);
 	elevGroup.add(elevDoorL, elevDoorR);
+	elevDoorL.userData.moves = elevDoorR.userData.moves = true;
 	// Elevator door state machine (slides open smoothly on arrive/depart)
 	let elevOpenAmount = 0;
 	let elevTargetOpen = 0;

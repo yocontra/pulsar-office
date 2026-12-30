@@ -60,6 +60,7 @@ const MARK: Record<Surface, [DecalKind, number, boolean, number]> = {
 const SKIP = /^(ContactShadowDecals|Dressing_(Grime|CeilingGrime|BezelNotes)|PropDecal|PropContact|EspressoSteam)/;
 /** These move by themselves, so a mark would stay behind in the air. */
 const MOVES = /^(InstChair_|InstTerm_)/;
+const moves = (m: THREE.Mesh) => MOVES.test(m.name) || Boolean(m.userData.moves);
 const UP = new THREE.Vector3(0, 1, 0);
 
 /** Black glass with one large break: for every panel that dies. */
@@ -250,7 +251,7 @@ export class Wrecks {
 		if (f && !this.isDown(f)) { this.wreck(f, dir, false, h); return; }
 		if (h.mesh.userData.fixture?.kind === "bits") { this.breakBit(h, dir); return; }
 		if (saw) { this.debris(h, 0.6, true); return; }
-		if (!MOVES.test(h.mesh.name) && h.surface !== "cloth" && h.surface !== "carpet" && h.surface !== "lamp") this.props.addDecal(h.pos, h.normal, h.surface === "glass" ? "crack" : "dent", (heavy ? 0.2 : 0.14) * (h.surface === "glass" ? 3 : 1));
+		if (!moves(h.mesh) && h.surface !== "cloth" && h.surface !== "carpet" && h.surface !== "lamp") this.props.addDecal(h.pos, h.normal, h.surface === "glass" ? "crack" : "dent", (heavy ? 0.2 : 0.14) * (h.surface === "glass" ? 3 : 1));
 		this.debris(h, heavy ? 1.4 : 0.8, true);
 	}
 
@@ -258,7 +259,7 @@ export class Wrecks {
 
 	private mark(h: SurfaceHit, k: number): void {
 		const [kind, size, tinted] = MARK[h.surface];
-		if (size && !MOVES.test(h.mesh.name)) this.props.addDecal(h.pos, h.normal, kind, size * k, tinted ? h.color : 0xffffff);
+		if (size && !moves(h.mesh)) this.props.addDecal(h.pos, h.normal, kind, size * k, tinted ? h.color : 0xffffff);
 		this.debris(h, k);
 	}
 
