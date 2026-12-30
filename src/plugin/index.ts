@@ -70,11 +70,18 @@ export default definePlugin<OfficePluginConfig>({
 				const ev = raw as {
 					agentId?: string;
 					text?: string;
-					summary?: string;
+					summary?: string | { text?: string; error?: string };
 					message?: { text?: string; body?: string };
 					at?: number;
 				};
-				const text = (ev?.summary || ev?.text || ev?.message?.text || ev?.message?.body || "").trim();
+				const rawText = [
+					typeof ev?.summary === "string" ? ev.summary : ev?.summary?.text,
+					typeof ev?.summary === "object" && ev?.summary ? ev.summary.error : undefined,
+					ev?.text,
+					ev?.message?.text,
+					ev?.message?.body,
+				].find((v): v is string => typeof v === "string" && v.trim().length > 0);
+				const text = (rawText ?? "").trim();
 				if (ev?.agentId && text) {
 					const concise = text.replace(/\s+/g, " ").slice(0, 280);
 					emitAgentReply(ev.agentId, concise, ev.at ?? Date.now());
