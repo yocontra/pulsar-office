@@ -220,7 +220,7 @@ void main() {
 `;
 
 /**
- * Soft contact shadows from people and chairs. Each body is a handful of spheres; the blocked part of
+ * Soft contact shadows from people, furniture and loose things, each a few boxes. The blocked part of
  * the ceiling light has a closed form, so there is no shadow map, no noise and no hard edge.
  */
 export const GI_OCCLUDER_GLSL = /* glsl */ `
@@ -228,6 +228,7 @@ export const GI_OCCLUDER_GLSL = /* glsl */ `
 uniform vec4 uGiOcc[GI_MAX_OCC];  // centre of a box, squared reach
 uniform vec4 uGiOccHalf[GI_MAX_OCC];  // half extents
 uniform int uGiOccCount;
+uniform int uGiOff;
 // Share of the light that near boxes take away: the size that each box shows in this direction, over the distance.
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;
