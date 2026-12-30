@@ -4,7 +4,6 @@ import {
 	EdgeDetectionMode,
 	EffectComposer,
 	EffectPass,
-	FXAAEffect,
 	RenderPass,
 	SMAAEffect,
 	SMAAPreset,
@@ -12,6 +11,7 @@ import {
 	ToneMappingMode,
 	VignetteEffect,
 } from "postprocessing";
+import type { RagdollHitZone } from "./RagdollPhysics.ts";
 import { N8AOPostPass } from "n8ao";
 import * as THREE from "three";
 import type {
@@ -43,16 +43,18 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
-import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
-import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
+import { buildGiScene, type LightLens, type GiScene } from "./gi/GiScene.ts";
+import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
+import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
+import { WeaponOverlayPass } from "./WeaponOverlayPass.ts";
 import { WeaponSystem } from "./Weapons.ts";
 import { buildWorkstations, type WorkstationSystem } from "./Workstation.ts";
 
@@ -101,6 +103,22 @@ const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
 /** Exposure for the traced lighting with every panel lit. */
 const BASE_EXPOSURE = 1.1;
 
+type DrawItem = { id: number; z: number; groupOrder: number; renderOrder: number; geometry: THREE.BufferGeometry; object: THREE.Object3D };
+
+/** Walls, floors and ceilings: their centre says little about their distance, and nearly everything stands in front of them. */
+function isShell(o: DrawItem): boolean {
+	const sphere = (o.object as THREE.InstancedMesh).boundingSphere ?? o.geometry.boundingSphere;
+	return sphere !== null && sphere !== undefined && sphere.radius > 4;
+}
+
+/**
+ * Draw order by distance. The default order groups by material first, so rooms behind a wall were shaded in full before
+ * the wall covered them. One pixel costs far more here than a change of material.
+ */
+function nearFirst(a: DrawItem, b: DrawItem): number {
+	return a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || Number(isShell(a)) - Number(isShell(b)) || a.z - b.z || a.id - b.id;
+}
+
 export class OfficeEngine {
 	readonly renderer: THREE.WebGLRenderer;
 	readonly scene: THREE.Scene;
@@ -127,6 +145,10 @@ export class OfficeEngine {
 	private dressing: SetDressing | null = null;
 	private culling: RoomCulling | null = null;
 	private cullingOff = false;
+	private weaponPass: WeaponOverlayPass | null = null;
+	private smaaPass: EffectPass | null = null;
+	private emergencyLenses: THREE.InstancedMesh | null = null;
+	private emergencyMat: THREE.MeshStandardMaterial | null = null;
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -234,10 +256,14 @@ export class OfficeEngine {
 
 		this.audio = new SpatialAudio();
 		this.weapons = new WeaponSystem(this.scene, this.camera);
+		this.weapons.setTracedLighting(this.gi !== null);
 		this.weapons.setShellSpawner((pos, vel) => {
 			this.props?.spawnCasing(pos, vel);
 			return this.props !== null;
 		});
+		// Each surface answers a bullet or a bat with its own sound.
+		const struck = { carpet: "paper", stone: "ceramic", tile: "ceramic", plaster: "wood", ceiling: "paper", wood: "wood", metal: "metal" } as const;
+		this.weapons.onSurfaceHit = (p, _n, surface) => this.audio.playImpact({ x: p.x, y: p.y, z: p.z }, 5, struck[surface]);
 		this.weapons.setShellBounceHandler((pos) => {
 			this.audio.playShellCasing({ x: pos.x, y: pos.y, z: pos.z });
 		});
@@ -248,12 +274,14 @@ export class OfficeEngine {
 			(locked) => callbacks.onPointerLockChange(locked),
 		);
 
-		// Post-processing pipeline: multisampling: 0 prevents N8AO MSAA depth-buffer stalls.
+		// Only the buffer that the scene is drawn into is multisampled (setMsaa); the later full-screen passes have no edges.
 		this.composer = new EffectComposer(this.renderer, {
 			frameBufferType: THREE.HalfFloatType,
 			multisampling: 0,
 		});
 		this.composer.addPass(new RenderPass(this.scene, this.camera));
+		this.setMsaa(2);
+		this.renderer.setOpaqueSort(nearFirst);
 
 		try {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
@@ -269,6 +297,9 @@ export class OfficeEngine {
 			console.warn("[office] N8AO disabled:", err);
 		}
 
+		this.weaponPass = new WeaponOverlayPass(this.weapons);
+		this.composer.addPass(this.weaponPass);
+
 		const bloom = new BloomEffect({
 			luminanceThreshold: 1.32,
 			luminanceSmoothing: 0.24,
@@ -280,18 +311,10 @@ export class OfficeEngine {
 		this.contrastEffect = contrast;
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
-		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
+		// then SMAA smooths what multisampling cannot: the borders of lamps and patterns inside a surface.
 		this.composer.addPass(new EffectPass(this.camera, bloom, tone, contrast, vignette));
-		this.composer.addPass(
-			new EffectPass(
-				this.camera,
-				new SMAAEffect({
-					preset: SMAAPreset.HIGH,
-					edgeDetectionMode: EdgeDetectionMode.COLOR,
-				}),
-			),
-		);
-		this.composer.addPass(new EffectPass(this.camera, new FXAAEffect()));
+		this.smaaPass = new EffectPass(this.camera, new SMAAEffect({ preset: SMAAPreset.HIGH, edgeDetectionMode: EdgeDetectionMode.COLOR }));
+		this.composer.addPass(this.smaaPass);
 
 		if (!this.gi) this.addFallbackLights();
 
@@ -725,21 +748,22 @@ export class OfficeEngine {
 			// The visible ceiling panels take their brightness from the traced lights.
 			this.arch.group.getObjectByName("LumonCeilings")?.traverse((o) => {
 				const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-				if (m?.isMeshStandardMaterial && m.emissiveIntensity > 1) {
-					m.userData.giEmitter = true;
-					m.emissive.setHex(0xffffff);
-					m.emissiveIntensity = 1;
-					m.color.setHex(0x222222);
-				}
+				// A dark lens body: what the eye sees is the light, which the shader adds.
+				if (m?.userData?.giEmitter) m.color.setHex(0x222222);
 			});
 			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[]);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
+			this.buildEmergencyLenses(traced);
+			if (this.power && !this.power.isPowered) this.setSignPower(0);
 			this.giWarmup = 40;
 		}
 
 		this.workstations = buildWorkstations(layout, this.assets, maxAniso);
 		this.scene.add(this.workstations.group);
+		// A pushed terminal, and the notes on it. Terminals that moved before a rebuild are placed again here.
+		this.props?.drive(this.workstations);
+		if (this.dressing) this.props?.drive(this.dressing);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
 		this.characters.syncAgents(agents, layout.desksByAgent, layout, snapSeated || !this.hasLoadedWorld);
@@ -856,6 +880,7 @@ export class OfficeEngine {
 			this.tubes.launchMessage({
 				fromPos,
 				toPos: toDesk.tubeDropTop,
+				toDesk,
 				fromName: msg.fromName,
 				toLabel: msg.toLabel || tid,
 				body: msg.body,
@@ -1174,6 +1199,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1215,6 +1241,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1243,6 +1270,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1275,6 +1303,7 @@ export class OfficeEngine {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: RagdollHitZone;
 			ko: boolean;
 			heavy?: boolean;
 		}) => void,
@@ -1347,12 +1376,23 @@ export class OfficeEngine {
 			this.weapons.spawnShotTracer(muzzleWorld, endWorld);
 		}
 
+		// The exact place of the hit. A wide bat stroke may miss every zone: then the capsule height decides.
+		let hitZone: RagdollHitZone | undefined;
+		if (bestId) {
+			const z = this.characters?.raycastAgentHitZone(bestId, origin, fwd, maxDist, eq === "gun" ? 1 : 1.5);
+			if (z) {
+				hitZone = z.zone;
+				bestHeadshot = z.headshot;
+				bestHitPos = new THREE.Vector3(z.hitPos.x, z.hitPos.y, z.hitPos.z);
+			}
+		}
+
 		if (bestId && bestHitPos) {
 			this.weapons.spawnImpactSparks(bestHitPos, heavy || bestHeadshot);
 			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z }, heavy, bestHeadshot);
 			// A struck person shakes what stands near them.
-			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 1.6 : 1) : 0.4, 1);
-			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy);
+			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 3 : 2) : 0.8, 1.2);
+			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy, hitZone);
 			if (res) {
 				if (heavy || bestHeadshot || res.ko) {
 					this.hitStopTimer = res.ko ? 0.055 : heavy ? 0.048 : 0.036;
@@ -1367,6 +1407,7 @@ export class OfficeEngine {
 					hp: res.hp,
 					knockedDown: res.knockedDown,
 					headshot: bestHeadshot,
+					hitZone: res.hitZone,
 					ko: res.ko,
 					heavy,
 				});
@@ -1408,11 +1449,39 @@ export class OfficeEngine {
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
 	}
 
+	/** The housings of the battery lamps: dull red plastic by day, lit when the mains fail. */
+	private buildEmergencyLenses(scene: GiScene): void {
+		this.emergencyLenses?.removeFromParent();
+		this.emergencyLenses?.geometry.dispose();
+		const lamps = scene.boxes.filter((b) => b.lightId?.startsWith("emergency/"));
+		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0x5a0d0a, roughness: 0.35, emissive: 0xff1206, emissiveIntensity: 0 });
+		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.emergencyMat, lamps.length);
+		const m = new THREE.Matrix4();
+		lamps.forEach(({ min, max }, i) => {
+			m.makeScale(max[0] - min[0], max[1] - min[1], max[2] - min[2]).setPosition((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
+			mesh.setMatrixAt(i, m);
+		});
+		mesh.name = "EmergencyLenses";
+		this.emergencyLenses = mesh;
+		this.arch?.group.add(mesh);
+	}
+
+	private setSignPower(level: number): void {
+		if (this.emergencyMat) this.emergencyMat.emissiveIntensity = level > 0 ? 0 : 0.3;
+		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
+		// The traced light of each door sign goes out with the sign itself.
+		for (const r of this.layout?.rooms ?? []) this.gi?.setLight(`sign/${r.id}`, level);
+	}
+
 	private onPowerEvent(e: PowerEvent): void {
 		if (e.type === "tube-fail") this.audio.playLightFail(e);
 		else if (e.type === "relay") this.audio.playRelayClunk(e);
 		else if (e.type === "power-down") this.audio.playPowerDown();
 		else this.audio.playPowerUp();
+		// Signs, beacons and picture lamps hang on the same mains.
+		if (e.type === "power-down" || e.type === "power-up") {
+			this.setSignPower(e.type === "power-up" ? 1 : 0);
+		}
 		this.callbacks.onPowerEvent?.(e.type);
 	}
 
@@ -1440,23 +1509,38 @@ export class OfficeEngine {
 	}
 
 	/** Spheres for the soft contact shadows of everybody near the camera. */
-	private collectOccluders(): Array<[number, number, number, number]> {
-		const out: Array<[number, number, number, number]> = [];
+	/** People, chairs and loose things near the player, as boxes that take light away from what they stand on. */
+	private collectOccluders(): OccluderBox[] {
+		const out: OccluderBox[] = [];
 		const px = this.player.pos.x;
 		const pz = this.player.pos.z;
-		const people = this.getAgentPositions()
-			.map((a) => ({ a, d: Math.hypot(a.x - px, a.z - pz) }))
-			.filter((e) => e.d < 14)
-			.sort((l, r) => l.d - r.d)
-			.slice(0, 8);
-		for (const { a } of people) {
+		const near = <T>(list: Iterable<T>, at: (t: T) => { x: number; z: number }, reach: number, max: number): T[] => {
+			const found: Array<{ t: T; d: number }> = [];
+			for (const t of list) {
+				const p = at(t);
+				const d = Math.hypot(p.x - px, p.z - pz);
+				if (d < reach) found.push({ t, d });
+			}
+			return found.sort((l, r) => l.d - r.d).slice(0, max).map((e) => e.t);
+		};
+		for (const a of near(this.getAgentPositions(), (p) => p, 14, 5)) {
 			const head = this.getAgentHeadPos(a.agentId);
 			if (!head) continue;
-			const { x: hx, y: hy, z: hz } = head;
-			const mid = (k: number): [number, number, number] => [a.x + (hx - a.x) * k, hy * k, a.z + (hz - a.z) * k];
-			out.push([hx, hy, hz, 0.12], [...mid(0.76), 0.2], [...mid(0.55), 0.19], [...mid(0.3), 0.14], [...mid(0.1), 0.12]);
+			const part = (k: number, r: number) => out.push([a.x + (head.x - a.x) * k, head.y * k, a.z + (head.z - a.z) * k, r, r, r]);
+			part(1, 0.105);
+			part(0.76, 0.175);
+			part(0.55, 0.17);
+			part(0.3, 0.125);
+			part(0.1, 0.105);
 		}
-		return out.slice(0, 48);
+		// Office chair: seat, and the five-star base close to the carpet.
+		for (const d of near(this.layout?.desksByKey.values() ?? [], (s) => s.seatPos, 9, 5)) {
+			const { x, z } = d.seatPos;
+			out.push([x, 0.46, z, 0.23, 0.04, 0.23], [x, 0.07, z, 0.2, 0.03, 0.2]);
+		}
+		out.push([LOBBY_BENCH.x, LOBBY_BENCH.seatY - 0.06, LOBBY_BENCH.z, LOBBY_BENCH.halfX, 0.06, LOBBY_BENCH.halfZ]);
+		for (const b of near(this.props?.occluders() ?? [], (p) => ({ x: p[0], z: p[2] }), 6, 64 - out.length)) out.push(b);
+		return out;
 	}
 
 	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
@@ -1473,11 +1557,26 @@ export class OfficeEngine {
 		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
 	}
 
-	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
+	private setMsaa(samples: number): void {
+		const target = this.composer.inputBuffer;
+		const n = Math.min(samples, this.renderer.capabilities.maxSamples);
+		if (target.samples === n) return;
+		target.samples = n;
+		target.dispose();
+	}
+
+	/** Test hook: 512 no multisampling, 1024 full-resolution ambient occlusion, 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
 	setDisabled(bits: number): void {
 		this.gi?.setDisabled(bits);
 		this.cullingOff = Boolean(bits & 256);
-		for (const p of this.composer.passes) if (p instanceof N8AOPostPass) p.enabled = !(bits & 8);
+		this.renderer.setOpaqueSort(bits & 2048 ? (null as never) : nearFirst);
+		this.setMsaa(bits & 512 ? 0 : bits & 8192 ? 4 : 2);
+		for (const p of this.composer.passes) {
+			if (!(p instanceof N8AOPostPass)) continue;
+			p.enabled = !(bits & 8);
+			p.configuration.halfRes = !(bits & 1024);
+			(p.configuration as unknown as { denoiseIterations: number }).denoiseIterations = bits & 16384 ? 1 : 2;
+		}
 		if (this.dressing) this.dressing.group.visible = !(bits & 16);
 		if (this.characters) this.characters.group.visible = !(bits & 32);
 		if (this.arch) this.arch.group.visible = !(bits & 64);
@@ -1892,16 +1991,16 @@ export class OfficeEngine {
 			this.readyBy = null;
 			this.callbacks.onReady();
 		}
+		if (this.weaponPass) this.weaponPass.enabled = !this.overviewActive && this.weapons.inView;
 		this.composer.render(dt);
-		if (!this.overviewActive) {
-			this.weapons.renderOverlay(this.renderer);
-		}
 		this.lastDrawCalls = this.renderer.info.render.calls;
 		this.lastTriangles = this.renderer.info.render.triangles;
 	};
 
 	dispose(): void {
 		this.disposed = true;
+		this.emergencyLenses?.geometry.dispose();
+		this.emergencyMat?.dispose();
 		cancelAnimationFrame(this.rafId);
 		window.removeEventListener("resize", this.handleResize);
 		this.resizeObserver.disconnect();

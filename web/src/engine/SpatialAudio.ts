@@ -3,7 +3,7 @@ import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { acousticSpaceAt, allSpaces, makeSpace, spaceKey } from "./audio/acoustics.ts";
 import { RoomBeds } from "./audio/beds.ts";
 import { planStep, PlayerFoley, STEP_LEVEL } from "./audio/foley.ts";
-import { IdleQueue, MixGraph, SampleLibrary, type SampleKey } from "./audio/mix.ts";
+import { IdleQueue, MixGraph, SampleLibrary, VOICE_LEVEL, type SampleKey } from "./audio/mix.ts";
 import { computePropagation, OPEN_LOWPASS_HZ, sameSpace } from "./audio/propagation.ts";
 import { pickVariant } from "./audio/rng.ts";
 import { IMPACT_VARIANTS, STEP_VARIANTS, type FloorSurface, type PropMaterial } from "./audio/synth.ts";
@@ -29,7 +29,8 @@ const NATURAL_WET = 0.16;
 
 /** Peak level of a 4 m/s hit, at the reference distance. */
 const IMPACT_LEVEL: Record<PropMaterial, number> = { ceramic: 0.42, paper: 0.2, plastic: 0.3, metal: 0.42, wood: 0.4, glass: 0.4 };
-const AGENT_STEP = 0.8;
+/** A colleague's step at 1.8 m, relative to your own. */
+const AGENT_STEP = 1.3;
 
 interface OneShot extends Voice {
 	input: GainNode;
@@ -441,7 +442,7 @@ export class SpatialAudio {
 			gain.connect(panner);
 			panner.connect(this.mix!.voice);
 			const send = this.ctx.createGain();
-			send.gain.value = REVERB_TRIM * 1.8;
+			send.gain.value = REVERB_TRIM * 1.8 * VOICE_LEVEL;
 			gain.connect(send);
 			send.connect(this.mix!.reverb.input);
 
@@ -489,7 +490,7 @@ export class SpatialAudio {
 		const t = this.ctx.currentTime, tau = snap ? 0.001 : 0.06;
 		ch.filter.frequency.setTargetAtTime(Math.min(OPEN_LOWPASS_HZ, lowpassHz), t, tau);
 		ch.gain.gain.setTargetAtTime(directGain, t, tau);
-		ch.send.gain.setTargetAtTime(REVERB_TRIM * 1.8 * wet, t, tau);
+		ch.send.gain.setTargetAtTime(REVERB_TRIM * 1.8 * VOICE_LEVEL * wet, t, tau);
 		this.moveChannel(ch, virtualPos, snap);
 	}
 

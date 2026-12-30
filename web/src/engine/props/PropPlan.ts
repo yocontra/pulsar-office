@@ -2,7 +2,7 @@
 import { BOSS_DESK_TOP_Y, DESK_HEIGHT, type AABB, type DeskSlot, type FloorLayout } from "../FloorLayout.ts";
 import type { BodyDef, StaticShape, SurfaceMaterial } from "./PropSolver.ts";
 
-export type PropKind = "mug" | "paper" | "pen" | "binder" | "bin" | "phone" | "stool" | "ball" | "stapler" | "casing" | "shard";
+export type PropKind = "mug" | "paper" | "pen" | "binder" | "bin" | "phone" | "stool" | "ball" | "stapler" | "casing" | "shard" | "terminal";
 
 export const PROP_BODY: Record<PropKind, Omit<BodyDef, "x" | "y" | "z" | "type">> = {
 	mug: { shape: "cylinder", hx: 0.041, hy: 0.047, hz: 0.041, mass: 0.36, friction: 0.45, restitution: 0.18, breakSpeed: 2.9 },
@@ -14,6 +14,8 @@ export const PROP_BODY: Record<PropKind, Omit<BodyDef, "x" | "y" | "z" | "type">
 	stool: { shape: "cylinder", hx: 0.19, hy: 0.241, hz: 0.19, mass: 5.5, friction: 0.45, restitution: 0.12 },
 	ball: { shape: "box", hx: 0.024, hy: 0.02, hz: 0.023, mass: 0.006, friction: 0.7, restitution: 0.2 },
 	stapler: { shape: "box", hx: 0.019, hy: 0.028, hz: 0.072, mass: 0.32, friction: 0.5, restitution: 0.12 },
+	/** One Dasher chassis: tube housing and keyboard are a single casting. */
+	terminal: { shape: "box", hx: 0.255, hy: 0.196, hz: 0.345, mass: 12, friction: 0.5, restitution: 0.04 },
 	casing: { shape: "cylinder", hx: 0.0055, hy: 0.0105, hz: 0.0055, mass: 0.008, friction: 0.35, restitution: 0.42 },
 	shard: { shape: "box", hx: 0.021, hy: 0.0035, hz: 0.018, mass: 0.03, friction: 0.45, restitution: 0.22 },
 };
@@ -26,7 +28,12 @@ export interface PlannedProp {
 	tint: number;
 	/** Stands on its spine (binders on a shelf) or lies on its side (pens). */
 	pose?: "upright" | "lying";
+	/** Desk that owns a terminal. */
+	desk?: string;
 }
+
+/** Body centre of a terminal in the frame of its model (origin on the desk, keyboard toward +Z). */
+export const TERMINAL_CENTRE = { y: 0.196, z: -0.015 };
 
 export interface DeskPlan {
 	slot: DeskSlot;
@@ -38,7 +45,22 @@ export interface DeskPlan {
 	at: (right: number, toSeat: number) => [number, number];
 }
 
+/** Floor-standing pieces. Local +Z is the front; `hx`, `hz` are local half extents. */
+export interface FurniturePiece {
+	kind: "sofa" | "lowTable" | "cabinet" | "archive" | "coatStand" | "lockers" | "crate" | "fridge" | "vending" | "mailCart" | "moving" | "easel" | "suitcase";
+	room: string;
+	x: number; z: number;
+	/** Multiple of 90 degrees, except for easels. */
+	yaw: number;
+	hx: number; hz: number; h: number;
+	variant: number;
+	material: SurfaceMaterial;
+}
+
 export interface PropPlan {
+	furniture: FurniturePiece[];
+	/** Footprints of things that never move, for the soft contact patches. */
+	contacts: Array<{ x: number; y: number; z: number; hx: number; hz: number; yaw: number }>;
 	props: PlannedProp[];
 	statics: StaticShape[];
 	desks: DeskPlan[];
@@ -80,10 +102,37 @@ export const CONF_TOP_Y = 0.775;
 export const RECEPTION_TOP_Y = 1.086;
 export const CREDENZA_TOP_Y = 0.72;
 
+/** The large pieces that carry the story of each room. */
+export function planFurniture(layout: FloorLayout): FurniturePiece[] {
+	const out: FurniturePiece[] = [];
+	const add = (room: string, kind: FurniturePiece["kind"], x: number, z: number, yaw: number, hx: number, hz: number, h: number, material: SurfaceMaterial, variant = 0) => out.push({ room, kind, x, z, yaw, hx, hz, h, material, variant });
+	const b = layout.bossOffice, w = layout.weaponsRoom, c = layout.coffeeRoom, E = Math.PI / 2;
+	add("boss", "sofa", b.minX + 2.1, b.minZ + 0.47, 0, 0.98, 0.42, 0.8, "fabric");
+	add("boss", "lowTable", b.minX + 2.1, b.minZ + 1.6, 0, 0.52, 0.27, 0.4, "wood");
+	add("boss", "cabinet", b.minX + 4.5, b.minZ + 0.34, 0, 0.235, 0.31, 1.32, "metal", 0);
+	add("boss", "cabinet", b.minX + 4.98, b.minZ + 0.34, 0, 0.235, 0.31, 1.32, "metal", 1);
+	add("boss", "archive", b.deskPos.x - 0.1, 1.72, -E, 0.4, 0.19, 0.27, "wood");
+	add("boss", "coatStand", b.maxX - 0.5, -2.2, -E, 0.2, 0.2, 1.8, "wood");
+	add("weapons", "lockers", w.minX + 2.5, w.minZ + 0.27, 0, 0.8, 0.25, 1.83, "metal");
+	add("weapons", "crate", w.minX + 0.62, w.minZ + 0.66, E, 0.5, 0.33, 0.5, "wood");
+	add("coffee", "fridge", c.minX + 6.55, c.minZ + 0.36, 0, 0.36, 0.33, 1.62, "metal");
+	add("coffee", "vending", c.minX + 7.05, c.maxZ - 0.42, Math.PI, 0.46, 0.4, 1.83, "metal");
+	add("lobby", "suitcase", LOBBY_BENCH.x + 0.08, LOBBY_BENCH.z - 1.17, -E, 0.26, 0.09, 0.42, "plastic");
+	layout.rooms.forEach((r, i) => {
+		const inX = r.side === "west" ? 1 : -1, x = r.clusterCenters[0]!.x;
+		if (i % 3 === 0) add(r.id, "mailCart", x, r.minZ + 0.42, 0, 0.48, 0.25, 0.92, "metal");
+		else if (i % 3 === 1) add(r.id, "moving", x, r.minZ + 0.36, 0, 0.84, 0.25, 0.7, "wood");
+		else add(r.id, "easel", x + inX * 1.7, r.minZ + 0.62, inX * -0.25, 0.34, 0.27, 1.7, "wood", 0);
+	});
+	for (const q of layout.conferenceRooms) add(q.id, "easel", q.minX + 0.85, q.minZ + 0.8, Math.PI / 4, 0.36, 0.36, 1.7, "wood", 1);
+	return out;
+}
+
 export function planProps(layout: FloorLayout): PropPlan {
 	const props: PlannedProp[] = [];
 	const statics: StaticShape[] = [];
 	const stacks: PropPlan["stacks"] = [];
+	const contacts: PropPlan["contacts"] = [];
 	const desks: DeskPlan[] = [];
 	const count = new Map<string, number>();
 	const put = (zone: string, kind: PropKind, x: number, y: number, z: number, yaw: number, tint = 0xffffff, pose?: PlannedProp["pose"]) => {
@@ -95,6 +144,7 @@ export function planProps(layout: FloorLayout): PropPlan {
 		statics.push({ minX: x - hx, maxX: x + hx, minZ: z - hz, maxZ: z + hz, minY, maxY, material, round });
 	const stack = (x: number, y: number, z: number, h: number, yaw: number, seed: number) => {
 		stacks.push({ x, y, z, h, yaw, seed });
+		contacts.push({ x, y, z, hx: 0.105, hz: 0.148, yaw });
 		box(x, z, 0.105, 0.105, y, y + h, "plastic");
 	};
 	const mug = (r: Rng, zone: string, x: number, y: number, z: number) => put(zone, "mug", x, y + 0.047, z, r() * 6.28, pick(r, MUGS));
@@ -118,6 +168,15 @@ export function planProps(layout: FloorLayout): PropPlan {
 		}
 	};
 
+	const furniture = planFurniture(layout);
+	const footprint = (f: FurniturePiece): [number, number] => (Math.abs(Math.sin(f.yaw)) > 0.9 ? [f.hz, f.hx] : [f.hx, f.hz]);
+	for (const f of furniture) {
+		if (f.kind === "easel" || f.kind === "coatStand") { box(f.x, f.z, 0.06, 0.06, 0, f.h, f.material, true); continue; }
+		const [hx, hz] = footprint(f);
+		if (f.kind !== "lowTable") contacts.push({ x: f.x, y: f.kind === "sofa" ? 0.0135 : 0, z: f.z, hx: f.hx, hz: f.hz, yaw: f.yaw });
+		box(f.x, f.z, hx, hz, f.kind === "lowTable" ? f.h - 0.04 : 0, f.kind === "sofa" ? 0.42 : f.h, f.material);
+	}
+
 	for (const w of layout.walls) box(w.cx, w.cz, w.width / 2, w.depth / 2, w.baseY ?? 0, (w.baseY ?? 0) + w.height, "plaster");
 
 	for (const room of layout.rooms) {
@@ -137,13 +196,8 @@ export function planProps(layout: FloorLayout): PropPlan {
 			const occupied = slot.agentId !== null;
 			const desk: DeskPlan = { slot, yaw, occupied, hand, rng: seeded(`${slot.key}#dress`), at };
 			desks.push(desk);
-			const turned = Math.abs(sin) > 0.5;
-			const term = (toSeat: number, hw: number, hd: number, h: number) => {
-				const [x, z] = at(0, toSeat);
-				box(x, z, turned ? hd : hw, turned ? hw : hd, DESK_HEIGHT, DESK_HEIGHT + h, "plastic");
-			};
-			term(-0.1, 0.25, 0.26, 0.392);
-			term(0.24, 0.255, 0.09, 0.08);
+			const [tx, tz] = at(0, TERMINAL_CENTRE.z);
+			props.push({ kind: "terminal", key: `${slot.key}/terminal`, desk: slot.key, x: tx, y: DESK_HEIGHT + TERMINAL_CENTRE.y, z: tz, yaw, tint: 0xffffff });
 			const Y = DESK_HEIGHT;
 			// Right side has 0.75 m to the edge, left side 0.60 m to the divider.
 			const phoneX = hand > 0 ? -0.44 : 0.5;
@@ -165,7 +219,7 @@ export function planProps(layout: FloorLayout): PropPlan {
 				paper(r, zone, x, Y, z, yaw + span(r, -0.5, 0.35));
 			}
 			for (let i = 1 + Math.floor(r() * 2); i > 0; i--) {
-				const [x, z] = at(hand * span(r, 0.3, 0.52), span(r, 0.32, 0.41));
+				const [x, z] = at(hand * span(r, 0.345, 0.53), span(r, 0.32, 0.41));
 				pen(r, zone, x, Y, z, yaw + 1.57 + span(r, -0.5, 0.5));
 			}
 			if (r() > 0.45) { const [x, z] = at(0.31 + r() * 0.03, span(r, -0.28, -0.12)); put(zone, "stapler", x, Y + 0.028, z, yaw + span(r, -0.4, 0.4), pick(r, [0x7e1f1f, 0x2a2d2f, 0x55604f])); }
@@ -199,6 +253,8 @@ export function planProps(layout: FloorLayout): PropPlan {
 		box(boss.deskPos.x, boss.deskPos.z, 0.56, 1.275, 0, BOSS_DESK_TOP_Y, "wood");
 		box(boss.managerPcPos.x, boss.managerPcPos.z, 0.25, 0.25, BOSS_DESK_TOP_Y, BOSS_DESK_TOP_Y + 0.37, "plastic");
 		box(boss.maxX - 0.26, 0, 0.24, 1.2, 0, 0.74, "wood");
+		for (const [z, h] of [[1.06, 0.43], [0.6, 0.06]] as const) box(boss.deskPos.x - 0.34, z, 0.165, 0.125, BOSS_DESK_TOP_Y, BOSS_DESK_TOP_Y + h, "plastic");
+		for (const z of [1.06, 0.6]) contacts.push({ x: boss.deskPos.x - 0.34, y: BOSS_DESK_TOP_Y, z, hx: 0.165, hz: 0.125, yaw: 0 });
 		put("boss", "phone", boss.deskPos.x + 0.36, BOSS_DESK_TOP_Y + 0.045, -0.72, Math.PI / 2 + 0.2, 0x7c1c1c);
 		pen(r, "boss", boss.deskPos.x + 0.3, BOSS_DESK_TOP_Y, 0.14, 0.4);
 		mug(r, "boss", boss.deskPos.x + 0.42, BOSS_DESK_TOP_Y, 0.28);
@@ -238,9 +294,12 @@ export function planProps(layout: FloorLayout): PropPlan {
 			box(t.x, t.z, 0.52, 0.52, 0.739, CAFE_TOP_Y, "wood", true);
 			box(t.x, t.z, 0.04, 0.04, 0.02, 0.74, "metal", true);
 			box(t.x, t.z, 0.3, 0.3, 0, 0.026, "metal", true);
-			mug(r, "coffee", t.x + 0.16, CAFE_TOP_Y, t.z - 0.12);
-			mug(r, "coffee", t.x - 0.2, CAFE_TOP_Y, t.z + (i ? 0.2 : -0.22));
-			paper(r, "coffee", t.x + 0.02, CAFE_TOP_Y, t.z + 0.19, span(r, -1, 1));
+			// The second table holds the cake (RoomStories.ts).
+			if (i === 1) box(t.x + 0.02, t.z - 0.03, 0.17, 0.15, CAFE_TOP_Y, CAFE_TOP_Y + 0.08, "plastic");
+			if (i === 1) contacts.push({ x: t.x + 0.02, y: CAFE_TOP_Y, z: t.z - 0.03, hx: 0.2, hz: 0.145, yaw: 0.35 }, { x: t.x + 0.3, y: CAFE_TOP_Y, z: t.z + 0.24, hx: 0.06, hz: 0.06, yaw: 0 }, { x: t.x + 0.3, y: CAFE_TOP_Y, z: t.z - 0.24, hx: 0.05, hz: 0.05, yaw: 0 });
+			mug(r, "coffee", t.x + (i ? 0.02 : 0.16), CAFE_TOP_Y, t.z - (i ? 0.33 : 0.12));
+			mug(r, "coffee", t.x - (i ? 0.36 : 0.2), CAFE_TOP_Y, t.z + (i ? 0.12 : -0.22));
+			if (!i) paper(r, "coffee", t.x + 0.02, CAFE_TOP_Y, t.z + 0.19, span(r, -1, 1));
 			for (const s of [-1, 1]) put("coffee", "stool", t.x + s * span(r, 0.72, 0.82), 0.241, t.z + span(r, -0.16, 0.16), r() * 6.28);
 		});
 		for (let i = 0; i < 4; i++) mug(r, "coffee", c.counterPos.x - span(r, 0.05, 0.3), COUNTER_TOP_Y, c.counterPos.z - 0.42 + i * 0.13);
@@ -261,19 +320,23 @@ export function planProps(layout: FloorLayout): PropPlan {
 			const [px, pz] = at(l + 0.22, s * 0.34); pen(r, c.id, px, CONF_TOP_Y, pz);
 			if (i !== 1) { const [mx, mz] = at(l - 0.24, s * 0.3); mug(r, c.id, mx, CONF_TOP_Y, mz); }
 		}
+		contacts.push(alongX ? { x: c.tablePos.x + 0.25, y: CONF_TOP_Y, z: c.tablePos.z + 0.62, hx: 0.115, hz: 0.058, yaw: 0.2 } : { x: c.tablePos.x + 0.62, y: CONF_TOP_Y, z: c.tablePos.z + 0.73, hx: 0.115, hz: 0.058, yaw: Math.PI / 2 + 0.2 });
 		bin(r, c.id, c.minX + 0.4, c.maxZ - 0.45);
 	}
 
 	const w = layout.weaponsRoom;
 	box(w.minX + 0.64, 0, 0.46, 2.4, 0.785, 0.855, "metal");
 	box(w.minX + 0.14, 0, 0.04, 2.38, 0.87, 2.45, "metal");
+	contacts.push({ x: w.minX + 0.72, y: 0.855, z: 0.68, hx: 0.23, hz: 0.155, yaw: Math.PI / 2 + 0.12 });
+	for (const z of [-0.9, -0.62, 0.75]) contacts.push({ x: w.minX + 0.62, y: 0, z, hx: 0.14, hz: 0.075, yaw: 0 });
 
 	const inside = (a: { minX: number; maxX: number; minZ: number; maxZ: number }, x: number, z: number) => x >= a.minX && x <= a.maxX && z >= a.minZ && z <= a.maxZ;
 	const floorAt = (x: number, z: number): SurfaceMaterial => (inside(layout.lobby, x, z) || inside(layout.coffeeRoom, x, z) || inside(w, x, z) ? "stone" : "carpet");
 	const aabb = (x: number, z: number, hx: number, hz: number, label: string): AABB => ({ minX: x - hx, maxX: x + hx, minZ: z - hz, maxZ: z + hz, label });
 	return {
-		props, statics, desks, stacks, floorAt,
+		props, statics, desks, stacks, furniture, contacts, floorAt,
 		colliders: [
+			...furniture.map((f): AABB => { const [hx, hz] = footprint(f); return { ...aabb(f.x, f.z, hx, hz, `prop-${f.kind}`), maxY: f.h }; }),
 			aabb(LOBBY_BENCH.x, LOBBY_BENCH.z, LOBBY_BENCH.halfX, LOBBY_BENCH.halfZ, "lobby-bench"),
 			aabb(LOBBY_TABLE.x, LOBBY_TABLE.z, LOBBY_TABLE.half, LOBBY_TABLE.half, "lobby-table"),
 			aabb(UMBRELLA_STAND.x, UMBRELLA_STAND.z, UMBRELLA_STAND.r, UMBRELLA_STAND.r, "umbrella-stand"),

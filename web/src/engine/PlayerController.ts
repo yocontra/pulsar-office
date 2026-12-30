@@ -417,6 +417,7 @@ export class PlayerController {
 
 		const b = this.body;
 		b.x = this.pos.x; b.z = this.pos.z; b.vx = this.velocity.x; b.vz = this.velocity.z;
+		const before = -b.vx * Math.sin(this.yaw) - b.vz * Math.cos(this.yaw);
 		const travelled = stepLocomotion(b, i, dt, PLAYER_RADIUS, layout.colliders);
 		this.pos.x = b.x;
 		this.pos.z = b.z;
@@ -449,7 +450,8 @@ export class PlayerController {
 				this.verticalVel = 0;
 				this.grounded = true;
 				this.groundTime = 0;
-				this.velocity.multiplyScalar(0.86);
+				// Absorbing the fall costs a stride: about a quarter of the speed.
+				this.velocity.multiplyScalar(0.74);
 				this.head.land(impact);
 				this.audio.playLand(floorSurfaceAt(layout, b.x, b.z), impact);
 			}
@@ -465,7 +467,7 @@ export class PlayerController {
 		this.lastPitch = this.pitch;
 		const comfort = motionComfort();
 		this.head.update({
-			dt, travelled, speed, velRight, yawRate, sprinting: this.sprintingNow, crouching: i.crouch, grounded: this.grounded, comfort,
+			dt, travelled, speed, velRight, accel: (-b.vx * sin - b.vz * cos - before) / dt, yawRate, sprinting: this.sprintingNow, crouching: i.crouch, grounded: this.grounded, comfort,
 		});
 		this.applyCamera();
 
@@ -510,9 +512,9 @@ export class PlayerController {
 	private applyCamera(): void {
 		const h = this.head;
 		this.camera.position.set(
-			this.pos.x + Math.cos(this.yaw) * h.right,
+			this.pos.x + Math.cos(this.yaw) * h.right - Math.sin(this.yaw) * h.ahead,
 			this.pos.y + h.up,
-			this.pos.z - Math.sin(this.yaw) * h.right,
+			this.pos.z - Math.sin(this.yaw) * h.right - Math.cos(this.yaw) * h.ahead,
 		);
 		// Look input is used as it is; everything else is a small offset on top.
 		this.euler.set(

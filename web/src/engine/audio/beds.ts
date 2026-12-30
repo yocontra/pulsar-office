@@ -12,7 +12,7 @@ const AIR: Record<SpaceKind, readonly [level: number, lowpassHz: number]> = {
 	hall: [0.1, 1100], lobby: [0.075, 620], wing: [0.062, 850], conf: [0.055, 1500], coffee: [0.05, 700], weapons: [0.066, 300], boss: [0.03, 380],
 };
 const HUM_LEVEL = 0.05;
-const CRT_LEVEL = 0.0032;
+const CRT_LEVEL = 0.005;
 
 interface Emitter { gain: GainNode; filter: BiquadFilterNode; panner: PannerNode; at: Vec3 | null; freeAt: number; level: number }
 

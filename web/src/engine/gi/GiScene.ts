@@ -96,13 +96,13 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 		}
 	};
 
-	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, scale(COOL, 3.6));
-	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 1.5));
-	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, scale(COOL, 3.5));
-	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, scale(WARM, 3.4));
-	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, scale(WARM, 3.6));
-	layout.conferenceRooms.forEach((c, i) => zone(`conf-${i}`, c, c.ceilingY, GI_ALBEDO.carpetGreen, scale(COOL, 3.8)));
-	zone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, GI_ALBEDO.stone, scale(WARM, 3.4));
+	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, scale(COOL, 8.3));
+	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 3.6));
+	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, scale(COOL, 8.0));
+	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, scale(WARM, 7.8));
+	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, scale(WARM, 8.3));
+	layout.conferenceRooms.forEach((c, i) => zone(`conf-${i}`, c, c.ceilingY, GI_ALBEDO.carpetGreen, scale(COOL, 8.7)));
+	zone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, GI_ALBEDO.stone, scale(WARM, 7.8));
 
 	const b = layout.bounds;
 	// Slab under everything, so doorway thresholds are not holes.
@@ -133,6 +133,7 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 		else if (l === "reception-desk") solid(0, 1.06, GI_ALBEDO.walnut);
 		else if (l === "boss-desk") solid(0.05, 0.775, GI_ALBEDO.walnut);
 		else if (l === "weapons-bench") solid(0.84, 0.9, GI_ALBEDO.steel);
+		else if (/^prop-(sofa|cabinet|archive|lockers|crate|fridge|vending)$/.test(l)) solid(0, l === "prop-sofa" ? 0.4 : (c.maxY ?? 0.5) - 0.2, l === "prop-archive" ? GI_ALBEDO.laminate : l === "prop-sofa" || l === "prop-crate" ? GI_ALBEDO.walnut : GI_ALBEDO.slate, 0.08);
 		else if (l === "water-cooler") solid(0, 1.35, GI_ALBEDO.white, 0.12);
 	}
 
@@ -171,12 +172,13 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 	// One lamp above the inside of each room door.
 	for (const r of layout.rooms) {
 		const west = r.side === "west";
-		const x = west ? r.maxX - 0.03 : r.minX + 0.03;
-		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: red, lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
+		const x = west ? r.maxX - 0.16 : r.minX + 0.16;
+		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: scale(red, 12), lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
 	}
+	// Two stronger lamps on the end wall of the lobby wash the floor and the desk.
 	for (const s of [-1, 1]) {
-		const x = s < 0 ? layout.lobby.minX + 0.03 : layout.lobby.maxX - 0.03;
-		box(x - 0.03, 2.5, 2.4, x + 0.03, 2.58, 2.9, GI_ALBEDO.white, { emit: red, lightId: `emergency/l${s}`, facing: s < 0 ? "+x" : "-x" });
+		const z = layout.lobby.minZ + 0.16;
+		box(s * 1.95 - 0.25, 2.86, z - 0.03, s * 1.95 + 0.25, 2.96, z + 0.03, GI_ALBEDO.white, { emit: scale(red, 5), lightId: `emergency/l${s}`, facing: "+z" });
 	}
 
 	return {

@@ -5,9 +5,10 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
+import type { OccluderBox } from "../gi/GlobalIllumination.ts";
 import type { FloorLayout } from "../FloorLayout.ts";
 import { Batch, buildPrintAtlas, decalTexture, lathe, mat, tube, type PrintAtlas } from "./PropKit.ts";
-import { planProps, PROP_BODY, seeded, span, type PlannedProp, type PropKind, type PropPlan } from "./PropPlan.ts";
+import { planProps, PROP_BODY, seeded, span, TERMINAL_CENTRE, type PlannedProp, type PropKind, type PropPlan } from "./PropPlan.ts";
 import { type Body, FIXED_DT, PropSolver, type SurfaceMaterial } from "./PropSolver.ts";
 
 type XYZ = { x: number; y: number; z: number };
@@ -21,11 +22,22 @@ export interface PropState {
 	loose: Array<{ kind: "casing" | "shard"; t: number[]; tint: number }>;
 }
 
+/** Draws the terminals; the matrix is the pose of the model origin in the world. */
+export interface TerminalRig { setTerminalPose(deskKey: string, pose: THREE.Matrix4): void }
+
 const DECAL_CAP = 128;
 const LOOSE_CAP = { casing: 96, shard: 112 } as const;
 /** No single hit moves a prop faster than this (m/s); a sheet of paper would leave the building. */
 const MAX_KICK = 8.5;
 const PLAYER_R = 0.3;
+/** Mass (kg) above which a shake moves a prop less than its neighbours. */
+const SHAKE_MASS = 3;
+/** How far (m) the cables let a terminal slide. */
+const CABLE = 0.11;
+/** Somebody straightens a terminal this long (s) after it stopped, when the player is not near. */
+const TIDY_AFTER = 20;
+const TIDY_DISTANCE = 6;
+const FLAT = new Set<PropKind>(["paper", "pen", "casing", "shard"]);
 
 export class PropPhysics {
 	readonly group = new THREE.Group();
@@ -34,6 +46,11 @@ export class PropPhysics {
 	onImpact: ((e: PropImpact) => void) | null = null;
 	private readonly meshes = new Map<PropKind, THREE.InstancedMesh[]>();
 	private readonly coffee: THREE.InstancedMesh;
+	private readonly rigs: TerminalRig[] = [];
+	private readonly contact: { round: THREE.InstancedMesh; box: THREE.InstancedMesh };
+	private readonly contactOf = new Map<Body, { mesh: THREE.InstancedMesh; slot: number; k: number }>();
+	private tidyIn = 1;
+	private readonly movedAt = new Map<Body, number>();
 	private readonly byKind = new Map<PropKind, Body[]>();
 	private readonly planned = new Map<string, PlannedProp>();
 	private readonly spilled = new Set<Body>();
@@ -46,6 +63,8 @@ export class PropPhysics {
 	private readonly zones: string[];
 	private acc = 0;
 	private readonly m = new THREE.Matrix4();
+	private readonly m2 = new THREE.Matrix4();
+	private readonly mc = new THREE.Matrix4();
 	private readonly q = new THREE.Quaternion();
 	private readonly q2 = new THREE.Quaternion();
 	private readonly p = new THREE.Vector3();
@@ -65,11 +84,11 @@ export class PropPhysics {
 		}
 		this.buildMeshes(assets, atlas);
 		const nMug = this.byKind.get("mug")?.length ?? 0;
-		const coffeeGeo = new THREE.CircleGeometry(0.0365, 20).rotateX(-Math.PI / 2).translate(0, 0.018, 0);
-		this.coffee = this.instanced(coffeeGeo, new THREE.MeshStandardMaterial({ color: 0x21100a, roughness: 0.12 }), nMug, "PropCoffee", false);
+		this.coffee = this.instanced(coffeeGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.08 }), nMug, "PropCoffee", false);
+		this.contact = this.buildContacts(plan.contacts);
 		for (const [kind, list] of this.byKind) for (const b of list) {
 			const p = this.planned.get(b.key)!;
-			this.setTint(kind, b.slot, p.tint);
+			if (kind !== "terminal") this.setTint(kind, b.slot, p.tint);
 			this.writeMatrix(b, 1);
 			if (kind === "mug" && (this.rng() < 0.2 || p.y > 1.5)) { this.spilled.add(b); this.hideCoffee(b); } // an empty mug
 		}
@@ -85,11 +104,38 @@ export class PropPhysics {
 		this.solver.onBreak = (b) => this.shatter(b);
 	}
 
+	/** Boxes of everything thick enough to darken what it stands on. Thin things such as paper and pens are left out. */
+	*occluders(): Iterable<OccluderBox> {
+		for (const b of this.solver.bodies) {
+			if (!b.alive || b.hy < 0.012 || b.radius < 0.045) continue;
+			const upright = Math.abs(b.r[4]!) > 0.9;
+			if (b.type === "stool" && upright) {
+				yield [b.x, b.y + b.hy - 0.03, b.z, b.hx * 0.9, 0.03, b.hz * 0.9];
+				yield [b.x, b.y - b.hy + 0.015, b.z, b.hx * 0.8, 0.012, b.hz * 0.8];
+				continue;
+			}
+			const r = b.r;
+			const half = (i: number) => Math.abs(r[i]!) * b.hx + Math.abs(r[i + 1]!) * b.hy + Math.abs(r[i + 2]!) * b.hz;
+			// The shader leaves points on the box lit, with a margin of 8 % and 6 mm. The box is that much shorter, or else
+			// the support counts as a part of the item and shows as a lit square around it.
+			const fit = b.shape === "cylinder" && upright ? 0.9 / (Math.abs(r[0]!) + Math.abs(r[2]!)) : 1;
+			yield [b.x, b.y, b.z, half(0) * fit, Math.max(0.002, (half(3) - 0.0075) / 1.08), half(6) * fit];
+		}
+	}
+
 	/** Number of bodies that are simulated now. */
 	get awake(): number { return this.solver.awakeCount; }
 
+	/** Attach a system that draws terminals. It gets the pose of every terminal that is not at home. */
+	drive(rig: TerminalRig): void {
+		this.rigs.push(rig);
+		for (const b of this.byKind.get("terminal") ?? []) if (this.away(b) > 1e-4) this.writeMatrix(b, 1);
+	}
+
 	update(dt: number, playerPos: XYZ, playerVel: XYZ): void {
 		this.bump(playerPos, playerVel);
+		this.tidyIn -= dt;
+		if (this.tidyIn <= 0) { this.tidyIn = 1; this.tidy(playerPos); }
 		if (this.solver.awakeCount === 0 && this.moved.length === 0) { this.acc = 0; return; }
 		// More than four steps would let a slow frame make the next one slower.
 		this.acc = Math.min(this.acc + dt, FIXED_DT * 4.99);
@@ -134,14 +180,23 @@ export class PropPhysics {
 		return { pos: { x: hit.x, y: hit.y, z: hit.z }, normal: { x: hit.nx, y: hit.ny, z: hit.nz }, material: hit.material, prop: (hit.body?.type as PropKind) ?? null, dist: hit.dist };
 	}
 
+	/**
+	 * Shake everything within `radius` of a hit. `strength` is the speed (m/s) that a light item gets at the centre;
+	 * a terminal gets about half of it. A person who is struck beside a desk: 0.8 gun, 2 bat, 3 heavy bat, radius 1.2.
+	 */
 	applyRadialImpulse(pos: XYZ, strength: number, radius: number): void {
+		// A hit on the legs still shakes the desk above it.
+		const over = { x: pos.x, y: Math.max(pos.y, 1), z: pos.z };
 		for (const b of [...this.solver.bodies]) {
 			if (!b.alive) continue;
 			const dx = b.x - pos.x, dy = b.y - pos.y, dz = b.z - pos.z;
-			const d = Math.hypot(dx, dy, dz);
-			if (d > radius || !this.sees(pos, b)) continue;
-			const l = 1 / Math.max(d, 0.05), k = 1 - d / radius;
-			this.strike(b, { x: dx * l, y: dy * l + 0.45, z: dz * l }, strength * k, b.x, b.y - b.hy * 0.3, b.z, false);
+			const flat = Math.hypot(dx, dz);
+			const d = Math.hypot(flat, Math.max(0, Math.abs(dy) - 0.6));
+			if (d > radius || !(this.sees(pos, b) || this.sees(over, b))) continue;
+			const k = 1 - (d / radius) ** 2;
+			const speed = Math.min(MAX_KICK, strength * k * span(this.rng, 0.8, 1.15) * Math.sqrt(Math.min(1, SHAKE_MASS / b.mass)));
+			const l = 1 / Math.max(flat, 0.05), lift = b.mass > SHAKE_MASS ? 0.12 : 0.4;
+			this.strike(b, { x: dx * l, y: lift, z: dz * l }, speed * b.mass * Math.hypot(Math.min(1, flat * l), lift), b.x, b.y + b.hy * 0.25, b.z, false);
 		}
 	}
 
@@ -210,6 +265,7 @@ export class PropPhysics {
 		if (speed < 0.05) return;
 		for (const b of this.solver.bodies) {
 			const dx = b.x - p.x;
+			if (b.type === "terminal") continue;
 			if (dx > 0.7 || dx < -0.7) continue;
 			const dz = b.z - p.z;
 			if (dz > 0.7 || dz < -0.7 || !b.alive || b.y > 1.75) continue;
@@ -247,9 +303,20 @@ export class PropPhysics {
 	private strike(b: Body, dir: XYZ, strength: number, x: number, y: number, z: number, bullet: boolean): void {
 		this.solver.wake(b);
 		const l = 1 / (Math.hypot(dir.x, dir.y, dir.z) || 1);
-		const j = Math.min(strength, b.mass * MAX_KICK) * l;
+		const j = Math.min(strength, b.mass * MAX_KICK, b.type === "terminal" ? b.mass * this.slack(b, dir) : Infinity) * l;
 		b.impulseAt(dir.x * j, dir.y * j, dir.z * j, x, y, z);
 		if (b.type === "mug" && (bullet || (j / l) * b.invMass > 6.5)) this.shatter(b);
+	}
+
+	/** The cables hold a terminal: the largest speed along `dir` that friction still stops within CABLE metres from home. */
+	private slack(b: Body, dir: XYZ): number {
+		const home = this.planned.get(b.key);
+		const flat = Math.hypot(dir.x, dir.z);
+		if (!home || flat < 1e-4) return MAX_KICK;
+		const ux = dir.x / flat, uz = dir.z / flat, ox = b.x - home.x, oz = b.z - home.z;
+		const along = ox * ux + oz * uz, side2 = Math.max(0, ox * ox + oz * oz - along * along);
+		const left = Math.sqrt(Math.max(0, CABLE * CABLE - side2)) - along;
+		return Math.max(0, Math.sqrt(2 * b.friction * 9.81 * Math.max(0, left)) - Math.max(0, b.vx * ux + b.vz * uz));
 	}
 
 	private spill(b: Body): void {
@@ -326,14 +393,82 @@ export class PropPhysics {
 		this.q.set(b.pqx * i + b.qx * s, b.pqy * i + b.qy * s, b.pqz * i + b.qz * s, b.pqw * i + b.qw * s).normalize();
 		// Shards differ in size; the solver keeps one shape for all of them.
 		this.m.compose(this.p, this.q, b.type === "shard" ? this.size.setScalar(0.65 + (b.slot % 5) * 0.24) : this.one);
+		this.writeContact(b);
+		if (b.type === "terminal") {
+			const desk = this.planned.get(b.key)!.desk!;
+			this.m.multiply(this.m2.makeTranslation(0, -TERMINAL_CENTRE.y, -TERMINAL_CENTRE.z));
+			for (const rig of this.rigs) rig.setTerminalPose(desk, this.m);
+			return;
+		}
 		const list = this.meshes.get(b.type as PropKind)!;
 		for (const mesh of list) { mesh.setMatrixAt(b.slot, this.m); mesh.instanceMatrix.needsUpdate = true; }
 		if (b.type === "mug" && !this.spilled.has(b)) { this.coffee.setMatrixAt(b.slot, this.m); this.coffee.instanceMatrix.needsUpdate = true; }
 	}
 
+	/** A soft dark patch where the prop stands. The lightmaps and the wide occlusion pass are too coarse for a mug. */
+	private writeContact(b: Body): void {
+		const c = this.contactOf.get(b);
+		if (!c) return;
+		const r = b.r;
+		// The local axis that points most nearly up; the other two span the footprint.
+		const up = Math.abs(r[4]!) > 0.72 ? 1 : Math.abs(r[3]!) > Math.abs(r[5]!) ? 0 : 2;
+		const h = [b.hx, b.hy, b.shape === "cylinder" ? b.hx : b.hz];
+		const i = up === 0 ? 1 : 0, j = up === 2 ? 1 : 2;
+		const under = b.y - (Math.abs(r[3]!) * h[0]! + Math.abs(r[4]!) * h[1]! + Math.abs(r[5]!) * h[2]!);
+		const target = !b.awake || b.touching ? 1 : 0;
+		c.k = b.awake ? c.k + (target - c.k) * 0.4 : 1;
+		const yaw = Math.atan2(-r[6 + i]!, r[i]!);
+		const s = b.alive ? 2 * c.k : 0;
+		const wide = (e: number) => contactHalf(e) * s;
+		this.mc.makeRotationY(yaw).scale(this.size.set(wide(h[i]!), 1, wide(h[j]!))).setPosition(b.x, Math.max(under, 0) + 0.0007, b.z);
+		c.mesh.setMatrixAt(c.slot, this.mc);
+		c.mesh.instanceMatrix.needsUpdate = true;
+	}
+
+	private buildContacts(fixed: PropPlan["contacts"]): { round: THREE.InstancedMesh; box: THREE.InstancedMesh } {
+		const lists = { round: [] as Body[], box: [] as Body[] };
+		for (const [kind, bodies] of this.byKind) if (!FLAT.has(kind)) for (const b of bodies) lists[b.shape === "cylinder" ? "round" : "box"].push(b);
+		const make = (shape: "round" | "box") => {
+			const tex = contactTexture(shape);
+			this.disposables.push(tex);
+			const mesh = this.instanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: tex, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), lists[shape].length + (shape === "box" ? fixed.length : 0), `PropContact_${shape}`, false);
+			mesh.receiveShadow = false;
+			if (shape === "box") fixed.forEach((f, i) => mesh.setMatrixAt(lists.box.length + i, this.mc.makeRotationY(f.yaw).scale(this.size.set(contactHalf(f.hx) * 2, 1, contactHalf(f.hz) * 2)).setPosition(f.x, f.y + 0.0007, f.z)));
+			lists[shape].forEach((b, slot) => this.contactOf.set(b, { mesh, slot, k: 1 }));
+			return mesh;
+		};
+		return { round: make("round"), box: make("box") };
+	}
+
+	/** Distance of a prop from its planned place, turned corners included. */
+	private away(b: Body): number {
+		const home = this.planned.get(b.key);
+		if (!home) return 0;
+		const q = poseQuat(home);
+		const turn = 1 - Math.abs(q[0] * b.qx + q[1] * b.qy + q[2] * b.qz + q[3] * b.qw);
+		return Math.hypot(b.x - home.x, b.y - home.y, b.z - home.z) + turn;
+	}
+
+	/** People type at these keyboards, so a pushed terminal goes back when the player has left. */
+	private tidy(p: XYZ): void {
+		for (const b of this.byKind.get("terminal") ?? []) {
+			if (b.awake || !b.alive || this.away(b) < 0.004) { this.movedAt.delete(b); continue; }
+			const t = (this.movedAt.get(b) ?? 0) + 1;
+			this.movedAt.set(b, t);
+			const home = this.planned.get(b.key)!;
+			if (t < TIDY_AFTER || Math.hypot(p.x - home.x, p.z - home.z) < TIDY_DISTANCE) continue;
+			this.movedAt.delete(b);
+			this.solver.wake(b); // what leans on it must fall
+			const q = poseQuat(home);
+			b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0;
+			this.place(b, [home.x, home.y, home.z, ...q]);
+		}
+	}
+
 	private hide(b: Body): void {
 		this.m.makeScale(0, 0, 0).setPosition(b.x, -5, b.z);
-		for (const mesh of this.meshes.get(b.type as PropKind)!) { mesh.setMatrixAt(b.slot, this.m); mesh.instanceMatrix.needsUpdate = true; }
+		for (const mesh of this.meshes.get(b.type as PropKind) ?? []) { mesh.setMatrixAt(b.slot, this.m); mesh.instanceMatrix.needsUpdate = true; }
+		this.writeContact(b);
 	}
 
 	private hideCoffee(b: Body): void {
@@ -378,7 +513,7 @@ export class PropPhysics {
 			if (kind === "casing" || kind === "shard") for (const m of list) { m.count = 0; m.visible = false; }
 			this.meshes.set(kind, list);
 		};
-		make("mug", [[mugGeometry(), paint(0.24)]]);
+		make("mug", [[mugGeometry(), paint(0.24)], [mugInside(), paint(0.2), false]]);
 		make("paper", [[paperGeometry(atlas), new THREE.MeshStandardMaterial({ map: atlas.texture, roughness: 0.92, side: THREE.DoubleSide }), false]]);
 		make("pen", [[penGeometry(), paint(0.3), false]]);
 		const [binder, label] = binderGeometry(atlas);
@@ -415,9 +550,42 @@ function poseQuat(p: PlannedProp): [number, number, number, number] {
 
 function mugGeometry(): THREE.BufferGeometry {
 	const b = new Batch();
-	b.add(lathe([[0, -0.0445], [0.027, -0.0445], [0.0285, -0.047], [0.032, -0.047], [0.0355, -0.043], [0.0385, -0.03], [0.041, 0.02], [0.0412, 0.0445], [0.0402, 0.047], [0.0385, 0.0465], [0.0375, 0.04], [0.0365, 0], [0.034, -0.036], [0.028, -0.041], [0, -0.0415]], 22), null, 0xffffff);
-	b.add(tube([[0.038, 0.029, 0], [0.056, 0.031, 0], [0.066, 0.016, 0], [0.065, -0.006, 0], [0.052, -0.022, 0], [0.0375, -0.024, 0]], 0.0052, 14, 6), mat(0, 0, 0, 0, 0, 0, [1, 1, 1.35]), 0xffffff);
+	b.add(lathe([[0, -0.0445], [0.027, -0.0445], [0.0285, -0.047], [0.032, -0.047], [0.0355, -0.043], [0.0385, -0.03], [0.041, 0.02], [0.0412, 0.0452], [0.0402, 0.047], [0.039, 0.0474], [0.0374, 0.0462]], 40, false), null, 0xffffff);
+	b.add(tube([[0.038, 0.029, 0], [0.056, 0.031, 0], [0.066, 0.016, 0], [0.065, -0.006, 0], [0.052, -0.022, 0], [0.0375, -0.024, 0]], 0.0052, 20, 8), mat(0, 0, 0, 0, 0, 0, [1, 1, 1.35]), 0xffffff);
 	return b.geometry();
+}
+
+/** The glaze inside is cream on every mug, so the opening reads as an opening. */
+function mugInside(): THREE.BufferGeometry {
+	return new Batch().add(lathe([[0.0374, 0.0462], [0.0364, 0.02], [0.0355, -0.02], [0.0325, -0.036], [0.026, -0.041], [0, -0.0415]], 40, false), null, 0xcfc6b0).geometry();
+}
+
+/** Black coffee with the thin brown edge where it meets the glaze. */
+function coffeeGeometry(): THREE.BufferGeometry {
+	const b = new Batch();
+	const y = 0.029;
+	b.add(new THREE.CircleGeometry(0.0335, 32).rotateX(-Math.PI / 2), mat(0, y, 0), 0x1c0d06);
+	b.add(new THREE.RingGeometry(0.0335, 0.0368, 32).rotateX(-Math.PI / 2), mat(0, y + 0.0002, 0), 0x4a2712);
+	return b.geometry();
+}
+
+/** Share of the contact patch that lies under the prop; the rest is the soft edge. */
+const CONTACT_CORE = 0.52;
+const contactHalf = (e: number) => Math.min(e / CONTACT_CORE, e + 0.09);
+function contactTexture(shape: "round" | "box"): THREE.DataTexture {
+	const n = 64, data = new Uint8Array(n * n * 4);
+	for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+		const u = Math.abs((x + 0.5) / n - 0.5) * 2, v = Math.abs((y + 0.5) / n - 0.5) * 2;
+		const d = shape === "round" ? Math.hypot(u, v) : (u ** 6 + v ** 6) ** (1 / 6);
+		const t = Math.min(1, Math.max(0, (d - 0.44) / 0.56));
+		const a = 0.78 * (1 - t) ** 1.9;
+		data.fill(Math.round(a * 255), (y * n + x) * 4, (y * n + x) * 4 + 4);
+	}
+	const tex = new THREE.DataTexture(data, n, n);
+	tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearMipmapLinearFilter;
+	tex.generateMipmaps = true;
+	tex.needsUpdate = true;
+	return tex;
 }
 
 function paperGeometry(atlas: PrintAtlas): THREE.BufferGeometry {

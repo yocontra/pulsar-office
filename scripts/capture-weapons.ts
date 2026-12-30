@@ -4,11 +4,12 @@
  */
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView } from "./lib-harness.ts";
+import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView, settleLight } from "./lib-harness.ts";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const ROOT = join(import.meta.dir, "..");
 const OUT = resolve(arg("out", join(ROOT, "tmp-captures")));
+const zoom = process.argv.includes("--zoom");
 const only = arg("shots").split(",").filter(Boolean);
 const [w, h] = arg("size", "1280x720").split("x").map(Number) as [number, number];
 await mkdir(OUT, { recursive: true });
@@ -16,6 +17,8 @@ await mkdir(OUT, { recursive: true });
 type Kind = "bat" | "saw" | "gun" | null;
 /** Steps: number = pump that many 60 Hz frames; string "+KeyW"/"-KeyW" = key down/up; "aim"/"fire"/"heavy"/"reload"; "@name" = still. */
 interface Shot { weapon: Kind; view?: string; pose?: [number[], number[]]; steps: Array<number | string> }
+const strip = (action: string, frames: number, every: number): Shot["steps"] =>
+	[40, ...(action === "reload" ? ["fire", 14] : []), action, ...Array.from({ length: frames }, (_, i) => [every, `@${String(i).padStart(2, "0")}`]).flat()];
 const SHOTS: Record<string, Shot> = {
 	"unarmed-rest": { weapon: null, steps: [40, "@a"] },
 	"gun-rest": { weapon: "gun", steps: [40, "@a"] },
@@ -29,6 +32,11 @@ const SHOTS: Record<string, Shot> = {
 	"bat-sprint": { weapon: "bat", steps: [30, "+ShiftLeft", "+KeyW", 24, "@a", "-KeyW", "-ShiftLeft"] },
 	"saw-rest": { weapon: "saw", steps: [40, "@a"] },
 	"saw-swing": { weapon: "saw", steps: [40, "fire", 3, "@a", 3, "@b", 3, "@c", 4, "@d"] },
+	"strip-saw": { weapon: "saw", view: "room", steps: strip("fire", 18, 1) },
+	"strip-bat": { weapon: "bat", view: "room", steps: strip("heavy", 30, 1) },
+	// Twelve shots empty the magazine; the slide stays open and the reload starts by itself.
+	"strip-empty": { weapon: "gun", view: "room", steps: [40, ...Array.from({ length: 11 }, () => ["fire", 14]).flat(), ...strip("fire", 28, 3).slice(1)] },
+	"strip-reload": { weapon: "gun", view: "room", steps: strip("reload", 28, 3) },
 	"wall-shot": { weapon: "gun", view: "wallfar", steps: [40, "fire", 1, "@a", 4, "@b", 10, "@c", 30, "@d", "fire", 90, "@e"] },
 	"wall-swing": { weapon: "bat", view: "wall", steps: [40, "heavy", 13, "@a", 3, "@b", 6, "@c"] },
 	"walk-far": { weapon: null, steps: [30, "+ShiftLeft", "+KeyW", 30, "@a", 6, "@b", 6, "@c", "-KeyW", "-ShiftLeft"] },
@@ -50,12 +58,15 @@ try {
 	views.wall = [[wallX + 0.45, 1.68, views.corridor![0][2]! - 3], [wallX - 2, 1.6, views.corridor![0][2]! - 3]];
 	const wz = views.corridor![0][2]! - 3;
 	views.wallfar = [[wallX + 2.3, 1.68, wz], [wallX - 2, 1.45, wz - 0.8]];
+	// The hand skins grow in a worker in real time; the virtual clock does not wait for them.
+	await page.waitForFunction(() => performance.getEntriesByName("fp-hands-ready").length > 0, undefined, { timeout: 150_000, polling: 250 }).catch(() => console.log("hands: stand-in"));
 	const pump = (n: number) => page.evaluate((k: number) => (window as any).__H.pump(k), n);
 	const dbg = (fn: string, ...a: any[]) => page.evaluate(([f, x]: any) => (window as any).__PULSAR_OFFICE_DEBUG__[f]?.(...x), [fn, a]);
 	for (const [name, shot] of Object.entries(SHOTS)) {
 		if (only.length && !only.includes(name)) continue;
 		await setView(page, shot.pose ?? (views[shot.view ?? "corridor"] as any));
 		await dbg("equipWeapon", null);
+		await settleLight(page);
 		await pump(2);
 		await dbg("equipWeapon", shot.weapon);
 		for (const s of shot.steps) {
@@ -66,7 +77,7 @@ try {
 			else if (s === "reload") await page.keyboard.press("r");
 			else if (s[0] === "+") await page.keyboard.down(s.slice(1));
 			else if (s[0] === "-") await page.keyboard.up(s.slice(1));
-			else if (s[0] === "@") await page.screenshot({ path: join(OUT, `${name}-${s.slice(1)}.jpg`), type: "jpeg", quality: 92 });
+			else if (s[0] === "@") await page.screenshot({ path: join(OUT, `${name}-${s.slice(1)}.jpg`), type: "jpeg", quality: 92, ...(zoom ? { clip: { x: w * 0.22, y: h * 0.28, width: w * 0.72, height: h * 0.72 } } : {}) });
 		}
 		if (shot.steps.includes("aim")) await page.mouse.up({ button: "right" });
 	}

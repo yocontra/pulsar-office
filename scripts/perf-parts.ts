@@ -7,8 +7,11 @@ import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView, s
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const [w, h] = arg("size", "3440x1440").split("x").map(Number) as [number, number];
-const PARTS: Array<[string, number]> = [["everything", 0], ["- contact occlusion", 1], ["- reflections", 2], ["- AO pass", 8], ["- set dressing", 16], ["- people", 32], ["- room culling", 256]];
+const PARTS: Array<[string, number]> = [["everything", 0], ["material order", 2048], ["4x multisampling", 8192], ["1 AO blur", 16384], ["- contact occlusion", 1], ["- reflections", 2], ["- AO pass", 8], ["- set dressing", 16], ["- people", 32], ["- room culling", 256], ["- multisampling", 512], ["+ full-res AO", 1024]];
 const side = serveWeb(resolve(arg("web", "dist/web")));
+const parts = arg("parts").split(",").filter(Boolean).map(Number);
+if (parts.length) PARTS.splice(0, PARTS.length, ...PARTS.filter(([, b]) => b === 0 || parts.includes(b)));
+const rounds = Number(arg("rounds", "3"));
 const errors: string[] = [];
 await gpuLock();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
@@ -20,7 +23,7 @@ try {
 	for (const name of arg("views", "lobby,boss").split(",")) {
 		await setView(page, views[name]!);
 		const got = PARTS.map(() => [] as number[]);
-		for (let r = 0; r < 3; r++) for (let i = 0; i < PARTS.length; i++) {
+		for (let r = 0; r < rounds; r++) for (let i = 0; i < PARTS.length; i++) {
 			await page.evaluate((b: number) => { (window as any).__PULSAR_OFFICE_DEBUG__.setDisabled(b); (window as any).__H.pump(3); }, PARTS[i]![1]);
 			got[i]!.push(...(await page.evaluate(() => (window as any).__H.sample(24))));
 		}

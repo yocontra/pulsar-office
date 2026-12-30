@@ -46,7 +46,7 @@ bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 	return hit.box >= 0;
 }
 uniform highp sampler2D uGiLightCells; // offset, count of the panels near each column (indices live in uGiIndex)
-const float GI_NEAR = 7.5;
+const float GI_NEAR = 16.0;
 /** Cosine at an emitter for a ray that travels along l towards it. */
 float giLightCos(float facing, vec3 l) {
 	if (facing < 1.5) return l.y;
@@ -188,7 +188,6 @@ void main() {
 			vec2 lp = (texelFetch(uGiBoxes, bt, 0).xz + texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz) * 0.5;
 			// Panels within reach were already counted above. The rest (far panels, screens, signs) count here.
 			float facing = texelFetch(uGiBoxes, bt, 0).w;
-			// Small far lamps are left out: a few random hits would only draw blotches.
 			if (facing > 0.5 && facing < 1.5 && distance(lp, p.xz) > GI_NEAR && giLightCos(facing, rd) > 0.0) sum += giEmission(h.box);
 			if (uBounce) sum += giAlbedo(h.box) * giIrradiance(p + rd * h.t, h.n, h.n) * 0.31830988618;
 		}
@@ -220,24 +219,30 @@ void main() {
 `;
 
 /**
- * Soft contact shadows from people and chairs. Each body is a handful of spheres; the blocked part of
+ * Soft contact shadows from people, furniture and loose things, each a few boxes. The blocked part of
  * the ceiling light has a closed form, so there is no shadow map, no noise and no hard edge.
  */
 export const GI_OCCLUDER_GLSL = /* glsl */ `
-#define GI_MAX_OCC 48
-uniform vec4 uGiOcc[GI_MAX_OCC];
+#define GI_MAX_OCC 64
+uniform vec4 uGiOcc[GI_MAX_OCC];  // centre of a box, squared reach
+uniform vec4 uGiOccHalf[GI_MAX_OCC];  // half extents
 uniform int uGiOccCount;
-uniform int uGiOff; // diagnostics: 1 contact occlusion, 2 traced reflections, 4 volume light
+uniform int uGiOff;
+// Share of the light that near boxes take away: the size that each box shows in this direction, over the distance.
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;
 	if ((uGiOff & 1) != 0) return v;
 	for (int i = 0; i < uGiOccCount; i++) {
 		vec4 s = uGiOcc[i];
-		vec3 d = s.xyz - p;
-		float d2 = dot(d, d), r2 = s.w * s.w;
-		if (d2 > r2 * 60.0 || d2 < r2 * 1.35) continue;
-		float c = dot(n, d) * inversesqrt(d2);
-		v *= 1.0 - clamp(c * 0.9 + 0.1, 0.0, 1.0) * (r2 / d2) * (1.0 - d2 / (r2 * 60.0));
+		vec3 d = s.xyz - p, h = uGiOccHalf[i].xyz;
+		float d2 = dot(d, d);
+		if (d2 > s.w) continue;
+		// Points on the box itself keep their light.
+		if (all(lessThan(abs(d), h * 1.08 + 0.006))) continue;
+		vec3 w = abs(d) * inversesqrt(d2);
+		float area = 4.0 * (h.y * h.z * w.x + h.x * h.z * w.y + h.x * h.y * w.z);
+		float c = clamp(dot(n, d) * inversesqrt(d2) * 0.9 + 0.1, 0.0, 1.0);
+		v *= 1.0 - c * area / (3.1416 * d2 + area) * (1.0 - d2 / s.w);
 	}
 	return v;
 }

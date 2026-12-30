@@ -35,5 +35,8 @@ The bundled PBR surface texture maps and indoor environment HDRI (`dist/web/text
 ## ambientCG (CC0 1.0)
 The surface maps `dist/web/textures/surfaces/carpet.jpg` and `terrazzo.jpg` are derived from the scans [Carpet012](https://ambientcg.com/view?id=Carpet012) and [Terrazzo013](https://ambientcg.com/view?id=Terrazzo013) by [ambientCG](https://ambientcg.com/) under CC0 1.0 Universal (public domain). The other maps in that folder are procedural and made for this project.
 
+## MakeHuman (CC0 1.0)
+The first-person hand in `dist/web/models/fp-hands.glb` is derived from the base mesh, body targets and default rig of [MakeHuman](https://github.com/makehumancommunity/makehuman), and its nail mask from [MPFB](https://github.com/makehumancommunity/mpfb2). The MakeHuman project released these assets under CC0 1.0 Universal (public domain). The skin maps, the shirt cuff and the sleeve in that file are made for this project.
+
 ## Three.js Draco Decoder (Apache 2.0)
 The local Draco WebAssembly decoder files (`dist/web/draco/`) come from `three/examples/jsm/libs/draco` (Google Draco, Apache License 2.0).

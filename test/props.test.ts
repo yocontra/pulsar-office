@@ -142,6 +142,21 @@ describe("planProps", () => {
 		expect(new Set(a.props.map((p) => p.key)).size).toBe(a.props.length);
 	});
 
+	test("a push slides a terminal a few centimetres and it stays on the desk", () => {
+		const plan = planProps(layout);
+		const s = new PropSolver(plan.statics, plan.floorAt);
+		const t = plan.props.find((p) => p.kind === "terminal")!;
+		const b = s.add({ type: "terminal", ...PROP_BODY.terminal, x: t.x, y: t.y, z: t.z, yaw: t.yaw, asleep: true });
+		s.wake(b);
+		b.vx = Math.sin(t.yaw) * -0.85; b.vz = Math.cos(t.yaw) * -0.85; b.vy = 0.1;
+		run(s, 3);
+		const d = Math.hypot(b.x - t.x, b.z - t.z);
+		expect(d).toBeGreaterThan(0.02);
+		expect(d).toBeLessThan(0.15);
+		expect(b.y).toBeCloseTo(t.y, 2);
+		expect(b.awake).toBe(false);
+	});
+
 	test("every prop is placed at rest: awake, it stays where it is", () => {
 		const plan = planProps(layout);
 		const s = new PropSolver(plan.statics, plan.floorAt);
@@ -156,5 +171,27 @@ describe("planProps", () => {
 		const strays = bodies.map((b, i) => ({ key: plan.props[i]!.key, d: Math.hypot(b.x - plan.props[i]!.x, b.y - plan.props[i]!.y, b.z - plan.props[i]!.z), y: b.y - plan.props[i]!.y })).filter((o) => o.d > 0.012);
 		if (strays.length) console.log(strays);
 		expect(strays).toEqual([]);
+	}, 30_000);
+
+	test("furniture leaves doors, seats, pickups and walking lines free", () => {
+		const { colliders, furniture } = planProps(layout);
+		const boxes = colliders.map((c) => ({ ...c }));
+		const gap = (c: (typeof boxes)[number], x: number, z: number) => Math.hypot(Math.max(c.minX - x, 0, x - c.maxX), Math.max(c.minZ - z, 0, z - c.maxZ));
+		const zones = [layout.bossOffice, layout.weaponsRoom, layout.coffeeRoom, ...layout.rooms, ...layout.conferenceRooms];
+		const points: Array<[string, { x: number; z: number }, number]> = [
+			...zones.map((z) => ["door", z.door.pos, 0.9] as [string, { x: number; z: number }, number]),
+			...zones.map((z) => ["vantage", z.vantagePos, 0.35] as [string, { x: number; z: number }, number]),
+			...layout.weaponsRoom.pickups.map((p) => ["pickup", { x: p.pos.x + 0.9, z: p.pos.z }, 0.35] as [string, { x: number; z: number }, number]),
+			...layout.coffeeRoom.socialSlots.map((s) => ["coffee slot", s.pos, 0.3] as [string, { x: number; z: number }, number]),
+			...layout.conferenceRooms.flatMap((c) => c.seatSlots.map((s) => ["seat", s.pos, 0.4] as [string, { x: number; z: number }, number])),
+			...[...layout.desksByKey.values()].map((d) => ["stand", d.standPos, 0.4] as [string, { x: number; z: number }, number]),
+			["drop", layout.bossOffice.dropStandPos, 0.6],
+		];
+		// The straight walk from the boss's door to the desk
+		for (let x = layout.bossOffice.minX; x < layout.bossOffice.dropStandPos.x; x += 0.2) points.push(["boss path", { x, z: 0 }, 0.6]);
+		const bad = points.flatMap(([name, p, min]) => boxes.filter((c) => gap(c, p.x, p.z) < min).map((c) => `${c.label} blocks ${name}`));
+		for (const [i, a] of boxes.entries()) for (const b of [...boxes.slice(i + 1), ...layout.colliders]) if (a.minX < b.maxX - 0.005 && a.maxX > b.minX + 0.005 && a.minZ < b.maxZ - 0.005 && a.maxZ > b.minZ + 0.005) bad.push(`${a.label} is inside ${b.label}`);
+		expect(bad).toEqual([]);
+		expect(new Set(furniture.map((f) => f.room)).size).toBe(4 + layout.rooms.length + layout.conferenceRooms.length);
 	});
 });

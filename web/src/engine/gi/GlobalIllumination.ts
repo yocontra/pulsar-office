@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { GiScene, Rgb } from "./GiScene.ts";
+import type { GiBox, GiScene, Rgb } from "./GiScene.ts";
 import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;
@@ -27,7 +27,8 @@ const shared = {
 	uGiOrigin: { value: new THREE.Vector3() },
 	uGiVoxel: { value: new THREE.Vector3(1, 1, 1) },
 	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
-	uGiOcc: { value: Array.from({ length: 48 }, () => new THREE.Vector4()) },
+	uGiOcc: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
+	uGiOccHalf: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
 	uGiOccCount: { value: 0 },
 	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
 	uGiUnlit: { value: 1 },
@@ -59,6 +60,9 @@ function dataTexture(data: Float32Array, w: number, h: number, format: THREE.Pix
  * Light is traced on the GPU into an irradiance volume, off the frame budget, and re-traced
  * around any light that changes. Reading it back costs a few texture fetches per pixel.
  */
+/** Centre and half extents of something that stands or lies near other surfaces. */
+export type OccluderBox = readonly [x: number, y: number, z: number, hx: number, hy: number, hz: number];
+
 export class GlobalIllumination {
 	private readonly renderer: THREE.WebGLRenderer;
 	private accum: THREE.WebGLRenderTarget | null = null;
@@ -143,11 +147,17 @@ export class GlobalIllumination {
 		for (let z = 0; z < cd; z++) {
 			for (let x = 0; x < cw; x++) {
 				const start = flat.length;
+				// Every lamp of the own room, however far. Lamps of other rooms only when they are close to a doorway's reach.
+				const wx = ox + x + 0.5;
+				const wz = oz + z + 0.5;
+				const home = scene.zones.filter((q) => wx > q.minX - 1 && wx < q.maxX + 1 && wz > q.minZ - 1 && wz < q.maxZ + 1);
 				for (const i of panelIdx) {
 					const b = boxes[i]!;
-					const dx = (b.min[0] + b.max[0]) / 2 - (ox + x + 0.5);
-					const dz = (b.min[2] + b.max[2]) / 2 - (oz + z + 0.5);
-					if (dx * dx + dz * dz < 8.25 * 8.25) flat.push(i);
+					const bx = (b.min[0] + b.max[0]) / 2;
+					const bz = (b.min[2] + b.max[2]) / 2;
+					const own = home.some((q) => bx > q.minX - 0.3 && bx < q.maxX + 0.3 && bz > q.minZ - 0.3 && bz < q.maxZ + 0.3);
+					const reach = own ? 16.75 : 8.25;
+					if ((bx - wx) ** 2 + (bz - wz) ** 2 < reach * reach) flat.push(i);
 				}
 				lightCells[(z * cw + x) * 2] = start;
 				lightCells[(z * cw + x) * 2 + 1] = flat.length - start;
@@ -256,9 +266,14 @@ export class GlobalIllumination {
 	}
 
 	/** Bodies that block light this frame: x, y, z, radius per sphere. */
-	setOccluders(spheres: ReadonlyArray<readonly [number, number, number, number]>): void {
-		const n = Math.min(spheres.length, shared.uGiOcc.value.length);
-		for (let i = 0; i < n; i++) shared.uGiOcc.value[i]!.set(...(spheres[i] as [number, number, number, number]));
+	setOccluders(boxes: readonly OccluderBox[]): void {
+		const n = Math.min(boxes.length, shared.uGiOcc.value.length);
+		for (let i = 0; i < n; i++) {
+			const [x, y, z, hx, hy, hz] = boxes[i]!;
+			const size = 4 * Math.max(hx * hy, hy * hz, hx * hz);
+			shared.uGiOcc.value[i]!.set(x, y, z, size * 14);
+			shared.uGiOccHalf.value[i]!.set(hx, hy, hz, 0);
+		}
 		shared.uGiOccCount.value = n;
 	}
 
@@ -415,12 +430,13 @@ const LIGHT = /* glsl */ `
 		float giSpread = 0.003 + material.roughness * material.roughness * 1.4;
 	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
 		GiHit h;
-		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 0.7 / giSpread ), h ) ) {
+		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 1.1 / giSpread ), h ) ) {
 			vec3 hp = giP + giR * h.t;
 			float giCone = h.t * giSpread;
-			vec3 giE = h.n.y < -0.5 && hp.y > 2.5 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
+			// The thin side of a lamp gets the same cone filter as its lens. Without it the reflection has a bright outline.
+			vec3 giE = ( h.n.y < -0.5 && hp.y > 2.5 ) || hp.y > 3.02 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
 			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
-			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.2, 0.7, giCone ) ) );
+			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.35, 1.1, giCone ) ) );
 		}
 	}
 	radiance += giSpec;

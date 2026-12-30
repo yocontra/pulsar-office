@@ -1,3 +1,4 @@
+import { SPRINT_SPEED, WALK_SPEED } from "./Locomotion.ts";
 import { clamp, damp, Spring } from "./math.ts";
 
 export interface StepEvent { foot: "left" | "right"; speed: number; sprinting: boolean; crouching: boolean }
@@ -8,6 +9,8 @@ export interface HeadInput {
 	travelled: number;
 	speed: number;
 	velRight: number;
+	/** Forward acceleration in m/s^2. */
+	accel: number;
 	yawRate: number;
 	sprinting: boolean;
 	crouching: boolean;
@@ -16,8 +19,8 @@ export interface HeadInput {
 	comfort: number;
 }
 
-/** Step length grows with speed: about 0.9 m at a stroll, 1.4 m at a brisk walk, 2.3 m at a sprint. */
-export const stepLength = (speed: number): number => 0.5 + 0.25 * speed;
+/** Step length grows with speed: 0.62 m in a crouch, 0.85 m at a brisk walk (2.4 steps/s), 1.9 m at a sprint (3.3 steps/s). */
+export const stepLength = (speed: number): number => 0.35 + 0.245 * speed;
 
 /** Distance of the point that the eyes hold steady while the head moves. */
 const GAZE_DISTANCE = 4.5;
@@ -27,6 +30,8 @@ export class HeadMotion {
 	/** Offsets in the view frame, metres and radians. */
 	right = 0;
 	up = 0;
+	/** Along the view, positive forward. */
+	ahead = 0;
 	pitch = 0;
 	yaw = 0;
 	roll = 0;
@@ -38,6 +43,8 @@ export class HeadMotion {
 	readonly strike = new Spring(30, 0.42);
 	readonly knees = new Spring(12.5, 0.82);
 	private readonly lean = new Spring(9, 1);
+	/** The upper body tips over the feet when they start or stop. */
+	readonly surge = new Spring(9.5, 0.6);
 	private breathPhase = 0;
 	private clock = 0;
 	/** Idle life starts with the first input, so a placed camera stays exactly where it was put. */
@@ -48,17 +55,17 @@ export class HeadMotion {
 	wake(): void { this.wakeTarget = 1; }
 
 	rest(): void {
-		this.right = this.up = this.pitch = this.yaw = this.roll = 0;
+		this.right = this.up = this.ahead = this.pitch = this.yaw = this.roll = 0;
 		this.gait = this.awake = this.wakeTarget = 0;
-		this.strike.reset(); this.knees.reset(); this.lean.reset();
+		this.strike.reset(); this.knees.reset(); this.lean.reset(); this.surge.reset();
 	}
 
 	/** Ease back to the plain eye position, for seated and terminal poses. */
 	settle(dt: number): void {
 		const k = Math.exp(-14 * dt);
-		this.right *= k; this.up *= k; this.pitch *= k; this.yaw *= k; this.roll *= k;
+		this.right *= k; this.up *= k; this.ahead *= k; this.pitch *= k; this.yaw *= k; this.roll *= k;
 		this.gait *= k;
-		this.strike.reset(); this.knees.reset(); this.lean.reset();
+		this.strike.reset(); this.knees.reset(); this.lean.reset(); this.surge.reset();
 	}
 
 	/** Impact speed in m/s: the body keeps falling into the knees, then rises. */
@@ -75,11 +82,11 @@ export class HeadMotion {
 			const before = Math.floor(this.step);
 			this.step += i.travelled / stepLength(speed);
 			for (let k = before + 1; k <= Math.floor(this.step); k++) {
-				this.strike.v -= 32 + 18 * Math.min(1.8, speed / 3.4);
+				this.strike.v -= 30 + 9 * Math.min(3.2, speed / WALK_SPEED);
 				this.onStep?.({ foot: k % 2 === 0 ? "left" : "right", speed, sprinting: i.sprinting, crouching: i.crouching });
 			}
 		}
-		const gaitTarget = walking ? Math.min(1.6, speed / 3.4) : 0;
+		const gaitTarget = walking ? Math.min(1, speed / WALK_SPEED) + 0.75 * clamp((speed - WALK_SPEED) / (SPRINT_SPEED - WALK_SPEED), 0, 1) : 0;
 		this.gait = damp(this.gait, gaitTarget, gaitTarget > this.gait ? 9 : 11, dt);
 		if (!walking && this.gait < 0.001) this.gait = 0;
 		this.strike.step(0, dt);
@@ -103,13 +110,15 @@ export class HeadMotion {
 		const side = Math.sin(this.step * Math.PI + 0.15) * 0.0125 * g;
 		const strike = clamp(this.strike.x, -1.5, 1.5) * comfort;
 
+		const surge = this.surge.step(clamp(i.accel, -20, 12) / 20, dt) * comfort;
 		this.right = side + swayX;
-		this.up = up + breathe + strike * 0.006 + clamp(this.knees.x, -0.2, 0.05) * (0.35 + 0.65 * comfort);
+		this.ahead = -surge * 0.055;
+		this.up = up + breathe + strike * 0.006 - Math.abs(surge) * 0.022 + clamp(this.knees.x, -0.2, 0.05) * (0.35 + 0.65 * comfort);
 		// The vestibular reflex: turn the eyes against the head so that the gaze point holds still.
 		const hold = this.right / GAZE_DISTANCE, holdUp = (up + breathe) / GAZE_DISTANCE;
 		this.yaw = hold;
-		this.pitch = -holdUp * 0.9 + strike * 0.0011 + this.knees.x * 0.16 * comfort + this.breath * 0.0014 * this.exertion * idle;
-		const lean = this.lean.step(clamp(-i.velRight * 0.0026 + i.yawRate * speed * 0.0011, -0.026, 0.026), dt);
+		this.pitch = -holdUp * 0.9 + strike * 0.0011 + surge * 0.042 + this.knees.x * 0.16 * comfort + this.breath * 0.0014 * this.exertion * idle;
+		const lean = this.lean.step(clamp(-i.velRight * 0.0043 + i.yawRate * speed * 0.0011, -0.026, 0.026), dt);
 		this.roll = (lean + swayZ) * comfort - side * 0.24;
 	}
 }

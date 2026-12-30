@@ -15,7 +15,7 @@ export interface PlayerMotion {
 	speed: number;
 	/** Gait phase in steps: whole numbers are heel strikes. */
 	step: number;
-	/** 0 at rest, 1 at walking speed, up to 1.6 at a sprint. */
+	/** 0 at rest, 1 at walking speed, 1.75 at a sprint. */
 	gait: number;
 	/** Heel strike spring, about -1..1. */
 	strike: number;
