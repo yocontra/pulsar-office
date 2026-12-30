@@ -54,6 +54,7 @@ import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { Breakables, type BreakPart, instanceParts } from "./props/Breakables.ts";
+import { Wrecks } from "./props/Wrecks.ts";
 import { solidBoxes } from "./SolidMap.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
@@ -160,6 +161,7 @@ export class OfficeEngine {
 	private emergencyIds: string[] = [];
 	private solids: AABB[] = [];
 	private breakables: Breakables | null = null;
+	private wrecks: Wrecks | null = null;
 	/** What the player broke stays broken when the floor is rebuilt. */
 	private readonly smashed = new Set<string>();
 	private props: PropPhysics | null = null;
@@ -800,6 +802,8 @@ export class OfficeEngine {
 		// A pushed terminal, and the notes on it. Terminals that moved before a rebuild are placed again here.
 		this.props?.drive(this.workstations);
 		if (this.dressing) this.props?.drive(this.dressing);
+		this.wrecks?.dispose();
+		this.wrecks = new Wrecks(this.arch.group, this.dressing.group, this.workstations, this.breakables, this.props, this.smashed, this.weapons.debrisFx);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
 		// The painted disc below each person is only for the fallback without traced light.
@@ -1430,13 +1434,16 @@ export class OfficeEngine {
 		// Impulse in N s: an 8 g bullet at 350 m/s, a 0.9 kg bat at 12 m/s, a saw stroke.
 		const reach = bestHitPos ? bestDist : eq === "gun" ? 40 : eq === "bat" ? 1.7 : 1.3;
 		const clear = Math.min(reach, this.distanceToWall(origin, fwd, reach) + 0.12);
-		const thing = eq === "gun" ? this.breakables?.raycast(origin, fwd, clear) : null;
-		const first = this.props?.applyImpulseRay(origin, fwd, thing ? thing.dist : reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
+		// The first skin on the way: a bullet does not pass through a desk or a board.
+		const skin = this.wrecks?.raycast(origin, fwd, reach) ?? null;
+		const thing = eq === "gun" ? this.breakables?.raycast(origin, fwd, Math.min(clear, bestHitPos || !skin ? clear : skin.dist + 0.012)) : null;
+		const first = this.props?.applyImpulseRay(origin, fwd, thing ? thing.dist : eq === "gun" && skin && !bestHitPos ? skin.dist + 0.03 : reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
 		// A bullet breaks the first thing it meets; a swing clears what stands in its way.
 		const targets = eq === "gun" ? (thing && !(first && first.dist < thing.dist - 0.06) ? [thing.object] : []) : (this.breakables?.sweep(origin, fwd, clear, eq === "bat" ? 0.24 : 0.14).slice(0, heavy ? 6 : 3) ?? []);
+		if (eq !== "gun") this.wrecks?.stroke(origin, fwd, reach, skin, heavy, eq === "saw", targets.length > 0 || bestHitPos !== null);
+		else if (skin && !bestHitPos && !targets.length && !(first?.prop && first.prop !== "terminal" && first.dist < skin.dist)) this.wrecks!.bullet(skin, fwd);
 		for (const o of targets) {
-			this.breakables!.smash(o);
-			this.props?.burst(o.box, [...new Set(o.parts.map((p) => p.color))], fwd, o.material);
+			this.wrecks!.breakObject(o, fwd);
 			if (eq === "gun") { bestId = null; bestHitPos = null; }
 		}
 		if (eq === "bat") {

@@ -641,6 +641,12 @@ export class WeaponSystem {
 		if (this.sinceContact < 0.05 && this.equipped !== "gun" && !this.struck) this.stopOnTarget();
 	}
 
+	/** Sparks and dust for things that break. The particles are the pooled ones of the weapons. */
+	readonly debrisFx = {
+		sparks: (at: THREE.Vector3, n: number, speed: number) => this.fx.sparks(at, n, speed),
+		dust: (at: THREE.Vector3, dir: { x: number; y: number; z: number }, color: number, big: boolean) => this.fx.puff(at, this.va.set(dir.x * 0.5, dir.y * 0.5 + 0.1, dir.z * 0.5), 0.05, big ? 0.42 : 0.2, big ? 1.1 : 0.55, big ? 0.34 : 0.2, color),
+	};
+
 	/** A shot met a ceiling lamp: the lens bursts where the ray crossed it. */
 	breakLamp(lamp: GiPanel, from: THREE.Vector3, dir: THREE.Vector3): void {
 		const at = new THREE.Vector3().copy(from).addScaledVector(dir, (lamp.y - from.y) / dir.y);

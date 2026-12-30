@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import type { SurfaceTextures } from "../materials/surfaceShader.ts";
 import { CraftBatch, craftMaterial, type Finish, Kind } from "./Craft.ts";
-import { mat, tube } from "./PropKit.ts";
+import { cracks, mat, tube } from "./PropKit.ts";
 import { seeded, span } from "./PropPlan.ts";
 
 const W = 0.36, D = 0.25, DECK = 0.0135, KEY_TOP = 0.016, WELL = 0.0085, LID_H = 0.232;
@@ -232,24 +232,4 @@ export function drawLaptopScreen(c: CanvasRenderingContext2D, label: string, acc
 	c.globalAlpha = 0.35; c.lineWidth = 2; c.strokeStyle = accent; c.strokeRect(40, 470, w - 80, 34); c.globalAlpha = 1;
 	c.fillRect(46, 476, (w - 92) * 0.62, 22);
 	c.globalAlpha = 0.6; c.font = `500 24px ${mono}`; c.fillText("QUOTA 62%", 40, 548); c.textAlign = "right"; c.fillText("PLEASE DO NOT CLOSE THE LID", w - 40, 548); c.globalAlpha = 1;
-}
-
-/** Glass broken at one point: rays that fork, and rings between them. */
-export function cracks(c: CanvasRenderingContext2D, x: number, y: number, reach: number, r: () => number, rays: number, light = "rgba(214,226,228,"): void {
-	const ends: Array<Array<[number, number]>> = [];
-	c.lineCap = "round"; c.lineJoin = "round";
-	for (let i = 0; i < rays; i++) {
-		let a = ((i + r() * 0.7) / rays) * Math.PI * 2, d = 0;
-		const pts: Array<[number, number]> = [[x, y]], len = reach * (0.35 + 0.65 * r());
-		while (d < len) { d += reach * (0.05 + 0.08 * r()); a += (r() - 0.5) * 0.16; pts.push([x + Math.cos(a) * d, y + Math.sin(a) * d]); }
-		ends.push(pts);
-		for (let k = 0; k + 1 < pts.length; k++) { c.strokeStyle = `${light}${(0.85 * (1 - k / pts.length)).toFixed(2)})`; c.lineWidth = 0.6 + 2.2 * (1 - k / pts.length) * (reach / 400); c.beginPath(); c.moveTo(...pts[k]!); c.lineTo(...pts[k + 1]!); c.stroke(); }
-	}
-	for (let ring = 1; ring < 5; ring++) for (let i = 0; i < rays; i++) {
-		const p = ends[i]![ring], q = ends[(i + 1) % rays]![ring];
-		if (!p || !q || r() < 0.25 + ring * 0.09) continue;
-		c.strokeStyle = `${light}${(0.6 - ring * 0.1).toFixed(2)})`; c.lineWidth = 1.2; c.beginPath(); c.moveTo(...p); c.lineTo(...q); c.stroke();
-	}
-	const g = c.createRadialGradient(x, y, 0, x, y, reach * 0.07);
-	g.addColorStop(0, `${light}0.95)`); g.addColorStop(1, `${light}0)`); c.fillStyle = g; c.beginPath(); c.arc(x, y, reach * 0.07, 0, 7); c.fill();
 }

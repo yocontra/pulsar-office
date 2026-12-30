@@ -324,6 +324,8 @@ const HAS_DATA: Partial<Record<SurfaceKind, true>> = { carpet: true, carpetTile:
 
 /** Adds the detail of `kind` to a material. Without its maps the material keeps its plain mean albedo. */
 export function applySurface<T extends THREE.MeshStandardMaterial>(mat: T, kind: SurfaceKind, maps: SurfaceTextures): T {
+	// What a bullet meets here (props/Wrecks.ts).
+	mat.userData.surface = { ceiling: "plaster", wall: "plaster", terrazzo: "plaster", carpet: "carpet", carpetTile: "carpet", diffuser: "lamp", metal: "metal", enamel: "metal", perforated: "metal" }[kind];
 	const detail = maps[DETAIL[kind]];
 	const macro = maps.macro;
 	if (!detail || !macro) return mat;

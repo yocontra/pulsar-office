@@ -8,26 +8,27 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
 import type { OccluderBox } from "../gi/GlobalIllumination.ts";
 import type { FloorLayout } from "../FloorLayout.ts";
-import { Batch, buildPrintAtlas, decalTexture, lathe, mat, tube, type PrintAtlas } from "./PropKit.ts";
+import { Batch, buildPrintAtlas, type DecalKind, decalTexture, lathe, mat, tube, type PrintAtlas } from "./PropKit.ts";
 import { planProps, PROP_BODY, seeded, span, TERMINAL_CENTRE, type PlannedProp, type PropKind, type PropPlan } from "./PropPlan.ts";
 import { type Body, FIXED_DT, PropSolver, type SurfaceMaterial } from "./PropSolver.ts";
 
+export type { DecalKind } from "./PropKit.ts";
 type XYZ = { x: number; y: number; z: number };
-export type DecalKind = "bullet" | "dent" | "coffee";
 export interface PropImpact { pos: XYZ; speed: number; material: SurfaceMaterial; kind: PropKind; broke: boolean; sound?: PropMaterial }
 export interface PropRayResult { pos: XYZ; normal: XYZ; material: SurfaceMaterial; prop: PropKind | null; dist: number }
 export interface PropState {
 	zones: string[];
 	bodies: Map<string, { home: [number, number]; t: number[] | null; spilled: boolean }>;
 	decals: Array<{ kind: DecalKind; m: number[]; tint: number }>;
-	loose: Array<{ kind: LooseKind; t: number[]; tint: number }>;
+	loose: Array<{ kind: LooseKind; t: number[]; tint: number; size?: number }>;
 }
 
 /** Draws the terminals; the matrix is the pose of the model origin in the world. */
 export interface TerminalRig { setTerminalPose(deskKey: string, pose: THREE.Matrix4): void }
 
 const DECAL_CAP = 128;
-const LOOSE_CAP = { casing: 96, shard: 260, leaf: 48 } as const;
+const DECALS: readonly DecalKind[] = ["bullet", "dent", "coffee", "punch", "splinter", "crack"];
+const LOOSE_CAP = { casing: 96, shard: 420, leaf: 48 } as const;
 type LooseKind = keyof typeof LOOSE_CAP;
 const isLoose = (k: PropKind): k is LooseKind => k in LOOSE_CAP;
 /** Stacks farther than this (m) from a hit keep their pages. */
@@ -66,6 +67,10 @@ export class PropPhysics {
 	/** How much each sheet is bent now: 1 in the air, almost 0 at rest. */
 	private readonly bend = new Map<Body, number>();
 	private readonly looseTint = new Map<Body, number>();
+	/** Size of each shard: a chip of plaster is much smaller than a piece of a pot. */
+	private readonly grain = new Map<Body, number>();
+	/** Things that fall now. Each returns false when it lies still. */
+	private readonly moving = new Set<(dt: number) => boolean>();
 	private readonly disposables: Array<{ dispose: () => void }> = [];
 	private readonly moved: Body[] = [];
 	private readonly rng = seeded("prop-physics");
@@ -102,11 +107,13 @@ export class PropPhysics {
 			this.writeMatrix(b, 1);
 			if (kind === "mug" && (this.rng() < 0.2 || p.y > 1.5)) { this.spilled.add(b); this.hideCoffee(b); } // an empty mug
 		}
-		for (const kind of ["bullet", "dent", "coffee"] as const) {
+		for (const kind of DECALS) {
 			const tex = decalTexture(kind);
-			const material = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, roughness: kind === "coffee" ? 0.35 : 0.9 });
+			const material = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, roughness: kind === "coffee" ? 0.35 : kind === "crack" ? 0.25 : 0.9 });
 			const mesh = this.instanced(new THREE.PlaneGeometry(1, 1), material, DECAL_CAP, `PropDecal_${kind}`, false);
-			mesh.count = 0; mesh.visible = false; mesh.renderOrder = 1;
+			// Drawn from the start with no instances, so that its shader is ready before the first hit.
+			for (let i = 0; i < DECAL_CAP; i++) mesh.setColorAt(i, this.tint.setHex(0xffffff));
+			mesh.count = 0; mesh.renderOrder = 1;
 			this.disposables.push(tex);
 			this.decals.set(kind, { mesh, next: 0, tints: [] });
 		}
@@ -142,7 +149,21 @@ export class PropPhysics {
 		for (const b of this.byKind.get("terminal") ?? []) if (this.away(b) > 1e-4) this.writeMatrix(b, 1);
 	}
 
+	/** Runs `step` each frame until it returns false. */
+	animate(step: (dt: number) => boolean): void { this.moving.add(step); }
+
+	/** Height of the first fixed surface under a point. */
+	supportBelow(x: number, y: number, z: number): number {
+		return this.solver.raycast(x, y, z, 0, -1, 0, y + 0.05, 0, true)?.y ?? 0;
+	}
+
+	/** Free way (m) from a point along the floor plan, at most `max`. */
+	room(x: number, y: number, z: number, dx: number, dz: number, max: number): number {
+		return this.solver.raycast(x, y, z, dx, 0, dz, max, 0, true)?.dist ?? max;
+	}
+
 	update(dt: number, playerPos: XYZ, playerVel: XYZ): void {
+		if (this.moving.size) for (const step of this.moving) if (!step(Math.min(dt, 0.05))) this.moving.delete(step);
 		this.bump(playerPos, playerVel);
 		this.tidyIn -= dt;
 		if (this.tidyIn <= 0) { this.tidyIn = 1; this.tidy(playerPos); }
@@ -249,6 +270,35 @@ export class PropPhysics {
 		this.putDecal(kind, this.m, tint);
 	}
 
+	/** Takes away the marks on a thing that moves or goes. */
+	clearDecals(box: THREE.Box3): void {
+		for (const { mesh } of this.decals.values()) for (let i = 0; i < mesh.count; i++) {
+			mesh.getMatrixAt(i, this.m);
+			if (!box.containsPoint(this.p.setFromMatrixPosition(this.m)) || this.m.elements[0] === 0) continue;
+			mesh.setMatrixAt(i, this.m.makeScale(0, 0, 0));
+			mesh.instanceMatrix.needsUpdate = true;
+		}
+	}
+
+	/** Small debris that a hit throws back from a surface. */
+	chips(pos: XYZ, normal: XYZ, colors: readonly number[], n: number, size = 0.3, speed = 1): void {
+		for (let i = 0; i < n; i++) {
+			const b = this.loose("shard", { x: pos.x + normal.x * 0.02, y: Math.max(0.012, pos.y + normal.y * 0.02), z: pos.z + normal.z * 0.02 }, colors[i % colors.length]!, size * span(this.rng, 0.6, 1.5));
+			const out = span(this.rng, 0.5, 2.2) * speed;
+			b.vx = normal.x * out + (this.rng() - 0.5) * 1.5 * speed; b.vz = normal.z * out + (this.rng() - 0.5) * 1.5 * speed; b.vy = normal.y * out + (this.rng() - 0.25) * 1.3 * speed;
+			b.wx = (this.rng() - 0.5) * 40; b.wy = (this.rng() - 0.5) * 40; b.wz = (this.rng() - 0.5) * 40;
+		}
+	}
+
+	/** Loose pages from a folder that was hit. */
+	throwPages(at: XYZ, dir: XYZ, n: number): void {
+		for (let i = 0; i < n; i++) {
+			const b = this.loose("leaf", { x: at.x, y: at.y + 0.02 + i * 0.006, z: at.z }, i % 3 ? 0xffffff : 0xf6f1df);
+			b.vx = dir.x * span(this.rng, 0.3, 1.8) + (this.rng() - 0.5); b.vz = dir.z * span(this.rng, 0.3, 1.8) + (this.rng() - 0.5); b.vy = span(this.rng, 0.9, 2.2);
+			b.wx = span(this.rng, -9, 9); b.wy = span(this.rng, -5, 5); b.wz = span(this.rng, -9, 9);
+		}
+	}
+
 	exportState(): PropState {
 		const bodies: PropState["bodies"] = new Map();
 		const loose: PropState["loose"] = [];
@@ -256,7 +306,7 @@ export class PropPhysics {
 			const t = b.alive ? [b.x, b.y, b.z, b.qx, b.qy, b.qz, b.qw] : null;
 			const home = this.planned.get(b.key);
 			if (home) bodies.set(b.key, { home: [home.x, home.z], t, spilled: this.spilled.has(b) });
-			else if (t) loose.push({ kind: b.type as LooseKind, t, tint: this.looseTint.get(b) ?? 0xffffff });
+			else if (t) loose.push({ kind: b.type as LooseKind, t, tint: this.looseTint.get(b) ?? 0xffffff, size: this.grain.get(b) });
 		}
 		const decals: PropState["decals"] = [];
 		for (const [kind, d] of this.decals) for (let i = 0; i < d.mesh.count; i++) { d.mesh.getMatrixAt(i, this.m); decals.push({ kind, m: this.m.toArray(), tint: d.tints[i]! }); }
@@ -278,7 +328,7 @@ export class PropPhysics {
 			return false;
 		};
 		for (const d of s.decals) if (known(d.m[12]!, d.m[14]!)) this.putDecal(d.kind, this.m.fromArray(d.m), d.tint);
-		for (const l of s.loose) if (known(l.t[0]!, l.t[2]!)) this.place(this.loose(l.kind, { x: l.t[0]!, y: l.t[1]!, z: l.t[2]! }, l.tint), l.t);
+		for (const l of s.loose) if (known(l.t[0]!, l.t[2]!)) this.place(this.loose(l.kind, { x: l.t[0]!, y: l.t[1]!, z: l.t[2]! }, l.tint, l.size), l.t);
 	}
 
 	dispose(): void {
@@ -340,6 +390,7 @@ export class PropPhysics {
 		const j = Math.min(strength, b.mass * MAX_KICK, b.type === "terminal" ? b.mass * this.slack(b, dir) : Infinity) * l;
 		b.impulseAt(dir.x * j, dir.y * j, dir.z * j, x, y, z);
 		if (b.type === "mug" && (bullet || (j / l) * b.invMass > 6.5)) this.shatter(b);
+		if (b.type === "phone" && b.alive && (bullet || strength > 1.8)) this.wreckPhone(b, dir);
 	}
 
 	/** The cables hold a terminal: the largest speed along `dir` that friction still stops within CABLE metres from home. */
@@ -364,6 +415,15 @@ export class PropPhysics {
 		if (h) this.addDecal(h, { x: h.nx, y: h.ny, z: h.nz }, "coffee", size);
 	}
 
+	private wreckPhone(b: Body, dir: XYZ): void {
+		const tint = this.planned.get(b.key)?.tint ?? 0xd8d2c0, r = b.r;
+		const half = [0, 3, 6].map((i) => Math.abs(r[i]!) * b.hx + Math.abs(r[i + 1]!) * b.hy + Math.abs(r[i + 2]!) * b.hz) as [number, number, number];
+		const box = new THREE.Box3(new THREE.Vector3(b.x - half[0], b.y - half[1], b.z - half[2]), new THREE.Vector3(b.x + half[0], b.y + half[1], b.z + half[2]));
+		this.solver.remove(b);
+		this.hide(b);
+		this.burst(box, [tint, tint, 0x3a3a38, 0xf3efe2, 0x8a8678], dir, "plastic");
+	}
+
 	private shatter(b: Body): void {
 		if (!b.alive) return;
 		const full = !this.spilled.has(b);
@@ -385,25 +445,26 @@ export class PropPhysics {
 	}
 
 	/** Throw the pieces of a thing that just broke. `push` is the direction of the blow. */
-	burst(box: THREE.Box3, colors: readonly number[], push: XYZ, sound: PropMaterial): void {
+	burst(box: THREE.Box3, colors: readonly number[], push: XYZ, sound: PropMaterial, wet = false): void {
 		this.clearContact(box);
-		const s = box.getSize(new THREE.Vector3()), n = Math.min(16, 6 + Math.round((s.x * s.y + s.y * s.z + s.x * s.z) * 90));
+		this.clearDecals(box);
+		const s = box.getSize(new THREE.Vector3()), area = s.x * s.y + s.y * s.z + s.x * s.z, n = Math.min(34, 6 + Math.round(area * 90)), size = Math.min(2.2, 0.75 + area * 1.6);
 		for (let i = 0; i < n; i++) {
 			const at = { x: box.min.x + s.x * this.rng(), y: box.min.y + 0.01 + s.y * this.rng(), z: box.min.z + s.z * this.rng() };
-			const b = this.loose("shard", at, colors[Math.floor(this.rng() * colors.length)] ?? 0xffffff);
+			const b = this.loose("shard", at, colors[Math.floor(this.rng() * colors.length)] ?? 0xffffff, size);
 			b.vx = push.x * span(this.rng, 0.4, 2.4) + (this.rng() - 0.5) * 2.2;
 			b.vz = push.z * span(this.rng, 0.4, 2.4) + (this.rng() - 0.5) * 2.2;
 			b.vy = 0.4 + this.rng() * 1.9;
 			b.wx = (this.rng() - 0.5) * 34; b.wy = (this.rng() - 0.5) * 34; b.wz = (this.rng() - 0.5) * 34;
 		}
-		if (sound === "glass") {
+		if (wet) {
 			const h = this.solver.raycast((box.min.x + box.max.x) / 2, box.min.y + 0.03, (box.min.z + box.max.z) / 2, 0, -1, 0, 1.4, 0, true);
 			if (h) this.addDecal(h, { x: h.nx, y: h.ny, z: h.nz }, "coffee", 0.3, 0x8f9a9c);
 		}
 		this.onImpact?.({ pos: box.getCenter(new THREE.Vector3()), speed: 4.5, material: "stone", kind: "mug", broke: true, sound });
 	}
 
-	private loose(kind: LooseKind, at: XYZ, tint: number): Body {
+	private loose(kind: LooseKind, at: XYZ, tint: number, size = 1): Body {
 		const list = this.byKind.get(kind) ?? [];
 		const cap = LOOSE_CAP[kind];
 		let b: Body;
@@ -415,7 +476,8 @@ export class PropPhysics {
 			this.solver.reset(b, at.x, at.y, at.z);
 		}
 		this.looseTint.set(b, tint);
-		for (const mesh of this.meshes.get(kind)!) { mesh.count = this.byKind.get(kind)!.length; mesh.visible = true; }
+		if (kind === "shard") this.grain.set(b, size);
+		for (const mesh of this.meshes.get(kind)!) { mesh.count = this.byKind.get(kind)!.length; }
 		this.setTint(kind, b.slot, tint);
 		return b;
 	}
@@ -445,7 +507,7 @@ export class PropPhysics {
 		const s = b.pqx * b.qx + b.pqy * b.qy + b.pqz * b.qz + b.pqw * b.qw < 0 ? -k : k;
 		this.q.set(b.pqx * i + b.qx * s, b.pqy * i + b.qy * s, b.pqz * i + b.qz * s, b.pqw * i + b.qw * s).normalize();
 		// Shards differ in size; the solver keeps one shape for all of them.
-		this.m.compose(this.p, this.q, b.type === "shard" ? this.size.setScalar(0.65 + (b.slot % 5) * 0.24) : b.shape === "sheet" ? this.size.set(1, this.curl(b), 1) : this.one);
+		this.m.compose(this.p, this.q, b.type === "shard" ? this.size.setScalar((0.65 + (b.slot % 5) * 0.24) * (this.grain.get(b) ?? 1)) : b.shape === "sheet" ? this.size.set(1, this.curl(b), 1) : this.one);
 		this.writeContact(b);
 		if (b.type === "terminal") {
 			const desk = this.planned.get(b.key)!.desk!;
@@ -555,7 +617,6 @@ export class PropPhysics {
 		d.mesh.setColorAt(i, this.tint.setHex(tint));
 		d.tints[i] = tint;
 		d.mesh.count = Math.min(d.next, DECAL_CAP);
-		d.mesh.visible = true;
 		d.mesh.instanceMatrix.needsUpdate = true;
 		d.mesh.instanceColor!.needsUpdate = true;
 	}
@@ -581,7 +642,7 @@ export class PropPhysics {
 			const list = parts.map(([g, m, shadow], i) => this.instanced(g, m, n, `Prop_${kind}${i || ""}`, shadow ?? true));
 			// White fallback, so the colour buffer exists before the first shader compile.
 			for (let i = 0; i < n; i++) list[0]!.setColorAt(i, this.tint.setHex(0xffffff));
-			if (isLoose(kind)) for (const m of list) { m.count = 0; m.visible = false; }
+			if (isLoose(kind)) for (const m of list) m.count = 0;
 			this.meshes.set(kind, list);
 		};
 		make("mug", [[mugGeometry(), paint(0.24)], [mugInside(), paint(0.2), false]]);

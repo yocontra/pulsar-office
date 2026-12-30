@@ -75,6 +75,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	// --- Wall pieces ------------------------------------------------------------------------------------
 	const wallM = (x: number, y: number, z: number, yaw: number) => (dx: number, dy: number, dz: number, rx = 0, rz = 0, s: number | [number, number, number] = 1) =>
 		new THREE.Matrix4().makeRotationY(yaw).setPosition(x, y, z).multiply(mat(dx, dy, dz, 0, rx, rz, s));
+	let units = 0;
 	const plateGeo = new RoundedBoxGeometry(0.072, 0.116, 0.007, 1, 0.003);
 	const outlet = (x: number, z: number, yaw: number, y = 0.3) => {
 		const m = wallM(x, y, z, yaw);
@@ -87,13 +88,13 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		metal.add(new THREE.CylinderGeometry(0.0032, 0.0032, 0.002, 8).rotateX(Math.PI / 2), m(0, 0, 0.0075), 0x9b977f);
 	};
 	const plug = (x: number, z: number, yaw: number, y = 0.324) => satin.add(new RoundedBoxGeometry(0.03, 0.026, 0.034, 1, 0.005), wallM(x, y, z, yaw)(0, 0, 0.026), 0x35332c);
-	const frame = (rect: Rect, x: number, y: number, z: number, yaw: number, w: number, h: number, roll: number) => {
+	const frame = (rect: Rect, x: number, y: number, z: number, yaw: number, w: number, h: number, roll: number) => Batch.as(`frame@${yaw.toFixed(4)}#${units++}`, () => {
 		const m = wallM(x, y, z, yaw);
 		const t = 0.017;
 		const place = (dx: number, dy: number, sx: number, sy: number) => walnut.add(cube, m(Math.cos(roll) * dx - Math.sin(roll) * dy, Math.sin(roll) * dx + Math.cos(roll) * dy, 0.011, 0, roll, [sx, sy, 0.022]), 0xffffff);
 		place(0, h / 2 + t / 2, w + 2 * t, t); place(0, -h / 2 - t / 2, w + 2 * t, t); place(-w / 2 - t / 2, 0, t, h); place(w / 2 + t / 2, 0, t, h);
 		print.add(quad, m(0, 0, 0.009, 0, roll, [w, h, 1]), 0xffffff, rect);
-	};
+	});
 	const pinned = (rect: Rect, x: number, y: number, z: number, yaw: number, w: number, h: number, roll: number, tint = 0xffffff) => {
 		const g = new THREE.PlaneGeometry(w, h, 3, 4);
 		const p = g.attributes.position!;
@@ -112,13 +113,15 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		satin.add(cube, m(0, 0, 0.004, 0, 0, [w, h, 0.004]), 0x611410);
 		satin.add(cube, m(0, h / 2 - 0.05, d - 0.004, 0, 0, [w, 0.09, 0.012]), 0xb12a24);
 		print.add(quad, m(0, h / 2 - 0.05, d + 0.0035, 0, 0, [0.17, 0.082, 1]), 0xffffff, atlas.extinguisher);
+		Batch.unit = `extinguisher#${units++}`;
 		satin.add(lathe([[0, -0.21], [0.058, -0.21], [0.061, -0.2], [0.061, 0.08], [0.052, 0.12], [0.024, 0.142], [0.022, 0.16], [0, 0.16]], 24), m(0, -0.09, 0.07), 0xa9201b);
 		metal.add(lathe([[0, 0], [0.018, 0], [0.018, 0.035], [0.008, 0.04], [0, 0.04]], 12), m(0, 0.07, 0.07), BRASS);
 		metal.add(cube, m(0.025, 0.115, 0.07, 0, 0.25, [0.09, 0.008, 0.018]), STEEL);
 		satin.add(tube([[0.01, 0.09, 0.07], [0.07, 0.07, 0.075], [0.082, -0.05, 0.075], [0.07, -0.18, 0.075]], 0.0075, 14, 7), m(0, 0, 0), 0x181818);
+		Batch.unit = null;
 		metal.add(new THREE.CylinderGeometry(0.009, 0.009, 0.02, 12).rotateX(Math.PI / 2), m(w / 2 - 0.02, -0.02, d + 0.008), STEEL);
 	};
-	const exitSign = (x: number, y: number, z: number, yaw: number, hung: boolean) => {
+	const exitSign = (x: number, y: number, z: number, yaw: number, hung: boolean) => Batch.as(`exit#${units++}`, () => {
 		const m = wallM(x, y, z, yaw);
 		const dz = hung ? 0 : 0.034;
 		satin.add(new RoundedBoxGeometry(0.36, 0.19, 0.06, 1, 0.006), m(0, 0, dz), 0xc9c8ba);
@@ -127,7 +130,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 			exit.add(quad, m(0, 0, -0.0308, 0, 0, [0.334, 0.166, 1]).multiply(new THREE.Matrix4().makeRotationY(Math.PI)), 0xffffff, atlas.exit);
 			for (const s of [-1, 1]) metal.add(cube, m(s * 0.12, 0.14, 0, 0, 0, [0.008, 0.1, 0.008]), STEEL);
 		}
-	};
+	});
 
 	// --- Ceiling hardware ------------------------------------------------------------------------------
 	const sprinklerRose = lathe([[0.013, -0.014], [0.034, -0.006], [0.037, 0], [0, 0]], 20);
@@ -549,7 +552,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	};
 	const breakParts = () => [
 		...partsOf("Matte", matte, "plastic"), ...partsOf("Satin", satin, "ceramic"), ...partsOf("Metal", metal, "metal"),
-		...partsOf("Walnut", walnut, "wood"), ...partsOf("Glass", pane, "glass"), ...partsOf("Print", print, "paper", true), ...partsOf("Grime", decal, "paper", true),
+		...partsOf("Walnut", walnut, "wood"), ...partsOf("Glass", pane, "glass"), ...partsOf("Exit", exit, "glass"), ...partsOf("Print", print, "paper", true), ...partsOf("Grime", decal, "paper", true),
 	];
 
 	return {

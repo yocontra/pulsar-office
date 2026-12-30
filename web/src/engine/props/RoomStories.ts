@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type { FloorLayout } from "../FloorLayout.ts";
 import { cartonsOf, type Place, placer, placerFrom } from "./Furniture.ts";
-import { type Batch, lathe, mat, type PrintAtlas, type Rect, tube } from "./PropKit.ts";
+import { Batch, lathe, mat, type PrintAtlas, type Rect, tube } from "./PropKit.ts";
 import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, type FurniturePiece, LOBBY_BENCH, LOBBY_TABLE, pick, type PropPlan, type Rng, seeded, span } from "./PropPlan.ts";
 
 export interface StoryKit {
@@ -201,7 +201,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 					}
 				}
 			}
-			pane.add(quad, at(wx, (y0 + y1) / 2, F - 0.008, 0, 0, 0, [ww, y1 - y0, 1]), 0xffffff);
+			Batch.as(`window#${p.x.toFixed(1)},${p.z.toFixed(1)}`, () => pane.add(quad, at(wx, (y0 + y1) / 2, F - 0.008, 0, 0, 0, [ww, y1 - y0, 1]), 0xffffff));
 			for (const q of [-1, 1]) metal.add(rbox(0.016, y1 - y0 + 0.02, 0.022, 0.005, 2), at(wx + q * (ww / 2), (y0 + y1) / 2, F + 0.003), STEEL).add(rbox(ww + 0.016, 0.016, 0.022, 0.005, 2), at(wx, (y0 + y1) / 2 + q * (y1 - y0) / 2, F + 0.003), STEEL);
 			// Coin side: keys, slot, coin return
 			const cx = (right + w / 2) / 2 + 0.003, cy = p.h * 0.66;
@@ -257,7 +257,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			for (const y of [0.35, 0.6, 0.85]) metal.add(cube, at(0.62, y, 0.05 - (y - 0.12) * 0.22, 0, 0, 0, [0.33, 0.03, 0.012]), 0x8a2f24);
 			metal.add(cube, at(0.62, 0.012, 0.13, 0, 0, 0, [0.36, 0.008, 0.2]), 0x5f6462);
 		},
-		easel: (p, at) => easel(at, story.flip[p.variant]!),
+		easel: (p, at) => Batch.as(`easel@${p.yaw.toFixed(4)}#${p.x.toFixed(1)},${p.z.toFixed(1)}`, () => easel(at, story.flip[p.variant]!)),
 		suitcase: (p, at) => {
 			const w = p.hx * 2, d = p.hz * 2;
 			satin.add(rbox(w, p.h - 0.07, d, 0.03, 4), at(0, (p.h - 0.07) / 2 + 0.008, 0), 0x6b4a30);
@@ -344,6 +344,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			{ name: "ANNEX", R: 0.142, rim: STEEL, depth: 0.028, y: -0.006, roll: 0.05, h: 4.93, m: 0.21, s: 5.2, hand: 0x23303c, sweep: 0xb06a24 },
 		] as const;
 		clocks.forEach((k, i) => {
+			Batch.unit = `dial@${(-Math.PI / 2).toFixed(4)}#${i}`;
 			const at = placerFrom(placer(b.maxX, 1.98 + k.y, 2.0 + i * 0.52, -Math.PI / 2)(0, 0, 0, 0, 0, k.roll)), { R, depth: D } = k, face = D * 0.55;
 			const rim: Array<[number, number]> = i === 1
 				? [[0, 0], [R * 0.93, 0], [R, D * 0.3], [R, D * 0.55], [R * 0.95, D * 0.88], [R * 0.88, D], [R * 0.84, D * 0.92], [R * 0.82, face], [0, face - 0.002]]
@@ -356,6 +357,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			hand(k.h, dialR * 0.5, i === 1 ? 0.012 : 0.008, 0.003, k.hand); hand(k.m, dialR * 0.78, i === 1 ? 0.008 : 0.005, 0.0055, k.hand); hand(k.s, dialR * 0.84, 0.0016, 0.008, k.sweep);
 			metal.add(new THREE.CylinderGeometry(0.006, 0.006, 0.01, 16).rotateX(Math.PI / 2), at(0, 0, face + 0.005), k.rim === STEEL ? STEEL : BRASS);
 			pane.add(new THREE.CircleGeometry(dialR, 40), at(0, 0, face + 0.0105), 0xffffff);
+			Batch.unit = null;
 			flat(story.label.get(k.name)!, placer(b.maxX, 1.75, 2.0 + i * 0.52, -Math.PI / 2)(0, 0, 0.004, 0, 0, [0.01, -0.006, 0.02][i]!, [0.22, 0.055, 1]));
 		});
 	}
