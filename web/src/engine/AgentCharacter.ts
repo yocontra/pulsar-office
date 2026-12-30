@@ -1147,11 +1147,12 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	};
 
 	/** Replace the base poses by motion capture. Safe at any moment: the next frame starts the wanted clip again. */
-	const installMotion = (actor: AgentActor, lib: MotionLibrary) => {
-		const models = assets.models.refiners;
-		const slot = actor.lastAgent.avatarIndex % Math.max(1, models.length);
-		const gltf = models[slot];
-		if (!actor.mixer || !gltf || actor.combatState !== "none") return;
+	/** The captured clips fitted to one of the models. */
+	const motionFor = (slot: number, lib: MotionLibrary): ReturnType<typeof buildMotions> => {
+		const gltf = assets.models.refiners[slot];
+		if (!gltf) return null;
+		const known = motionCache.get(slot);
+		if (known !== undefined) return known;
 		// Measured on the untouched scene of the model, so the pose of the actor does not matter.
 		gltf.scene.updateMatrixWorld(true);
 		const source = new Map<string, { bone: THREE.Bone; restQuat: THREE.Quaternion; restPos: THREE.Vector3 }>();
@@ -1160,8 +1161,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		});
 		const own = gltf.animations.map((c) => (c.name === "SeatedTyping" ? withSteadyFingers(c) : c));
 		// Odd models are the women of the library (scripts/blender/build_characters.py).
-		const built = motionCache.get(slot) ?? buildMotions(lib, slot % 2 === 1, gltf.scene, source, own);
+		const built = buildMotions(lib, slot % 2 === 1, gltf.scene, source, own);
 		motionCache.set(slot, built);
+		return built;
+	};
+
+	const installMotion = (actor: AgentActor, lib: MotionLibrary) => {
+		if (!actor.mixer || actor.combatState !== "none") return;
+		const built = motionFor(actor.lastAgent.avatarIndex % Math.max(1, assets.models.refiners.length), lib);
 		if (!built) return;
 		actor.body?.restore();
 		actor.mixer.stopAllAction();
@@ -3007,6 +3014,19 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const subDist = Math.hypot(playerPos.x - sub.root.position.x, playerPos.z - sub.root.position.z);
 			const subTalkAmp = sub.id === huddleSpeakerId ? Math.max(getSpeakingAmp(sub.id), 0.35) : getSpeakingAmp(sub.id);
 			if (sub.mixer) {
+				if (motion && !sub.captured) {
+					sub.captured = true;
+					const clips = motionFor(sub.modelSlot, motion)?.clips;
+					const clip = clips?.SeatedTyping ?? clips?.SeatedIdle;
+					if (clip) {
+						sub.mixer.stopAllAction();
+						const action = sub.mixer.clipAction(clip);
+						// Nobody at the table moves in step with a neighbour.
+						action.time = (sub.phase / (Math.PI * 2) % 1) * clip.duration;
+						action.timeScale = 0.92 + (sub.modelSlot % 5) * 0.03;
+						action.play();
+					}
+				}
 				sub.modelRoot.position.set(0, 0, 0);
 				sub.mixer.update(dt);
 				if (sub.face) sub.root.updateMatrixWorld(true);
@@ -3229,6 +3249,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		bones: Map<string, BoneRef>;
 		phase: number;
 		mixer: THREE.AnimationMixer | null;
+		modelSlot: number;
+		/** The captured seated clip is in use (or was not available for this model). */
+		captured: boolean;
 		face: FaceRig | null;
 		disposables: Array<{ dispose: () => void }>;
 	}> = [];
@@ -3374,7 +3397,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const s = cRoom.seatSlots[seatIdx]!;
 				const subInfo = leadAgent.subagents?.[i];
 				const roleLabel = subInfo?.role ?? `Subagent ${i + 1}`;
-				const gltf = assets.models.refiners[(i + leadAgent.avatarIndex + 1) % Math.max(1, assets.models.refiners.length)];
+				const modelSlot = (i + leadAgent.avatarIndex + 1) % Math.max(1, assets.models.refiners.length);
+				const gltf = assets.models.refiners[modelSlot];
 				const root = new THREE.Group();
 				root.position.set(s.pos.x, 0, s.pos.z);
 				root.rotation.y = s.facingYaw;
@@ -3466,6 +3490,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					bones,
 					phase: i * 1.4,
 					mixer: subMixer,
+					modelSlot,
+					captured: false,
 					face: subFace,
 					disposables: subDisposables,
 				});

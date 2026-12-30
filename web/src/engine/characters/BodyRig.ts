@@ -63,13 +63,20 @@ const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi 
 const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out.normalize(); };
 
 /** Two bone IK that keeps the current bend plane and the world rotation of the end bone. */
-function reach(limb: Limb, target: THREE.Vector3): void {
+function reach(limb: Limb, target: THREE.Vector3, soft = false): void {
 	A.setFromMatrixPosition(limb.a.matrixWorld);
 	B.setFromMatrixPosition(limb.b.matrixWorld);
 	C.setFromMatrixPosition(limb.c.matrixWorld);
 	const lab = A.distanceTo(B);
 	const lcb = B.distanceTo(C);
-	const lat = clamp(A.distanceTo(target), Math.abs(lab - lcb) + 0.01, (lab + lcb) * 0.9985);
+	let want = A.distanceTo(target);
+	if (soft) {
+		// A nearly straight knee turns very fast for a small change in length: ease into the last 1.5 %.
+		const from = (lab + lcb) * 0.985;
+		const room = (lab + lcb) * 0.0135;
+		if (want > from) want = from + room * (1 - Math.exp((from - want) / room));
+	}
+	const lat = clamp(want, Math.abs(lab - lcb) + 0.01, (lab + lcb) * 0.9985);
 	ab.subVectors(B, A).normalize();
 	ac.subVectors(C, A).normalize();
 	at.subVectors(target, A).normalize();
@@ -464,8 +471,9 @@ export class BodyRig {
 			}
 			// Blended poses can put a sole under the floor: bring it back up.
 			lift += clamp(-Math.min(ankleUp, toeUp), 0, 0.2);
-			if (reachNow < 0.0015 && lift < 0.001) continue;
-			reach(f.limb, T.copy(A).add(f.off).setY(A.y + lift));
+			// A walking leg always takes this path, so the knee never jumps when a correction begins.
+			if (!input.moving && reachNow < 0.0015 && lift < 0.001) continue;
+			reach(f.limb, T.copy(A).add(f.off).setY(A.y + lift), true);
 		}
 	}
 }
