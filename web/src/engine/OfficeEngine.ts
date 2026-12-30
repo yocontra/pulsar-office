@@ -1553,7 +1553,10 @@ export class OfficeEngine {
 
 	private onPowerEvent(e: PowerEvent): void {
 		if (e.type === "tube-fail") this.audio.playLightFail(e);
-		else if (e.type === "relay") this.audio.playRelayClunk(e);
+		else if (e.type === "relay") {
+			this.audio.playRelayClunk(e);
+			this.characters?.startle(!e.on, e.x, e.z);
+		}
 		else if (e.type === "battery-fail") {
 			this.audio.playRelayClunk(e);
 			this.dimEmergencyLens(e.lightId);

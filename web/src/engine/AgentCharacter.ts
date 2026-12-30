@@ -173,6 +173,9 @@ interface AgentActor {
 	gaze: "work" | "keys" | "player" | "peer" | "away" | "ahead";
 	gazeTimer: number;
 	gazeAway: THREE.Vector3;
+	/** Seconds until the person looks up at the lamps, and how long they stay with it. */
+	startleIn: number;
+	startleFor: number;
 	/** Real ground speed in m/s: ramps up, slows for corners, brakes before the goal. */
 	groundSpeed: number;
 	breathPhase: number;
@@ -287,6 +290,8 @@ export interface AgentCharacterSystem {
 	moveToConferenceSeats(agentIds: string[], layout: FloorLayout, immediate?: boolean): void;
 	returnFromConference(agentIds: string[], layout: FloorLayout): void;
 	setMeetingSpeaker(speakerId: string | null, lookAtPlayer: boolean): void;
+	/** The lamps of one circuit changed: people stop typing and look up at the lamps, each after their own delay. */
+	startle(dark: boolean, x: number, z: number): void;
 	syncSubagentHuddles(
 		assignments: Array<{ roomIndex: number; lead: OfficeAgent }>,
 		layout: FloorLayout,
@@ -1127,6 +1132,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			gaze: "work",
 			gazeTimer: (seededHash(agent.id) % 20) * 0.1,
 			gazeAway: new THREE.Vector3(),
+			startleIn: 0,
+			startleFor: 0,
 			groundSpeed: 0,
 			breathPhase: (seededHash(agent.id) % 628) / 100,
 			lookYawVel: 0,
@@ -2830,7 +2837,17 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const clipDriven = playClip(actor, desired, firstFrame ? 0 : actor.rise > 0 ? RISE_SECONDS : CLIP_FADE[desired]);
 
 				// Organic desk typing burst / pause / think-pause rhythm
+				if (actor.startleFor > 0 && (actor.startleIn -= dt) <= 0) {
+					if (actor.gaze !== "away" || actor.gazeTimer <= 0) actor.gazeAway.set((Math.random() - 0.5) * 1.4, 1.5, 1.9);
+					actor.gaze = "away";
+					actor.gazeTimer = Math.max(actor.gazeTimer, 0.3);
+					actor.startleFor -= dt;
+				}
 				if (isSeated && isBusy && !isAlert && !isListeningToPlayer && !actor.waving) {
+					if (actor.startleFor > 0 && actor.startleIn <= 0) {
+						actor.deskMode = "pause";
+						actor.deskModeTimer = 0.8;
+					}
 					actor.deskModeTimer -= dt;
 					if (actor.deskModeTimer <= 0) {
 						if (actor.deskMode === "burst") {
@@ -2899,7 +2916,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 				// Look-at target in model space (+yaw = toward the character's left, +pitch = down)
 				let lookYawTarget = 0;
-				let lookPitchTarget = isSeated && !wantsLook ? 0.09 : 0;
+				let lookPitchTarget = actor.startleFor > 0 && actor.startleIn <= 0 ? -0.4 : isSeated && !wantsLook ? 0.09 : 0;
 				const activeLookActor = speakerActor ?? neighborActor;
 				const lookAngle = activeLookActor
 					? Math.atan2(activeLookActor.root.position.x - actor.root.position.x, activeLookActor.root.position.z - actor.root.position.z)
@@ -3407,6 +3424,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		}
 	};
 
+	const startle = (dark: boolean, x: number, z: number) => {
+		for (const a of actors.values()) {
+			if (Math.hypot(a.root.position.x - x, a.root.position.z - z) > 6.5) continue;
+			a.startleIn = 0.18 + Math.random() * 0.7;
+			a.startleFor = dark ? 2.6 + Math.random() * 3.5 : 0.9 + Math.random() * 1.2;
+		}
+	};
+
 	const setMeetingSpeaker = (speakerId: string | null, lookAtPlayer: boolean) => {
 		meetingSpeakerId = speakerId;
 		meetingLookAtPlayer = lookAtPlayer;
@@ -3738,6 +3763,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		moveToConferenceSeats,
 		returnFromConference,
 		setMeetingSpeaker,
+		startle,
 		syncSubagentHuddles,
 		getHuddleTeams: () => {
 			const byRoom = new Map<number, {

@@ -568,22 +568,23 @@ const LIGHT = /* glsl */ `
 			float giKeep = step( 0.05, min( giS.x, giS.z ) );
 			// The same holds for a battery lamp or a sign: small, bright and with hard edges.
 			if ( ! giLamp && min( giS.y, min( giS.x, giS.z ) ) < 0.1 && dot( giE, giE ) > 0.0 ) giKeep = 0.0;
-			vec3 giSurf = giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n );
+			// With distance the shape of the scene blurs into the light that arrives there, and at last into the light of the room.
+			// Walls and ceiling take the same path (two different paths drew a seam across every glossy table), with one lookup.
+			float giSoft = smoothstep( 0.06, 0.5, giCone );
+			vec3 giN = h.n, giA = giAlbedo( h.box );
 			// A blurred joint of wall and ceiling: the wall turns into the ceiling within the width of the cone, so no line is drawn.
 			if ( ! giLamp && giS.y > 2.0 ) {
 				float giRoof = texelFetch( uGiBoxes, giB + ivec2( 1, 0 ), 0 ).y; // a wall ends at its ceiling
 				float giTop = smoothstep( giRoof - 0.04 - giCone, giRoof - 0.04, hp.y );
 				if ( giTop > 0.0 ) {
-					vec3 cp = vec3( hp.x, giRoof - 0.1, hp.z );
-					giSurf = mix( giSurf, 0.75 * giIrradiance( cp, vec3( 0.0, - 1.0, 0.0 ), vec3( 0.0, - 1.0, 0.0 ) ), giTop );
+					giN = mix( giN, vec3( 0.0, - 1.0, 0.0 ), giTop );
+					giA = mix( giA, vec3( 0.75 ), giTop );
 					giE = mix( giE, giCeilingGlow( hp, giCone ), giTop );
 				}
 			}
-			// With distance the shape of the scene blurs into the light that arrives there, and at last into the light of the room.
-			// Walls and ceiling take the same path; two different paths drew a seam across every glossy table.
-			vec3 giFar = 0.72 * giIrradiance( hp, - giR, - giR );
-			float giSoft = smoothstep( 0.06, 0.5, giCone );
-			vec3 L = mix( giSurf, giFar, giSoft ) * RECIPROCAL_PI + ( giLamp ? giE : giE * ( 1.0 - giSoft ) );
+			giN = normalize( mix( giN, - giR, giSoft ) + vec3( 0.0, 1e-4, 0.0 ) );
+			giA = mix( giA, vec3( 0.72 ), giSoft );
+			vec3 L = giA * giIrradiance( hp, giN, giN ) * RECIPROCAL_PI + ( giLamp ? giE : giE * ( 1.0 - giSoft ) );
 			L = mix( L, giSpec, smoothstep( 0.55, 1.08, giCone ) );
 			giSpec = mix( giSpec, L, giKeep * giSharp );
 		}
