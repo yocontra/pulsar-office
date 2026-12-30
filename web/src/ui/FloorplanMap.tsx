@@ -59,7 +59,7 @@ export function FloorplanMap({
 			>
 				<div className="lumon-panel-head">
 					<span className="lumon-panel-title" style={{ whiteSpace: "nowrap" }}>
-						Operations Floor Radar · Click Room or Dot
+						Floor plan
 					</span>
 					<div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
 						<button
@@ -71,10 +71,10 @@ export function FloorplanMap({
 								onCallLeadsMeeting();
 							}}
 						>
-							CALL PROJECT LEADS [L]
+							Call project leads
 						</button>
 						<button type="button" className="lumon-btn is-ghost" style={{ whiteSpace: "nowrap" }} onClick={onClose}>
-							TAB CLOSE
+							Close
 						</button>
 					</div>
 				</div>
@@ -98,7 +98,7 @@ export function FloorplanMap({
 										width={rw}
 										height={cRoom.maxZ - cRoom.minZ}
 										fill="#103028"
-										stroke="#5ef2c2"
+										stroke="#a9dcc6"
 										strokeWidth={0.2 * uiScale}
 									/>
 									<text
@@ -108,7 +108,7 @@ export function FloorplanMap({
 										dominantBaseline="middle"
 										fill="#d8f8ed"
 										fontSize={fitFont}
-										fontFamily="SF Mono, monospace"
+										fontFamily="var(--font-sans)"
 										fontWeight={700}
 									>
 										{shortLabel}
@@ -134,7 +134,7 @@ export function FloorplanMap({
 								textAnchor="middle"
 								fill="#f7e5bc"
 								fontSize={0.85}
-								fontFamily="SF Mono, monospace"
+								fontFamily="var(--font-sans)"
 								fontWeight={700}
 							>
 								COFFEE ROOM
@@ -160,7 +160,7 @@ export function FloorplanMap({
 								width={layout.lobby.maxX - layout.lobby.minX}
 								height={layout.lobby.maxZ - layout.lobby.minZ}
 								fill="#11342c"
-								stroke="#5ef2c2"
+								stroke="#a9dcc6"
 								strokeWidth={0.18}
 							/>
 							<text
@@ -169,7 +169,7 @@ export function FloorplanMap({
 								textAnchor="middle"
 								fill="#d8f8ed"
 								fontSize={1.1}
-								fontFamily="SF Mono, monospace"
+								fontFamily="var(--font-sans)"
 								fontWeight={600}
 							>
 								RECEPTION
@@ -195,7 +195,7 @@ export function FloorplanMap({
 										width={rw}
 										height={rh}
 										fill={r.hasAlert ? "#3d0810" : "#0e3d28"}
-										stroke={r.hasAlert ? "#ff2e42" : "#5ef2c2"}
+										stroke={r.hasAlert ? "#ff2e42" : "#a9dcc6"}
 										strokeWidth={(r.hasAlert ? 0.24 : 0.14) * uiScale}
 									/>
 									<text
@@ -204,7 +204,7 @@ export function FloorplanMap({
 										textAnchor="middle"
 										fill={r.hasAlert ? "#ffc8ce" : "#d8f8ed"}
 										fontSize={titleFont}
-										fontFamily="SF Mono, monospace"
+										fontFamily="var(--font-sans)"
 										fontWeight={700}
 									>
 										{r.displayName}
@@ -215,7 +215,7 @@ export function FloorplanMap({
 										textAnchor="middle"
 										fill={r.hasAlert ? "#ff8892" : "#7ad4b8"}
 										fontSize={metaFont}
-										fontFamily="SF Mono, monospace"
+										fontFamily="var(--font-sans)"
 									>
 										{metaText}{r.hasAlert ? ` · !${r.alertCount}` : ""}
 									</text>
@@ -236,7 +236,7 @@ export function FloorplanMap({
 											height={btnH}
 											rx={0.18 * uiScale}
 											fill="rgba(16, 62, 50, 0.92)"
-											stroke="#5ef2c2"
+											stroke="#a9dcc6"
 											strokeWidth={0.08 * uiScale}
 										/>
 										<text
@@ -246,7 +246,7 @@ export function FloorplanMap({
 											dominantBaseline="middle"
 											fill="#d8f8ed"
 											fontSize={Math.min(0.46 * uiScale, (btnW * 0.84) / 8)}
-											fontFamily="SF Mono, monospace"
+											fontFamily="var(--font-sans)"
 											fontWeight={700}
 										>
 											MEET
@@ -272,7 +272,7 @@ export function FloorplanMap({
 													: isAlert
 														? "#ff2e42"
 														: a.status === "busy"
-															? "#5ef2c2"
+															? "#a9dcc6"
 															: "#9ec8ba"
 											}
 											stroke={a ? "#061411" : "none"}
@@ -329,7 +329,7 @@ export function FloorplanMap({
 								textAnchor="middle"
 								fill="#ffd8c2"
 								fontSize={0.85}
-								fontFamily="SF Mono, monospace"
+								fontFamily="var(--font-sans)"
 								fontWeight={700}
 							>
 								WEAPONS
@@ -340,7 +340,7 @@ export function FloorplanMap({
 								textAnchor="middle"
 								fill="#ffb38a"
 								fontSize={0.85}
-								fontFamily="SF Mono, monospace"
+								fontFamily="var(--font-sans)"
 								fontWeight={700}
 							>
 								ROOM
@@ -364,7 +364,7 @@ export function FloorplanMap({
 								textAnchor="middle"
 								fill="#f3dca2"
 								fontSize={0.9}
-								fontFamily="SF Mono, monospace"
+								fontFamily="var(--font-sans)"
 								fontWeight={700}
 							>
 								BOSS'S
@@ -375,7 +375,7 @@ export function FloorplanMap({
 								textAnchor="middle"
 								fill="#f3dca2"
 								fontSize={0.9}
-								fontFamily="SF Mono, monospace"
+								fontFamily="var(--font-sans)"
 								fontWeight={700}
 							>
 								OFFICE
@@ -395,7 +395,7 @@ export function FloorplanMap({
 									cy={toY(ap.z)}
 									r={0.44}
 									style={{ cursor: "pointer" }}
-									fill={ap.locomotion === "sprinting-back" ? "#ffbe5c" : "#5ef2c2"}
+									fill={ap.locomotion === "sprinting-back" ? "#ffbe5c" : "#a9dcc6"}
 									stroke="#061411"
 									strokeWidth={0.12}
 									onClick={(e) => {
