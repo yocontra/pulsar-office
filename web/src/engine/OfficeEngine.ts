@@ -438,7 +438,7 @@ export class OfficeEngine {
 				{
 					subtitle: mainCustom
 						? mainCustom.title.slice(0, 26).toUpperCase()
-						: "OPEN · [M] MEETING · [L] LEADS",
+						: "BY INVITATION",
 					badge: mainCustom ? `${mainCustom.progressPct ?? 0}%` : "OPEN",
 					active: Boolean(mainCustom),
 				},

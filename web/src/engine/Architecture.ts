@@ -295,8 +295,8 @@ function drawFleetBoard(
 	ctx.fillStyle = "rgba(140, 200, 182, 0.72)";
 	const overflowCount = Math.max(0, nRooms - maxVisible);
 	const footerLeft = overflowCount > 0
-		? `+${overflowCount} MORE WINGS · [⌘K] / [TAB] TO VIEW ALL`
-		: "CMD+K QUICK-JUMP · [G] NEXT BLOCKER · [O] OVERVIEW · [V] VOICE · [F] CRT/PC · [TAB] MAP";
+		? `+${overflowCount} MORE WINGS NOT SHOWN`
+		: "THIS BOARD IS CORRECT. PLEASE DO NOT CORRECT IT.";
 	ctx.fillText(footerLeft, 36, h - 26);
 }
 
@@ -1191,15 +1191,15 @@ export function buildArchitecture(
 				? "OPERATOR INTERRUPTED"
 				: meeting?.active
 					? `ROUND ${meeting.round}/${meeting.maxAutoRounds}`
-					: "PRESS [M] OR [L] TO MEET",
+					: "RESERVED",
 			rightColor: accent ?? "#7cb8a6",
 		});
 		if (!meeting?.active) {
 			h.wbCtx.fillStyle = "#8bc8b6";
 			h.wbCtx.font = '500 28px "SF Mono", Menlo, monospace';
-			h.wbCtx.fillText("Call any project wing [M] or all project leads [L].", 44, 190);
-			h.wbCtx.fillText("Agents discuss back and forth in spatial audio.", 44, 240);
-			h.wbCtx.fillText("Start speaking anytime to interrupt the room.", 44, 290);
+			h.wbCtx.fillText("This room is reserved for a meeting.", 44, 190);
+			h.wbCtx.fillText("You will be told when it is yours.", 44, 240);
+			h.wbCtx.fillText("Please leave each chair as you found it.", 44, 290);
 		} else {
 			h.wbCtx.fillStyle = "#f2dca2";
 			h.wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
@@ -1684,7 +1684,7 @@ export function buildArchitecture(
 			recCtx.fillText(alertsCount > 0 ? `! ${alertsCount} ALERT(S) PENDING` : "✓ ALL SYSTEMS NOMINAL", 32, 252);
 			recCtx.fillStyle = "#7cb8a6";
 			recCtx.font = '500 15px "SF Mono", Menlo, monospace';
-			recCtx.fillText("[TAB] MAP · [⌘K] JUMP · [V] MIC", 32, 336);
+			recCtx.fillText("VISITORS ARE EXPECTED. WAIT.", 32, 336);
 			recTex.needsUpdate = true;
 		};
 		drawReceptionCrt(layout.rooms.length, 0, 0, 0);
@@ -2086,7 +2086,7 @@ export function buildArchitecture(
 	mctx.fillStyle = "#e8fff6";
 	mctx.font = '700 20px "SF Mono", Menlo, monospace';
 	mctx.textAlign = "center";
-	mctx.fillText("[F] SIT IN CHAIR · OPEN CONSOLE", 256, 335);
+	mctx.fillText("PLEASE BE SEATED", 256, 335);
 	const mgrTex = configureCanvasTex(new THREE.CanvasTexture(mgrCanvas), maxAniso);
 	// dasher-terminal.glb CRT_Screen UVs map v=0 at top, so flipY must be false
 	mgrTex.flipY = false;
@@ -2165,7 +2165,7 @@ export function buildArchitecture(
 	armCtx.fillText("SECURITY ARMORY", 384, 52);
 	armCtx.fillStyle = "#ffb38a";
 	armCtx.font = '600 18px "SF Mono", Menlo, monospace';
-	armCtx.fillText("[E] EQUIP WEAPON  ·  [1/2/3] SWITCH  ·  [CLICK / X] TERMINATE AGENT", 384, 96);
+	armCtx.fillText("SIGN OUT EACH ITEM  ·  RETURN IT CLEAN  ·  DO NOT DISCUSS IT", 384, 96);
 	const armTex = configureCanvasTex(new THREE.CanvasTexture(armCanvas), maxAniso);
 	disposables.push(armTex);
 	const armSign = new THREE.Mesh(
@@ -2202,7 +2202,7 @@ export function buildArchitecture(
 		pctx.font = '700 22px "SF Mono", Menlo, monospace';
 		pctx.textAlign = "center";
 		pctx.textBaseline = "middle";
-		pctx.fillText(`[E] ${p.kind.toUpperCase()}`, 128, 34);
+		pctx.fillText(p.kind.toUpperCase(), 128, 34);
 		const pTex = configureCanvasTex(new THREE.CanvasTexture(pc), maxAniso);
 		disposables.push(pTex);
 		const pMat = new THREE.MeshStandardMaterial({
@@ -2441,7 +2441,7 @@ export function buildArchitecture(
 					: special === "coffee"
 						? "BREAK LOUNGE"
 						: special === "conference"
-							? "[M] MEET · [L] LEADS"
+							? "BY INVITATION"
 							: room
 								? `${agentCount}/${room.desks.length} DESKS`
 								: undefined;
