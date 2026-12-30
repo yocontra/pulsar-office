@@ -11,6 +11,8 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
+import { BodyRig, withSteadyFingers, type BodyInput } from "./characters/BodyRig.ts";
+import { FaceRig } from "./characters/FaceRig.ts";
 import { classifyMaterial, enhanceCharacterMaterial, measureFaceFrame } from "./characters/CharacterMaterials.ts";
 import {
 	applyRagdollImpulse,
@@ -137,6 +139,29 @@ interface AgentActor {
 	mixer: THREE.AnimationMixer | null;
 	actions: Partial<Record<CharacterClipName, THREE.AnimationAction>>;
 	currentClip: CharacterClipName | null;
+	/** Eyes, lids, brows and mouth; null when the rig lacks the bones. */
+	face: FaceRig | null;
+	/** Planted feet, hands on keys, free arms, posture; null when the rig lacks the bones. */
+	body: BodyRig | null;
+	/** What the eyes rest on now, and for how long. */
+	gaze: "work" | "keys" | "player" | "peer" | "away" | "ahead";
+	gazeTimer: number;
+	gazeAway: THREE.Vector3;
+	/** Real ground speed in m/s: ramps up, slows for corners, brakes before the goal. */
+	groundSpeed: number;
+	breathPhase: number;
+	lookYawVel: number;
+	lookPitchVel: number;
+	lastYaw: number;
+	leanPitch: number;
+	leanRoll: number;
+	keyGap: number;
+	lastKeyHand?: number;
+	/** Damped spring that carries the push of a hit through chest and head. */
+	hitPitch: number;
+	hitPitchVel: number;
+	hitRoll: number;
+	hitRollVel: number;
 	/** Smoothed additive look-at (radians, model space) layered on top of the clip. */
 	lookYaw: number;
 	lookPitch: number;
@@ -774,6 +799,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 		// Baked NLA clips (SeatedTyping, WalkCarryFolder, …) play through one mixer per actor.
 		let mixer: THREE.AnimationMixer | null = null;
+		let face: FaceRig | null = null;
+		let body: BodyRig | null = null;
 		const actions: AgentActor["actions"] = {};
 		const lookBones: AgentActor["lookBones"] = [];
 		let spine1Clean: AgentActor["spine1Clean"] = null;
@@ -784,11 +811,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			for (const name of CLIP_NAMES) {
 				const clip = THREE.AnimationClip.findByName(refinerGltf.animations, name);
 				if (!clip) continue;
-				const action = mixer.clipAction(clip);
+				const action = mixer.clipAction(name === "SeatedTyping" ? withSteadyFingers(clip) : clip);
 				action.setLoop(THREE.LoopRepeat, Infinity);
 				actions[name] = action;
 			}
 			root.updateMatrixWorld(true);
+			const rigSeed = seededHash(`${agent.id}:rig`);
+			face = FaceRig.create(modelRoot, bones, rigSeed);
+			body = BodyRig.create(modelRoot, bones, actions.SeatedTyping?.getClip() ?? null, rigSeed);
 			const chest = getBone(bones, "Bip01 Spine2");
 			if (chest) {
 				const rootQ = root.getWorldQuaternion(new THREE.Quaternion());
@@ -918,6 +948,23 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			mixer,
 			actions,
 			currentClip: null,
+			face,
+			body,
+			gaze: "work",
+			gazeTimer: (seededHash(agent.id) % 20) * 0.1,
+			gazeAway: new THREE.Vector3(),
+			groundSpeed: 0,
+			breathPhase: (seededHash(agent.id) % 628) / 100,
+			lookYawVel: 0,
+			lookPitchVel: 0,
+			lastYaw: slot.facingYaw,
+			leanPitch: 0,
+			leanRoll: 0,
+			keyGap: 0.1,
+			hitPitch: 0,
+			hitPitchVel: 0,
+			hitRoll: 0,
+			hitRollVel: 0,
 			lookYaw: 0,
 			lookPitch: 0,
 			chestRestInv,
@@ -1740,6 +1787,57 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		return true;
 	};
 
+	const bodyInput: BodyInput = { dt: 0, seated: false, moving: false, sprinting: false, carrying: false, breath: 0, holdHands: false, near: false };
+	const gazeInput = { dt: 0, headQuat: new THREE.Quaternion(), eyePos: new THREE.Vector3(), target: new THREE.Vector3(), shifted: false, talk: 0, alert: 0, reading: false };
+	const tmpScale = new THREE.Vector3();
+
+	const aimFace = (face: FaceRig, head: THREE.Bone, target: THREE.Vector3, dt: number, shifted: boolean, talk: number, alert: number, reading: boolean) => {
+		gazeInput.target.copy(target);
+		head.matrixWorld.decompose(gazeInput.eyePos, gazeInput.headQuat, tmpScale);
+		gazeInput.eyePos.copy(face.eyeLocal).applyMatrix4(head.matrixWorld);
+		gazeInput.dt = dt;
+		gazeInput.shifted = shifted;
+		gazeInput.talk = talk;
+		gazeInput.alert = alert;
+		gazeInput.reading = reading;
+		face.update(gazeInput);
+	};
+
+	/** Pick the next thing to look at. Returns true when the eyes jump to something else. */
+	const chooseGaze = (
+		actor: AgentActor,
+		dt: number,
+		c: { talking: boolean; peer: boolean; moving: boolean; work: boolean; busy: boolean; dist: number; bearing: number },
+	): boolean => {
+		actor.gazeTimer -= dt;
+		const was = actor.gaze;
+		// A voice or a coworker takes the eyes at once; everything else waits until the current look is over.
+		const urgent = (c.talking && was !== "player" && was !== "away") || (c.peer && was !== "peer" && was !== "away" && !c.talking);
+		if (actor.gazeTimer > 0 && !urgent && (was !== "peer" || c.peer)) return false;
+		const x = Math.random();
+		const set = (g: AgentActor["gaze"], min: number, span: number) => {
+			actor.gaze = g;
+			actor.gazeTimer = min + Math.random() * span;
+			if (g === "away") actor.gazeAway.set((Math.random() - 0.5) * 2.2, -0.45 + Math.random() * 0.5, 2);
+		};
+		const canSee = c.dist < 5.5 && c.bearing < 1.75;
+		if (c.talking) was === "player" && x < 0.8 ? set("away", 0.45, 0.8) : set("player", 1.8, 2.8);
+		else if (c.peer) was === "peer" && x < 0.5 ? set("away", 0.5, 1) : set("peer", 1.2, 2);
+		else if (c.moving) canSee && was !== "player" && x < 0.4 ? set("player", 0.6, 0.9) : set("ahead", 1.2, 2.6);
+		// Someone stands close: a short look, back to work, and a longer time before the next one.
+		else if (canSee && was !== "player" && x < 0.38) set("player", 0.8, 1.5);
+		else if (c.work) x > 0.9 ? set("away", 0.7, c.busy ? 0.9 : 2.4) : x > 0.76 ? set("keys", 0.35, 0.6) : set("work", 1.8, c.busy ? 4.5 : 3);
+		else canSee && x < 0.6 ? set("player", 1.4, 1.8) : set("away", 1, 2.2);
+		return was !== actor.gaze;
+	};
+
+	const stepHitSpring = (actor: AgentActor, h: number) => {
+		actor.hitPitchVel += (-actor.hitPitch * 210 - actor.hitPitchVel * 17) * h;
+		actor.hitRollVel += (-actor.hitRoll * 210 - actor.hitRollVel * 17) * h;
+		actor.hitPitch += actor.hitPitchVel * h;
+		actor.hitRoll += actor.hitRollVel * h;
+	};
+
 	const update: AgentCharacterSystem["update"] = (
 		dt,
 		elapsed,
@@ -1761,7 +1859,6 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			pendingElevatorEvents.length = 0;
 		}
 		const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);
-		const lookBlend = 1 - Math.exp(-dt * 7);
 		const nowMs = performance.now();
 		mixerFrame++;
 
@@ -1971,14 +2068,59 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					actor.locomotion === "sprinting-back" ||
 					actor.locomotion === "walking-to-conference" ||
 					actor.locomotion === "walking-to-huddle";
-				speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
+				const cruise: number = sprinting ? SPRINT_SPEED : WALK_SPEED;
+				const accel = sprinting ? 5.2 : 2.3;
+				const wp0 = actor.path[actor.pathIdx];
+				if (wp0) {
+					// Heading: a point a little further along the path, so the body turns before the corner, not after it.
+					let ahead = 0.3 + actor.groundSpeed * 0.16;
+					let px = actor.root.position.x;
+					let pz = actor.root.position.z;
+					let left = 0;
+					let aimX = wp0.x;
+					let aimZ = wp0.z;
+					let limit = cruise;
+					for (let i = actor.pathIdx; i < actor.path.length; i++) {
+						const w = actor.path[i]!;
+						const seg = Math.hypot(w.x - px, w.z - pz);
+						if (ahead > 0) {
+							const u = seg > 1e-4 ? Math.min(1, ahead / seg) : 1;
+							aimX = px + (w.x - px) * u;
+							aimZ = pz + (w.z - pz) * u;
+							ahead -= seg;
+						}
+						left += seg;
+						const n = actor.path[i + 1];
+						if (n && seg > 1e-3 && left < 3) {
+							const turn = Math.abs(normalizeAngle(Math.atan2(n.x - w.x, n.z - w.z) - Math.atan2(w.x - px, w.z - pz)));
+							const corner = cruise * (1 - 0.6 * Math.min(1, turn / 1.5));
+							limit = Math.min(limit, Math.sqrt(corner * corner + 2 * accel * left));
+						}
+						px = w.x;
+						pz = w.z;
+					}
+					limit = Math.min(limit, Math.sqrt(2 * accel * left) + 0.14);
+					const dAim = normalizeAngle(Math.atan2(aimX - actor.root.position.x, aimZ - actor.root.position.z) - actor.currentYaw);
+					// Nobody walks backward out of a chair: turn first, then go.
+					limit *= Math.max(0.1, Math.cos(Math.min(1.5, Math.abs(dAim) * 0.8)));
+					const before = actor.groundSpeed;
+					actor.groundSpeed += Math.max(-accel * 1.6 * dt, Math.min(accel * dt, limit - actor.groundSpeed));
+					actor.groundSpeed = Math.max(0.12, actor.groundSpeed);
+					const yawStep = Math.max(-5.2 * dt, Math.min(5.2 * dt, dAim * Math.min(1, dt * (sprinting ? 11 : 7))));
+					actor.currentYaw = normalizeAngle(actor.currentYaw + yawStep);
+					actor.root.rotation.y = actor.currentYaw;
+					const inv = 1 / Math.max(dt, 1e-3);
+					actor.leanPitch += (Math.max(-0.1, Math.min(0.12, (actor.groundSpeed - before) * inv * 0.022)) - actor.leanPitch) * Math.min(1, dt * 7);
+					actor.leanRoll += (Math.max(-0.13, Math.min(0.13, -yawStep * inv * actor.groundSpeed * 0.035)) - actor.leanRoll) * Math.min(1, dt * 7);
+				}
+				speed = actor.groundSpeed;
 				let remaining = speed * dt;
 				while (remaining > 0 && actor.pathIdx < actor.path.length) {
 					const wp = actor.path[actor.pathIdx]!;
 					const dxp = wp.x - actor.root.position.x;
 					const dzp = wp.z - actor.root.position.z;
 					const distW = Math.hypot(dxp, dzp);
-					if (distW <= remaining + 0.05) {
+					if (distW <= remaining + 0.004) {
 						actor.root.position.x = wp.x;
 						actor.root.position.z = wp.z;
 						remaining -= distW;
@@ -1986,14 +2128,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					} else {
 						actor.root.position.x += (dxp / distW) * remaining;
 						actor.root.position.z += (dzp / distW) * remaining;
-						const moveYaw = Math.atan2(dxp, dzp);
-						const dy = normalizeAngle(moveYaw - actor.currentYaw);
-						actor.currentYaw += dy * Math.min(1, dt * (sprinting ? 14 : 9));
-						actor.root.rotation.y = actor.currentYaw;
 						remaining = 0;
 					}
 				}
-				actor.stridePhase += dt * (sprinting ? 12.5 : 6.2);
+				// Two steps in one clip loop, at the rate of the clip.
+				actor.stridePhase += dt * (speed / cruise) * Math.PI * 2 / (sprinting ? CHARACTER_CLIPS.clips.SprintCarryFolder.duration : CHARACTER_CLIPS.clips.WalkCarryFolder.duration);
 				const stepCount = Math.floor(actor.stridePhase / Math.PI);
 				if (stepCount > actor.lastStepCount) {
 					actor.lastStepCount = stepCount;
@@ -2053,6 +2192,12 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				actor.locomotion === "walking-to-conference" ||
 				actor.locomotion === "walking-to-huddle" ||
 				actor.locomotion === "leaving-to-elevator";
+			if (!isMoving || speed === 0) {
+				actor.groundSpeed = 0;
+				const relax = Math.exp(-dt * 6);
+				actor.leanPitch *= relax;
+				actor.leanRoll *= relax;
+			}
 			const isAtBoss = actor.locomotion === "at-boss-desk";
 			const isCoffee = actor.locomotion === "coffee-social";
 			const isSeated = actor.locomotion === "seated";
@@ -2100,7 +2245,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			}
 			actor.wasInGreetRange = inGreetNow;
 
-			const wantsGreetLook = isSeated && inGreetNow && !talkingToPlayer && !isAlert;
+			const wantsGreetLook = isSeated && inGreetNow && !talkingToPlayer && !isAlert && (actor.gaze === "player" || !actor.face);
 			const wantsLook = isInMeeting
 				? meetingLookAtPlayer || Boolean(speakerActor)
 				: isCoffee
@@ -2209,7 +2354,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const isListeningToPlayer = isSeated && (isEngaged || talkingToPlayer || talkAmp > 0.04);
 				const isListeningInMeeting = isInMeeting && (meetingLookAtPlayer || Boolean(speakerActor) || talkAmp > 0.04);
 				const desired: CharacterClipName =
-					actor.locomotion === "walking-to-boss" ||
+					isMoving && speed === 0
+						? "StandAtBossDesk"
+						: actor.locomotion === "walking-to-boss" ||
 					actor.locomotion === "walking-to-coffee" ||
 					actor.locomotion === "leaving-to-elevator"
 						? "WalkCarryFolder"
@@ -2320,9 +2467,10 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				if (clipDriven && actor.mixer) {
 					// The baked clips carry the hips (seat height, stride bob) themselves
 					actor.modelRoot.position.set(0, 0, 0);
+					actor.modelRoot.rotation.set(actor.leanPitch, 0, actor.leanRoll);
 					const action = actor.actions[desired]!;
-					if (desired === "WalkCarryFolder") action.timeScale = speed > 0 ? speed / CHARACTER_CLIPS.walkSpeed : 1;
-					else if (desired === "SprintCarryFolder") action.timeScale = speed > 0 ? speed / CHARACTER_CLIPS.sprintSpeed : 1;
+					if (desired === "WalkCarryFolder") action.timeScale = speed > 0 ? speed / (CHARACTER_CLIPS.walkSpeed * actor.baseScale.z) : 1;
+					else if (desired === "SprintCarryFolder") action.timeScale = speed > 0 ? speed / (CHARACTER_CLIPS.sprintSpeed * actor.baseScale.z) : 1;
 					else if (desired === "SeatedTyping") {
 						const baseRate = 0.92 + ((actor.actorIndex * 37) % 19) * 0.015;
 						action.timeScale = actor.deskMode === "burst" ? baseRate : actor.deskMode === "pause" ? 0.16 : 0.08;
@@ -2343,25 +2491,53 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 								: 1;
 					const stepMixer = stride === 1 || (mixerFrame + actor.actorIndex) % stride === 0;
 					if (stepMixer) {
-						if (actor.spine1Clean) actor.spine1Clean.bone.quaternion.copy(actor.spine1Clean.clean);
-						if (actor.spine2Clean) actor.spine2Clean.bone.quaternion.copy(actor.spine2Clean.clean);
-						for (const lb of actor.lookBones) lb.bone.quaternion.copy(lb.clean);
-						actor.mixer.update(dt * stride);
-						if (actor.spine1Clean) actor.spine1Clean.clean.copy(actor.spine1Clean.bone.quaternion);
-						if (actor.spine2Clean) actor.spine2Clean.clean.copy(actor.spine2Clean.bone.quaternion);
-						for (const lb of actor.lookBones) lb.clean.copy(lb.bone.quaternion);
+						if (actor.body) {
+							actor.body.restore();
+							actor.mixer.update(dt * stride);
+							actor.body.save();
+						} else {
+							for (const l of [actor.spine1Clean, actor.spine2Clean, ...actor.lookBones]) l?.bone.quaternion.copy(l.clean);
+							actor.mixer.update(dt * stride);
+							for (const l of [actor.spine1Clean, actor.spine2Clean, ...actor.lookBones]) l?.clean.copy(l.bone.quaternion);
+						}
 						actor.root.updateMatrixWorld(true);
 					}
-					if (!stepMixer && stride >= 6) {
+					if (!stepMixer) {
+						// Keep the last full pose: layers must never stack on themselves.
+						if (stride >= 6)
 						actor.folderMesh.visible = false;
 					} else {
+						const poseDt = dt * stride;
+						const near = dist < 14;
+						bodyInput.dt = poseDt;
+						bodyInput.seated = isSeated || isInMeeting;
+						bodyInput.moving = isMoving && speed > 0;
+						bodyInput.sprinting = desired === "SprintCarryFolder";
+						bodyInput.carrying = actor.carryFolder;
+						bodyInput.holdHands = (isSeated || isInMeeting) && !actor.waving;
+						bodyInput.near = near && actor.sitSlide <= 0;
+						if (near) actor.body?.begin(bodyInput, actor.root, actor.modelRoot);
 						const head = getBone(actor.bones, "Bip01 Head");
 						if ((wantsLook || neighborActor) && !isMoving && head) {
 							head.bone.getWorldPosition(tmpVec);
 							lookPitchTarget = Math.max(-0.42, Math.min(0.3, Math.atan2(tmpVec.y + 0.08 - lookEyeY, Math.max(0.4, lookDist))));
 						}
-						actor.lookYaw += (lookYawTarget - actor.lookYaw) * lookBlend;
-						actor.lookPitch += (lookPitchTarget - actor.lookPitch) * lookBlend;
+						if (isMoving && speed > 0) {
+							const wp = actor.path[Math.min(actor.pathIdx + 1, actor.path.length - 1)];
+							// The head turns into a corner before the shoulders do.
+							if (wp) lookYawTarget = Math.max(-0.5, Math.min(0.5, normalizeAngle(Math.atan2(wp.x - actor.root.position.x, wp.z - actor.root.position.z) - actor.currentYaw) * 0.6));
+						}
+						// Inertia: when the body turns, the head stays behind in the world and then catches up.
+						const bodyTurn = normalizeAngle(actor.currentYaw - actor.lastYaw);
+						actor.lastYaw = actor.currentYaw;
+						actor.lookYaw = Math.max(-0.95, Math.min(0.95, actor.lookYaw - Math.max(-0.2, Math.min(0.2, bodyTurn)) * 0.5));
+						const w0 = talkingToPlayer ? 8.5 : 6.2 + (actor.actorIndex % 5) * 0.4;
+						const h = Math.min(poseDt, 0.033);
+						actor.lookYawVel += ((lookYawTarget - actor.lookYaw) * w0 * w0 - 1.75 * w0 * actor.lookYawVel) * h;
+						actor.lookPitchVel += ((lookPitchTarget - actor.lookPitch) * w0 * w0 - 1.75 * w0 * actor.lookPitchVel) * h;
+						actor.lookYaw += actor.lookYawVel * h;
+						actor.lookPitch += actor.lookPitchVel * h;
+						stepHitSpring(actor, h);
 
 						const greetNod = actor.greetTimer > 0 ? Math.sin(Math.PI * (1 - actor.greetTimer / 0.68)) * 0.14 : 0;
 						const coffeeListenerNod = isCoffee && speakerActor ? Math.max(0, Math.sin(elapsed * 2.8 + actor.phase)) ** 2 * 0.085 : 0;
@@ -2374,7 +2550,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 									? Math.sin(elapsed * 2.4 + actor.phase) * 0.04
 									: 0);
 
-						const breath = Math.sin(elapsed * actor.breathRate * (isMoving ? 1.8 : 1.0) + actor.phase);
+						// Breathing in is quicker than breathing out, and a pause follows.
+						actor.breathPhase = (actor.breathPhase + poseDt * actor.breathRate * (isMoving ? 1.8 : 1)) % (Math.PI * 2);
+						const breath = Math.sin(actor.breathPhase + 0.55 * Math.sin(actor.breathPhase));
 						const breathAmp = isMoving ? 0.028 : 0.018;
 
 						actor.modelRoot.getWorldQuaternion(tmpQuat);
@@ -2383,31 +2561,53 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							const sp1Pitch =
 								(isListeningToPlayer && talkAmp <= 0.04 ? -0.05 : 0) +
 								actor.thinkBlend * -0.10 +
-								handoffBow * 0.16;
-							if (Math.abs(sp1Pitch) > 1e-4) {
-								tmpEuler.set(sp1Pitch, actor.thinkBlend * 0.04, 0, "YXZ");
+								handoffBow * 0.16 +
+								(actor.body?.posture.x ?? 0) +
+								actor.hitPitch * 0.6;
+							const sp1Yaw = actor.thinkBlend * 0.04 + (actor.body?.posture.y ?? 0);
+							const sp1Roll = (actor.body?.posture.z ?? 0) + actor.hitRoll * 0.6;
+							if (Math.abs(sp1Pitch) + Math.abs(sp1Yaw) + Math.abs(sp1Roll) > 1e-4) {
+								tmpEuler.set(sp1Pitch, sp1Yaw, sp1Roll, "YXZ");
 								addModelSpaceOffset(actor.spine1Clean.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler));
 							}
 						}
 						if (actor.spine2Clean) {
 							const sp2Yaw = talkingToPlayer && isSeated ? Math.max(-0.26, Math.min(0.26, normalizeAngle(lookAngle - actor.currentYaw) * 0.28)) : 0;
-							const sp2Pitch = -breath * breathAmp + handoffBow * 0.10;
-							tmpEuler.set(sp2Pitch, sp2Yaw, breath * 0.006, "YXZ");
+							const sp2Pitch = -breath * breathAmp + handoffBow * 0.10 + actor.hitPitch * 0.4;
+							tmpEuler.set(sp2Pitch, sp2Yaw, breath * 0.006 + actor.hitRoll * 0.4, "YXZ");
 							addModelSpaceOffset(actor.spine2Clean.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler));
 						}
-						const totalPitch = actor.lookPitch + nod + breath * 0.012 + actor.thinkBlend * -0.07 + handoffBow * 0.14;
+						const totalPitch = actor.lookPitch + nod + breath * 0.012 + actor.thinkBlend * -0.07 + handoffBow * 0.14 - (actor.body?.posture.x ?? 0) * 0.7 + actor.hitPitch * 0.8;
 						const totalYaw = actor.lookYaw + actor.thinkBlend * -0.10;
-						const totalRoll = actor.thinkBlend * 0.06;
+						const totalRoll = actor.thinkBlend * 0.06 - (actor.body?.posture.z ?? 0) * 0.6;
 						if (Math.abs(totalYaw) > 1e-4 || Math.abs(totalPitch) > 1e-4 || Math.abs(totalRoll) > 1e-4) {
 							for (const lb of actor.lookBones) {
 								tmpEuler.set(totalPitch * lb.share, totalYaw * lb.share, totalRoll * lb.share, "YXZ");
 								addModelSpaceOffset(lb.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler));
 							}
 						}
-						if (head) head.bone.getWorldPosition(actor.headPos);
+						if (head) actor.headPos.setFromMatrixPosition(head.bone.matrixWorld);
+						if (near && actor.body) {
+							bodyInput.breath = breath;
+							actor.body.finish(bodyInput, actor.root, actor.modelRoot);
+						}
 
-						// Jaw has no baked track: rebuild it from rest every frame for lip-sync
-						applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 MJaw"), actor.modelRoot, talkAmp * 0.22, 0, 0);
+						if (actor.face && head) {
+							if (near) {
+								const peer = speakerActor ?? neighborActor;
+								const shifted = chooseGaze(actor, poseDt, {
+									talking: talkingToPlayer || (isInMeeting && meetingLookAtPlayer) || (isAlert && dist < 9.5),
+									peer: Boolean(peer), moving: isMoving, work: isSeated || isInMeeting, busy: isBusy, dist,
+									bearing: Math.abs(normalizeAngle(playerAngle - actor.currentYaw)),
+								});
+								aimFace(actor.face, head.bone, actor.gaze === "player" ? tmpVec.set(playerPos.x, lookEyeY - 0.04, playerPos.z)
+									: actor.gaze === "peer" && peer ? tmpVec.copy(peer.headPos).setY(peer.headPos.y + 0.09)
+									: actor.gaze === "ahead" || (!isSeated && !isInMeeting && actor.gaze !== "away") ? tmpVec.set(Math.sin(actor.currentYaw + actor.lookYaw * 1.3) * 5, 1.35, Math.cos(actor.currentYaw + actor.lookYaw * 1.3) * 5).add(actor.root.position)
+									: actor.gaze === "away" ? tmpVec.copy(actor.gazeAway).applyAxisAngle(lodYAxis, actor.currentYaw).add(actor.headPos)
+									: tmpVec.set(Math.sin(actor.currentYaw) * 0.6, actor.gaze === "keys" ? 0.82 : 1.0, Math.cos(actor.currentYaw) * 0.6).add(actor.root.position),
+									poseDt, shifted, talkAmp, actor.waving ? 0.6 : 0, actor.gaze === "work" && isBusy);
+							}
+						} else applyModelSpaceEulerOffset(getBone(actor.bones, "Bip01 MJaw"), actor.modelRoot, talkAmp * 0.22, 0, 0);
 
 						// Hand-anchored Coffee Room mug with smooth sip rise
 						if (isCoffee && actor.mugMesh.visible) {
@@ -2472,11 +2672,15 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 			// Organic burst-cadence mechanical Dasher keystrokes while actively typing
 			const isListeningNow = isSeated && (isEngaged || talkingToPlayer || talkAmp > 0.04);
-			const keyGap = actor.deskMode === "burst" ? 0.052 + Math.random() * 0.068 : 99;
-			if (isSeated && isBusy && !actor.waving && !isListeningNow && actor.deskMode === "burst" && dist < 13.5 && elapsed - actor.lastTypingTrigger > keyGap) {
+			if (isSeated && isBusy && !actor.waving && !isListeningNow && actor.deskMode === "burst" && dist < 13.5 && elapsed - actor.lastTypingTrigger > actor.keyGap) {
 				actor.lastTypingTrigger = elapsed;
 				tmpVec.set(actor.slot.terminalPos.x, 0.82, actor.slot.terminalPos.z);
 				const r = Math.random();
+				// The stroke that you hear is the stroke that you see. Hands usually alternate, words end in a short gap.
+				const hand = Math.random() < 0.72 ? 1 - (actor.lastKeyHand ?? 0) : (actor.lastKeyHand ?? 0);
+				actor.lastKeyHand = hand;
+				actor.body?.strike(hand, r < 0.06 ? 3 : Math.floor(Math.random() * 3.4));
+				actor.keyGap = r < 0.22 ? 0.16 + Math.random() * 0.22 : 0.075 + Math.random() * 0.095;
 				onKeystroke(agent.id, tmpVec, dist, r < 0.06 ? "return" : r < 0.22 ? "space" : "key");
 			}
 
