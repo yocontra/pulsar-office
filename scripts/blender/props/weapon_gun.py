@@ -1,5 +1,8 @@
-"""Lumon sidearm (fictional design): slate slide and frame, fluted chrome barrel, brass muzzle
-collar, checkered walnut scales, emerald sight inserts.
+"""Full-size service pistol (no maker, no marks): about 210 x 140 x 32 mm. Blued slide, parkerised
+frame, bare steel barrel that lies flush in its bushing, checkered walnut scales.
+
+Everything that moves with the slide has a material whose name starts with "GunSlide"; the game
+builds the moving part from those meshes.
 
 Frame (Three.js): muzzle toward -Z, up +Y, symmetric about x = 0. Side profiles below are
 written as (u, v) = (-z, y), so u is the distance toward the muzzle and v is height; that is
@@ -18,9 +21,10 @@ from lib import mesh
 
 OUTPUT = "weapon-gun.glb"
 
-BORE_V = 0.046            # barrel axis height
-SLIDE_U0, SLIDE_U1 = -0.085, 0.165
-FRAME_HALF = 0.017
+BORE_V = 0.0275           # barrel axis height
+SLIDE_U0, SLIDE_U1 = -0.0840, 0.1100
+SLIDE_HALF = 0.0130
+FRAME_HALF = 0.0113
 GRIP_AXIS = Vector((-0.2377, -0.9713))      # down the grip, raked 13.8 degrees
 
 
@@ -285,57 +289,63 @@ def slotted_head(name, material, radius, slot_deg, loc, dome=0.0006, height=0.00
 
 # ----------------------------------------------------------------------------- build
 def build():
-    # Matte slate (Cerakote-like): mostly dielectric so the form reads against the dark rack board.
-    slate = mesh.pbr_mat("GunSlate", "metal", tint=mesh.srgb(0x2D353B), rough=0.44, metal=0.68, normal_strength=0.28, max_size=256)
-    chrome = mesh.pbr_mat("GunChrome", "metal", tint=mesh.srgb(0xBFC7CA), rough=0.20, metal=1.0, normal_strength=0.20, max_size=256)
-    brass = mesh.pbr_mat("GunBrass", "metal", tint=mesh.srgb(0xC9A65A), rough=0.26, metal=1.0, normal_strength=0.22, max_size=256)
-    walnut = mesh.pbr_mat("GunWalnut", "walnut", tint=mesh.srgb(0x4F2D18), rough=0.46, coat=0.12, normal_strength=0.42, max_size=256)
-    emerald = mesh.srgb(0x5EF2C2)
-    sight = mesh.mat("GunSight", emerald, rough=0.2, emission=emerald, strength=2.2)
+    slide_mat = mesh.pbr_mat("GunSlide", "metal", tint=mesh.srgb(0x3A3B3E), rough=0.36, metal=1.0, normal_strength=0.12, max_size=256)
+    frame_mat = mesh.pbr_mat("GunFrame", "metal", tint=mesh.srgb(0x343536), rough=0.55, metal=1.0, normal_strength=0.2, max_size=256)
+    bare = mesh.pbr_mat("GunBarrel", "metal", tint=mesh.srgb(0xA8AAAB), rough=0.3, metal=1.0, normal_strength=0.12, max_size=256)
+    small = mesh.pbr_mat("GunSteel", "metal", tint=mesh.srgb(0x4A4B4D), rough=0.34, metal=1.0, normal_strength=0.12, max_size=256)
+    wood = mesh.pbr_mat("GunWalnut", "walnut", tint=mesh.srgb(0x4F2D18), rough=0.5, coat=0.1, normal_strength=0.4, max_size=256)
+    dot = mesh.mat("GunSlideDot", mesh.srgb(0xD8D6C4), rough=0.5)
 
-    # ------------------------------------------------------------------ slide
-    sec = [(0.0220, 0.0240), (0.0220, 0.0580), (0.0145, 0.0660), (-0.0145, 0.0660), (-0.0220, 0.0580),
-           (-0.0220, 0.0240), (-0.0205, 0.0225), (0.0205, 0.0225)]
-    slide = mesh.prism("GunSlide", sec, SLIDE_U1 - SLIDE_U0, slate, plane="XZ",
-                       loc=(0, (SLIDE_U0 + SLIDE_U1) / 2, 0), bevel=0)
-    cutters = [mesh.box("CutPort", (0.020, 0.046, 0.030), (0.016, 0.035, 0.062), slate, bevel=0)]
-    cutters.append(mesh.box("CutRib", (0.0130, 0.198, 0.0018), (0, 0.035, 0.066), slate, bevel=0))   # sighting channel
-    cutters.append(mesh.box("CutHammer", (0.0125, 0.0080, 0.0300), (0, -0.0850, 0.0365), slate, bevel=0))   # hammer slot
-    for sx in (-1, 1):   # long machined flats along the front of the slide
-        cutters.append(mesh.box(f"CutFlat{sx}", (0.0018, 0.054, 0.021), (sx * 0.022, 0.125, 0.040), slate, bevel=0))
-    for cutter in cutters:   # one at a time: the port and the channel overlap, which a joined cutter cannot do
-        mesh.boolean_cut(slide, cutter)
-    mesh.finish(slide, bevel=0.0007, segments=2)
+    # ------------------------------------------------------------------ slide: rounded top, flat sides
+    top = 0.0398
+    sec = [(SLIDE_HALF, 0.0122), (SLIDE_HALF, 0.0318), (0.0121, 0.0352), (0.0098, 0.0380), (0.0062, 0.0395), (0.0030, top)]
+    sec = sec + [(-x, y) for x, y in reversed(sec)]
+    mid = (SLIDE_U0 + SLIDE_U1) / 2
+    slide = mesh.prism("GunSlideBody", sec, SLIDE_U1 - SLIDE_U0, slide_mat, plane="XZ", loc=(0, mid, 0), bevel=0)
+    cutters = [
+        mesh.box("CutPort", (0.0200, 0.0290, 0.0200), (0.0070, 0.0165, 0.0360), slide_mat, bevel=0),
+        mesh.box("CutHammer", (0.0092, 0.0120, 0.0190), (0, SLIDE_U0, 0.0215), slide_mat, bevel=0),
+        mesh.cylinder("CutBush", 0.0089, 0.0024, (0, SLIDE_U1, BORE_V), slide_mat, axis="Y", verts=32, bevel=0),
+        mesh.cylinder("CutPlug", 0.0046, 0.0030, (0, SLIDE_U1, 0.0166), slide_mat, axis="Y", verts=20, bevel=0),
+    ]
+    for sx in (-1, 1):   # the nose is relieved, so the front half is slimmer than the breech
+        cutters.append(mesh.box(f"CutNose{sx}", (0.0016, 0.0700, 0.0100), (sx * SLIDE_HALF, 0.0790, 0.0150), slide_mat, bevel=0))
+    for c in cutters:
+        mesh.boolean_cut(slide, c)
+    mesh.finish(slide, bevel=0.0005, segments=2)
     cutters = []
-    for sx in (-1, 1):   # rear cocking serrations, raked like the grip
-        for k in range(9):
-            cutters.append(mesh.box(f"CutSerr{sx}{k}", (0.0026, 0.0019, 0.030), (sx * 0.022, -0.0745 + k * 0.0052, 0.0405),
-                                    slate, bevel=0, rot=(math.radians(-14), 0, 0)))
+    for sx in (-1, 1):   # cocking serrations
+        for k in range(11):
+            cutters.append(mesh.box(f"CutSerr{sx}{k}", (0.0016, 0.0013, 0.0200), (sx * SLIDE_HALF, -0.0765 + k * 0.0029, 0.0235),
+                                    slide_mat, bevel=0, rot=(math.radians(-10), 0, 0)))
     mesh.boolean_cut(slide, mesh.join(cutters, "CutB"))
     mesh.finish(slide, bevel=0)
+    # bushing ring and recoil-spring plug, set in their seats
+    mesh.finish(mesh.lathe("GunSlideBushing", [
+        (0.0069, 0.1070), (0.0069, 0.1098), (0.0073, 0.1102), (0.0083, 0.1102), (0.0087, 0.1098), (0.0087, 0.1070)],
+        slide_mat, segments=32, axis="Y", loc=(0, 0, BORE_V)), bevel=0, sharp=30.0)
+    mesh.finish(mesh.lathe("GunSlidePlug", [
+        (0.0, 0.1088), (0.0016, 0.1088), (0.0022, 0.1096), (0.0038, 0.1096), (0.0043, 0.1091), (0.0043, 0.1070)],
+        slide_mat, segments=20, axis="Y", loc=(0, 0, 0.0166)), bevel=0, sharp=30.0)
+    mesh.box("GunSlideExtractor", (0.0012, 0.0300, 0.0042), (SLIDE_HALF - 0.0002, -0.0145, 0.0292), slide_mat, bevel=0.0004, segments=1)
+    mesh.cylinder("GunSlidePin", 0.0019, 0.0010, (0, SLIDE_U0 - 0.0001, 0.0335), slide_mat, axis="Y", verts=14, bevel=0.0003, segments=1)
 
-    # ------------------------------------------------------------------ barrel, bushing, muzzle collar
-    flutes, per = 6, 6
-    barrel = mesh.lathe("GunBarrel", [
-        (0.0125, 0.0040), (0.0125, 0.0620), (0.0105, 0.0640), (0.0105, 0.1720), (0.0105, 0.1760), (0.0105, 0.1800),
-        (0.0105, 0.2200), (0.0105, 0.2240), (0.0105, 0.2280), (0.0105, 0.2475), (0.0056, 0.2475), (0.0046, 0.2462),
-    ], chrome, segments=flutes * per, axis="Y")
-    weights = (0.0, 0.78, 1.0, 0.78, 0.0, 0.0)
+    # ------------------------------------------------------------------ sights
+    mesh.prism("GunSlideFrontSight", [(0.0890, 0.0388), (0.1030, 0.0388), (0.0985, 0.0450), (0.0905, 0.0450)], 0.0034,
+               slide_mat, plane="YZ", bevel=0.0003, segments=1)
+    mesh.cylinder("GunSlideFrontDot", 0.0009, 0.0006, (0, 0.0900, 0.0434), dot, axis="Y", verts=12, bevel=0)
+    rear = [(-0.0098, 0.0384), (0.0098, 0.0384), (0.0092, 0.0438), (0.0082, 0.0450), (0.0019, 0.0450), (0.0019, 0.0418),
+            (-0.0019, 0.0418), (-0.0019, 0.0450), (-0.0082, 0.0450), (-0.0092, 0.0438)]
+    mesh.prism("GunSlideRearSight", rear, 0.0110, slide_mat, plane="XZ", loc=(0, -0.0725, 0), bevel=0.0003, segments=1)
+    for sx in (-1, 1):
+        mesh.cylinder(f"GunSlideRearDot{sx}", 0.0009, 0.0006, (sx * 0.0050, -0.0780, 0.0434), dot, axis="Y", verts=12, bevel=0)
 
-    def flute(co):
-        r = math.hypot(co.x, co.z)
-        if r < 0.009 or not (0.1730 < co.y < 0.2270):
-            return co
-        ramp = 0.5 if (co.y < 0.178 or co.y > 0.222) else 1.0
-        idx = round(math.atan2(co.z, co.x) / (math.tau / (flutes * per))) % per
-        k = (r - 0.0017 * weights[idx] * ramp) / r
-        return Vector((co.x * k, co.y, co.z * k))
-
-    mesh.deform(barrel, flute)
-    mesh.place(barrel, loc=(0, 0, BORE_V))
-    mesh.finish(barrel, bevel=0, sharp=28.0)
-    bore = mesh.lathe("GunBore", [(0.0046, 0.2464), (0.0046, 0.2300), (0.0, 0.2300)], slate, segments=14, axis="Y")
-    bm = bmesh.new()   # the bore is seen from inside: its wall faces the axis, its end faces the muzzle
+    # ------------------------------------------------------------------ barrel: stays with the frame, 0.6 mm proud of the bushing
+    mesh.finish(mesh.lathe("GunBarrelTube", [
+        (0.0068, 0.0200), (0.0068, 0.1098), (0.0062, 0.1106), (0.0053, 0.1106), (0.0047, 0.1098), (0.0045, 0.1090)],
+        bare, segments=32, axis="Y", loc=(0, 0, BORE_V)), bevel=0, sharp=30.0)
+    bore = mesh.lathe("GunBore", [(0.0045, 0.1092), (0.0045, 0.0900), (0.0, 0.0900)], frame_mat, segments=20, axis="Y")
+    bm = bmesh.new()   # seen from inside: the wall faces the axis, the end faces the muzzle
     bm.from_mesh(bore.data)
     wrong = [f for f in bm.faces if (f.normal.y < -0.5 if abs(f.normal.y) > 0.5 else
                                      f.normal.x * f.calc_center_median().x + f.normal.z * f.calc_center_median().z > 0)]
@@ -344,113 +354,83 @@ def build():
     bm.to_mesh(bore.data)
     bm.free()
     mesh.place(bore, loc=(0, 0, BORE_V))
-    mesh.finish(mesh.lathe("GunBushing", [
-        (0.0108, 0.1640), (0.0152, 0.1640), (0.0152, 0.1668), (0.0146, 0.1676), (0.0124, 0.1676), (0.0116, 0.1690),
-        (0.0107, 0.1690),
-    ], chrome, segments=20, axis="Y", loc=(0, 0, BORE_V)), bevel=0, sharp=30.0)
-    mesh.finish(mesh.lathe("GunCollar", [
-        (0.0104, 0.2285), (0.0128, 0.2285), (0.0136, 0.2294), (0.0136, 0.2322), (0.0129, 0.2328), (0.0129, 0.2344),
-        (0.0136, 0.2350), (0.0136, 0.2378), (0.0129, 0.2384), (0.0129, 0.2400), (0.0140, 0.2408),
-        (0.0140, 0.2482), (0.0131, 0.2500), (0.0082, 0.2500), (0.0070, 0.2488), (0.0070, 0.2470),
-    ], brass, segments=24, axis="Y", loc=(0, 0, BORE_V)), bevel=0, sharp=30.0)
+    # chamber hood, which closes the ejection port at rest
+    mesh.box("GunBarrelHood", (0.0190, 0.0272, 0.0165), (0.0022, 0.0165, 0.0302), bare, bevel=0.0012, segments=2)
 
-    # ------------------------------------------------------------------ frame: profile slab + beveled rail
+    # ------------------------------------------------------------------ frame
     def frame_radius(u, v):
-        if v < -0.122:
-            return 0.0020
-        if v < -0.014:
-            return 0.0055
-        if u < -0.072 and v < 0.013:
-            return 0.0040
-        return 0.0012
+        if v < -0.088:
+            return 0.0012
+        if v < -0.012:
+            return 0.0045
+        if u < -0.070 and v < 0.008:
+            return 0.0032
+        return 0.0009
 
     frame = fillet([
-        (0.1500, 0.0205, 0.0006), (-0.0860, 0.0205, 0.0050), (-0.1015, 0.0160, 0.0022), (-0.1010, 0.0105, 0.0022),
-        (-0.0800, 0.0010, 0.0120), (-0.0700, -0.0160, 0.0150), (-0.0690, -0.0300, 0.0200),
-        (-0.0815, -0.0780, 0.0600), (-0.0925, -0.1310, 0.0030), (-0.0440, -0.1310, 0.0030), (-0.0150, -0.0150, 0.0060),
-        (-0.0120, -0.0060, 0.0020), (0.1400, -0.0060, 0.0060), (0.1500, 0.0040, 0.0020),
+        (0.1030, 0.0124, 0.0006), (-0.0850, 0.0124, 0.0030), (-0.0990, 0.0098, 0.0018), (-0.0985, 0.0058, 0.0018),
+        (-0.0800, -0.0020, 0.0110), (-0.0705, -0.0140, 0.0140), (-0.0690, -0.0300, 0.0200),
+        (-0.0775, -0.0600, 0.0500), (back_strap_u(-0.0920), -0.0920, 0.0020), (front_strap_u(-0.0920), -0.0920, 0.0020),
+        (-0.0150, -0.0150, 0.0050), (-0.0120, -0.0060, 0.0020), (0.0960, -0.0046, 0.0040), (0.1030, 0.0020, 0.0024),
     ])
-    fuller = fillet([(0.0660, -0.0012, 0.0035), (0.1340, -0.0012, 0.0035), (0.1340, 0.0080, 0.0035), (0.0660, 0.0080, 0.0035)],
-                    steps=3)
-    carved_slab("GunFrame", [frame], FRAME_HALF, frame_radius, slate, steps=3, pockets=[(fuller, 0.0010, True)])
-    rail = [(0.0200, 0.0215), (-0.0200, 0.0215), (-0.0200, 0.0178), (-0.0170, 0.0148), (0.0170, 0.0148), (0.0200, 0.0178)]
-    mesh.prism("GunRail", rail[::-1], 0.150 + 0.086, slate, plane="XZ", loc=(0, (0.150 - 0.086) / 2, 0),
-               bevel=0.0005, segments=1)
-    mesh.prism("GunButtPlate", [(-0.0962, -0.1350), (-0.0405, -0.1350), (-0.0418, -0.1304), (-0.0950, -0.1304)],
-               0.0372, brass, plane="YZ", bevel=0.0012, segments=2)
+    carved_slab("GunFrameBody", [frame], FRAME_HALF, frame_radius, frame_mat, steps=3)
+    # front strap grooves that the fingers hold
+    for k in range(7):
+        x = -0.0066 + k * 0.0022
+        a, b = -0.0260, -0.0860
+        mesh.box(f"GunStrap{k}", (0.0011, 0.0008, (a - b) * 1.03), (x, front_strap_u((a + b) / 2) + 0.0001, (a + b) / 2), frame_mat,
+                 bevel=0, rot=(-math.atan(0.25), 0, 0))
+    mesh.prism("GunMagFloor", [(back_strap_u(-0.0920) + 0.0035, -0.0965), (front_strap_u(-0.0920) + 0.0015, -0.0965),
+                               (front_strap_u(-0.0920) + 0.0010, -0.0916), (back_strap_u(-0.0920) + 0.0045, -0.0916)],
+               0.0216, small, plane="YZ", bevel=0.0009, segments=2)
 
-    # ------------------------------------------------------------------ trigger guard and trigger
-    guard_outer = fillet([(0.0580, 0.0020, 0.0), (-0.0220, 0.0020, 0.0), (-0.0260, -0.0360, 0.002),
-                          (0.0500, -0.0360, 0.0090), (0.0580, -0.0240, 0.0100)], steps=4)
-    guard_hole = fillet([(-0.0140, -0.0030, 0.002), (0.0505, -0.0030, 0.003), (0.0505, -0.0210, 0.0070),
-                         (0.0440, -0.0290, 0.0070), (-0.0205, -0.0290, 0.002)], steps=4)
-    carved_slab("GunGuard", [guard_outer, guard_hole], 0.0080, 0.0028, slate, steps=3)
+    # ------------------------------------------------------------------ trigger guard, trigger, hammer
+    outer = fillet([(0.0540, 0.0000, 0.0), (-0.0200, 0.0000, 0.0), (-0.0235, -0.0325, 0.002),
+                    (0.0440, -0.0325, 0.0120), (0.0530, -0.0200, 0.0120)], steps=5)
+    hole = fillet([(-0.0140, -0.0048, 0.002), (0.0480, -0.0048, 0.003), (0.0482, -0.0180, 0.0090),
+                   (0.0405, -0.0287, 0.0090), (-0.0190, -0.0287, 0.002)], steps=5)
+    carved_slab("GunFrameGuard", [outer, hole], 0.0052, 0.0016, frame_mat, steps=3)
     trigger = closed_spline([
-        (0.0270, 0.0000), (0.0150, 0.0010), (0.0140, -0.0090), (0.0150, -0.0180), (0.0185, -0.0260), (0.0225, -0.0285),
-        (0.0252, -0.0265), (0.0228, -0.0200), (0.0222, -0.0120), (0.0250, -0.0055),
-    ], step=0.005)
-    carved_slab("GunTrigger", [trigger], 0.0035, 0.0013, brass, steps=2)
-
-    # ------------------------------------------------------------------ hammer (ring spur)
+        (0.0265, 0.0000), (0.0160, 0.0010), (0.0148, -0.0090), (0.0152, -0.0170), (0.0182, -0.0240), (0.0215, -0.0262),
+        (0.0234, -0.0246), (0.0212, -0.0185), (0.0208, -0.0110), (0.0240, -0.0055)], step=0.003)
+    carved_slab("GunTrigger", [trigger], 0.0038, 0.0014, small, steps=3)
     hammer = closed_spline([
-        (-0.0823, 0.0420), (-0.0850, 0.0485), (-0.0915, 0.0512), (-0.0980, 0.0485), (-0.1007, 0.0420),
-        (-0.0985, 0.0358), (-0.0945, 0.0300), (-0.0935, 0.0170), (-0.0835, 0.0170), (-0.0832, 0.0290), (-0.0826, 0.0360),
-    ], step=0.005)
-    carved_slab("GunHammer", [hammer, circle(-0.0915, 0.0420, 0.0047, 12, clockwise=True)], 0.0042, 0.0011, chrome,
-                steps=2)
-    mesh.cylinder("GunFiringPin", 0.0022, 0.0020, (0, -0.0806, 0.0465), chrome, axis="Y", verts=8, bevel=0)
+        (-0.0838, 0.0240), (-0.0858, 0.0292), (-0.0905, 0.0318), (-0.0958, 0.0298), (-0.0982, 0.0245),
+        (-0.0962, 0.0196), (-0.0930, 0.0150), (-0.0920, 0.0040), (-0.0838, 0.0040), (-0.0834, 0.0130), (-0.0834, 0.0190)], step=0.003)
+    carved_slab("GunHammer", [hammer, circle(-0.0912, 0.0248, 0.0032, 16, clockwise=True)], 0.0036, 0.0009, small, steps=2)
 
-    # ------------------------------------------------------------------ walnut scales with cut checkering
-    top_v, low_v = -0.0100, -0.1270
+    # ------------------------------------------------------------------ walnut scales, checkered, two screws each
+    top_v, low_v = -0.0080, -0.0890
     scale = fillet([
-        (front_strap_u(top_v) - 0.0040, top_v, 0.0050), (back_strap_u(top_v) + 0.0040, top_v, 0.0050),
-        (back_strap_u(low_v) + 0.0040, low_v, 0.0035), (front_strap_u(low_v) - 0.0040, low_v, 0.0035),
-    ])
-    c_top, c_low, inset, cham = -0.0195, -0.1180, 0.0098, 0.0045
+        (front_strap_u(top_v) - 0.0050, top_v, 0.0050), (back_strap_u(top_v) + 0.0060, top_v, 0.0060),
+        (back_strap_u(low_v) + 0.0032, low_v, 0.0030), (front_strap_u(low_v) - 0.0032, low_v, 0.0030)])
+    c_top, c_low, inset, cham = -0.0255, -0.0775, 0.0072, 0.0050
     region = [
         (front_strap_u(c_top) - inset - cham, c_top), (back_strap_u(c_top) + inset + cham, c_top),
         (back_strap_u(c_top - cham) + inset, c_top - cham), (back_strap_u(c_low + cham) + inset, c_low + cham),
         (back_strap_u(c_low) + inset + cham, c_low), (front_strap_u(c_low) - inset - cham, c_low),
-        (front_strap_u(c_low + cham) - inset, c_low + cham), (front_strap_u(c_top - cham) - inset, c_top - cham),
-    ]
-    x_mid, half = 0.0195, 0.0040
+        (front_strap_u(c_low + cham) - inset, c_low + cham), (front_strap_u(c_top - cham) - inset, c_top - cham)]
+    x_mid, half = 0.0130, 0.0032
     parts = [
-        carved_slab("GunScaleR", [scale], half, 0.0030, walnut, x_mid=x_mid, steps=3, pockets=[(region, 0.0008, False)],
-                    one_sided=True),
-        checkering("GunCheckerR", region, x_mid + half - 0.00008, 0.00075, walnut),
-    ]
-    screw_v = -0.0690
-    screw_u = (front_strap_u(screw_v) + back_strap_u(screw_v)) / 2
-    parts.append(mesh.finish(mesh.lathe("GunEscutcheonR", [
-        (0.0054, 0.0228), (0.0054, 0.0240), (0.0048, 0.0246), (0.0034, 0.0246), (0.0030, 0.0241), (0.0, 0.0241),
-    ], brass, segments=14, axis="X", loc=(0, screw_u, screw_v)), bevel=0, sharp=30.0))
-    parts.append(slotted_head("GunGripScrewR", chrome, 0.0029, 35, (0.0243, screw_u, screw_v), dome=0.0004))
+        carved_slab("GunScaleR", [scale], half, 0.0026, wood, x_mid=x_mid, steps=4, pockets=[(region, 0.0006, False)], one_sided=True),
+        checkering("GunCheckerR", region, x_mid + half - 0.00005, 0.00055, wood, a=0.0024, b=0.0015)]
+    for i, v in enumerate((-0.0170, -0.0832)):
+        u = (front_strap_u(v) + back_strap_u(v)) / 2
+        parts.append(slotted_head(f"GunGripScrew{i}R", small, 0.0028, (35, -20)[i], (x_mid + half + 0.0001, u, v), dome=0.0004))
     for p in parts:
         mesh.mirror_x(p, p.name[:-1] + "L")
 
-    # ------------------------------------------------------------------ sights
-    mesh.prism("GunFrontSight", [(0.1470, 0.0655), (0.1650, 0.0655), (0.1562, 0.0740), (0.1470, 0.0740)], 0.0046,
-               slate, plane="YZ", bevel=0.0005, segments=1)
-    mesh.cylinder("GunFrontDot", 0.0015, 0.0012, (0, 0.1468, 0.0709), sight, axis="Y", verts=8, bevel=0)
-    mesh.cylinder("GunFrontVial", 0.0012, 0.0052, (0, 0.1522, 0.0709), sight, axis="X", verts=8, bevel=0)
-    rear = [(-0.0140, 0.0655), (0.0140, 0.0655), (0.0140, 0.0722), (0.0122, 0.0740), (0.0032, 0.0740), (0.0032, 0.0702),
-            (-0.0032, 0.0702), (-0.0032, 0.0740), (-0.0122, 0.0740), (-0.0140, 0.0722)]
-    mesh.prism("GunRearSight", rear, 0.0150, slate, plane="XZ", loc=(0, -0.0755, 0), bevel=0.0005, segments=1)
-    for sx in (-1, 1):
-        mesh.cylinder(f"GunRearDot{sx}", 0.0016, 0.0012, (sx * 0.0086, -0.0832, 0.0709), sight, axis="Y", verts=8, bevel=0)
-
     # ------------------------------------------------------------------ controls and pins (left side = -x)
     xl = -FRAME_HALF
-    mesh.prism("GunSlideStop", [(0.0040, 0.0070), (0.0330, 0.0082), (0.0390, 0.0108), (0.0330, 0.0136), (0.0040, 0.0146)],
-               0.0036, chrome, plane="YZ", loc=(xl - 0.0012, 0, 0), bevel=0.0006, segments=1)
-    mesh.box("GunSlideStopPad", (0.0030, 0.0090, 0.0056), (xl - 0.0036, 0.0090, 0.0108), chrome, bevel=0.0006, segments=1)
-    mesh.prism("GunSafety", [(-0.0760, 0.0020), (-0.0520, 0.0048), (-0.0480, 0.0090), (-0.0520, 0.0128), (-0.0760, 0.0128)],
-               0.0036, chrome, plane="YZ", loc=(xl - 0.0012, 0, 0), bevel=0.0006, segments=1)
-    mesh.box("GunSafetyShelf", (0.0036, 0.0120, 0.0030), (xl - 0.0040, -0.0560, 0.0112), chrome, bevel=0.0006, segments=1)
-    mesh.cylinder("GunMagButton", 0.0036, 0.0050, (xl - 0.0012, -0.0235, -0.0015), chrome, axis="X", verts=10,
-                  bevel=0.0005, segments=1)
+    mesh.prism("GunSlideStop", [(0.0030, 0.0040), (0.0300, 0.0050), (0.0350, 0.0072), (0.0300, 0.0096), (0.0030, 0.0104)],
+               0.0024, small, plane="YZ", loc=(xl - 0.0010, 0, 0), bevel=0.0005, segments=1)
+    mesh.box("GunSlideStopPad", (0.0022, 0.0080, 0.0044), (xl - 0.0030, 0.0070, 0.0078), small, bevel=0.0005, segments=1)
+    mesh.prism("GunSafety", [(-0.0750, 0.0010), (-0.0550, 0.0030), (-0.0510, 0.0062), (-0.0550, 0.0092), (-0.0750, 0.0092)],
+               0.0024, small, plane="YZ", loc=(xl - 0.0010, 0, 0), bevel=0.0005, segments=1)
+    mesh.box("GunSafetyShelf", (0.0028, 0.0120, 0.0024), (xl - 0.0030, -0.0590, 0.0076), small, bevel=0.0005, segments=1)
+    mesh.cylinder("GunMagButton", 0.0036, 0.0036, (xl - 0.0010, -0.0205, -0.0040), small, axis="X", verts=18, bevel=0.0004, segments=1)
     for sx in (-1, 1):
-        for u, v, r in ((-0.0660, 0.0075, 0.0024), (0.0200, 0.0030, 0.0020)) if sx > 0 else ((0.0200, 0.0030, 0.0020),):
-            mesh.cylinder(f"GunPin{sx}{u}", r, 0.0020, (sx * FRAME_HALF, u, v), chrome, axis="X", verts=8, bevel=0)
+        for u, v, r in ((-0.0800, 0.0060, 0.0019), (-0.0350, 0.0030, 0.0017), (0.0205, 0.0010, 0.0017), (0.0480, 0.0068, 0.0022)):
+            mesh.cylinder(f"GunPin{sx}{u}", r, 0.0012, (sx * FRAME_HALF, u, v), small, axis="X", verts=14, bevel=0.0002, segments=1)
 
     mesh.merge_by_material("WeaponGun")
