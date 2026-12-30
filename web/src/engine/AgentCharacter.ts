@@ -76,6 +76,9 @@ const CLIP_FADE: Record<MotionName, number> = {
 const FALLBACK_SEAT_OFFSET = new THREE.Vector3(0, -0.37, 0.04);
 /** Time to slide from the stand position onto the chair when a sprint ends. */
 const SIT_SLIDE_SECONDS = 0.32;
+const WOUND_BONE: Record<RagdollHitZone, string> = {
+	head: "Bip01 Head", chest: "Bip01 Spine2", stomach: "Bip01 Spine1", lShoulder: "Bip01 L UpperArm", rShoulder: "Bip01 R UpperArm", lLeg: "Bip01 L Thigh", rLeg: "Bip01 R Thigh",
+};
 /** Height of the fingertips on a meeting laptop (Architecture.updateConferenceLaptops). */
 const LAPTOP_TIP_Y = 0.808;
 /** Time from the chair to the feet before the first step. */
@@ -143,6 +146,13 @@ interface AgentActor {
 	getUpFromPos: THREE.Vector3;
 	contactShadow: THREE.Mesh;
 	chairKickSpin: number;
+	/** Where the chair rolled to when its owner fell off it, from the seat position. */
+	chairShift: THREE.Vector3;
+	chairKicked: boolean;
+	chairVel: THREE.Vector3;
+	/** 1 just after a hit, 0 when the pain is gone: hunched, a hand on the wound, slower. */
+	hurt: number;
+	woundZone: RagdollHitZone;
 	chairKickYaw: number;
 	onDeathComplete: (() => void) | null;
 	lastAgent: OfficeAgent;
@@ -209,6 +219,9 @@ interface AgentActor {
 	sipCooldown: number;
 	handoffTimer: number;
 	handoffFolderCommitted: boolean;
+	/** Hands on the folder in the last walking pose, in the frame of the person. */
+	folderHold: [THREE.Vector3, THREE.Vector3];
+	folderTurn: [THREE.Quaternion, THREE.Quaternion];
 	elevatorWaitTimer: number;
 	/** Seconds left of standing up from the chair. */
 	rise: number;
@@ -248,6 +261,8 @@ export interface AgentCharacterSystem {
 	setCoffeeSpeaker(speakerId: string | null): void;
 	engageAgent(agentId: string, durationSec?: number): void;
 	getSeatedChairYaws(): Map<string, number>;
+	/** Chairs that rolled away from their desks, as an offset from the seat position. */
+	getChairShifts(): Map<string, { x: number; z: number }>;
 	triggerHitReaction(agentId: string, weapon: WeaponKind, hitFromPos: Vec3, onDeathComplete: () => void): boolean;
 	raycastAgentHitZone(
 		agentId: string,
@@ -692,6 +707,7 @@ const CLIP_STAND_IN: Partial<Record<MotionName, MotionName>> = {
 	WalkFree: "WalkCarryFolder", SprintFree: "SprintCarryFolder",
 	SeatedTalking: "SeatedIdle", StandTalking: "StandAtBossDesk", StandCoffeeHold: "StandAtBossDesk",
 };
+
 const HIT_CHAIN: ReadonlyArray<readonly [string, number]> = [["Bip01 Spine1", 0.6], ["Bip01 Spine2", 0.4], ["Bip01 Head", 0.8]];
 
 export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentCharacterSystem {
@@ -1050,6 +1066,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			getUpFromPos: new THREE.Vector3(),
 			contactShadow,
 			chairKickSpin: 0,
+			chairShift: new THREE.Vector3(),
+			chairKicked: false,
+			chairVel: new THREE.Vector3(),
+			hurt: 0,
+			woundZone: "chest",
 			chairKickYaw: 0,
 			onDeathComplete: null,
 			lastAgent: agent,
@@ -1101,6 +1122,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			sipCooldown: 3.5 + (seededHash(agent.id) % 6),
 			handoffTimer: 0,
 			handoffFolderCommitted: false,
+			folderHold: [new THREE.Vector3(0.2, 1.05, 0.25), new THREE.Vector3(-0.2, 1.05, 0.25)],
+			folderTurn: [new THREE.Quaternion(), new THREE.Quaternion()],
 			elevatorWaitTimer: 0,
 			rise: 0,
 			waving: false,
@@ -1225,12 +1248,18 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	const getSeatedChairYaws: AgentCharacterSystem["getSeatedChairYaws"] = () => {
 		const map = new Map<string, number>();
 		for (const actor of actors.values()) {
-			if (actor.locomotion === "seated" && actor.combatState === "none") {
+			if (actor.locomotion === "seated" && (actor.combatState === "none" || actor.combatState === "flinch")) {
 				map.set(actor.deskKey, actor.currentYaw);
 			} else if (Math.abs(actor.chairKickSpin) > 0.05 || Math.abs(actor.chairKickYaw) > 0.001) {
 				map.set(actor.deskKey, actor.slot.facingYaw + actor.chairKickYaw);
 			}
 		}
+		return map;
+	};
+
+	const getChairShifts: AgentCharacterSystem["getChairShifts"] = () => {
+		const map = new Map<string, { x: number; z: number }>();
+		for (const actor of actors.values()) if (actor.chairShift.lengthSq() > 1e-6) map.set(actor.deskKey, actor.chairShift);
 		return map;
 	};
 
@@ -1424,7 +1453,10 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							: isLeg
 								? 14
 								: 11;
-			const wasSeated = actor.locomotion === "seated" && actor.combatState === "none";
+			const wasSeated = actor.locomotion === "seated" && (actor.combatState === "none" || actor.combatState === "flinch");
+			const rising = actor.combatState === "getting-up";
+			actor.hurt = 1;
+			actor.woundZone = zone;
 			actor.hp = Math.max(0, actor.hp - dmg);
 			actor.lastHitAt = performance.now();
 			actor.modelRoot.visible = true;
@@ -1440,6 +1472,40 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 			if (wasSeated && (weapon !== "gun" || actor.hp <= 45)) {
 				actor.chairKickSpin = (Math.random() > 0.5 ? 1 : -1) * (weapon === "bat" ? 9.5 : 5.5);
+			}
+
+			const blow = isHead ? "headshot" : weapon === "bat" ? (heavy || actor.hp <= 0 ? "bat-heavy" : "bat-light") : weapon === "saw" ? "saw" : "gun";
+			const pushSpring = (push: number) => {
+				const front = hitDir.x * Math.sin(actor.currentYaw) + hitDir.z * Math.cos(actor.currentYaw);
+				const left = hitDir.x * Math.cos(actor.currentYaw) - hitDir.z * Math.sin(actor.currentYaw);
+				// Each place answers in its own way: a shoulder turns the chest, a leg gives way, a belly hit folds the body.
+				const side = zone === "lShoulder" || zone === "lLeg" ? 1 : zone === "rShoulder" || zone === "rLeg" ? -1 : 0;
+				const fold = zone === "stomach" ? 1.6 : isLeg ? 0.7 : 0;
+				actor.hitPitchVel += front * push * (isHead ? -5.2 : 4.2) * (side ? 0.45 : 1) + fold * push * 2.4;
+				actor.hitRollVel -= left * push * 3.4 - side * push * 2.6;
+				actor.hitYawVel += side * front * push * 5.5;
+			};
+			/** The struck part moves on the frame of the contact, not one update later. The spring gives chest and head the jolt; the fall stays with the ragdoll. */
+			const strikeBody = (rd: RagdollInstance) => {
+				applyRagdollImpulse(rd, hitDir, blow, zone);
+				stepRagdoll(rd, 1 / 60, layout);
+				applyRagdollToSkeleton(rd, actor.root, actor.bones);
+				actor.hitPitch = actor.hitRoll = actor.hitYaw = actor.hitPitchVel = actor.hitRollVel = actor.hitYawVel = 0;
+				pushSpring(weapon === "bat" ? (heavy ? 2.2 : 1.7) : weapon === "saw" ? 1.3 : 1);
+				stepHitSpring(actor, 1 / 60);
+				joltBones(actor);
+			};
+			if (actor.ragdoll && actor.combatState === "knocked-down") {
+				// Already falling or on the floor: one more push on the same body, never a new pose.
+				const down = getBone(actor.bones, ZONE_BONE[zone]);
+				if (down) spawnDust(down.bone.getWorldPosition(new THREE.Vector3()), hitDir, weapon === "bat" ? 5 : 3);
+				const dead = actor.hp <= 0;
+				actor.combatState = dead ? "ko" : "knocked-down";
+				actor.combatTimer = dead ? 0 : Math.max(actor.combatTimer, heavy ? 3.2 : 2.4);
+				actor.ragdoll.elapsed = Math.min(actor.ragdoll.elapsed, 0.5);
+				strikeBody(actor.ragdoll);
+				actor.lastBadgeKey = "";
+				return { hp: actor.hp, knockedDown: true, ko: dead, hitZone: zone };
 			}
 
 			// A distant person is only a proxy and has no pose yet: take one now, or the fall starts in the bind pose.
@@ -1465,6 +1531,10 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				if (Math.abs(slide.x * out.z - slide.z * out.x) < 0.35) slide.addScaledVector(new THREE.Vector3(-out.z, 0, out.x), actor.chairKickSpin >= 0 ? 0.7 : -0.7);
 				slide.normalize().multiplyScalar(0.95);
 				for (const p of rd.prev) p.addScaledVector(slide, -RAGDOLL_STEP);
+				// The body goes one way and pushes the chair the other way.
+				const side = slide.x * -out.z + slide.z * out.x >= 0 ? -1 : 1;
+				actor.chairKickYaw = normalizeAngle(actor.currentYaw - actor.slot.facingYaw);
+				actor.chairVel.set(-out.z * side, 0, out.x * side).multiplyScalar(weapon === "bat" ? 2.3 : 1.7).addScaledVector(out, 0.5);
 			};
 			if (ko) {
 				actor.combatState = "ko";
@@ -1473,31 +1543,26 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				// After the ragdoll has read the pose: a stopped mixer puts every bone back in the bind pose.
 				stopClips(actor);
 				leaveSeat(actor.ragdoll);
-				applyRagdollImpulse(actor.ragdoll, hitDir, isHead ? "headshot" : weapon === "bat" ? "bat-heavy" : weapon === "saw" ? "saw" : "gun", zone);
+				strikeBody(actor.ragdoll);
 				knockedDown = true;
-			} else if (weapon === "bat" || (weapon === "saw" && actor.hp <= 65) || (weapon === "gun" && (isLeg || isHead || actor.hp <= 50))) {
+			} else if (weapon === "bat" || rising || (weapon === "saw" && actor.hp <= 65) || (weapon === "gun" && (isLeg || isHead || actor.hp <= 50))) {
 				actor.combatState = "knocked-down";
 				actor.combatTimer = heavy ? 3.2 : isLeg ? 2.8 : 2.4;
 				actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
 				stopClips(actor);
 				leaveSeat(actor.ragdoll);
-				applyRagdollImpulse(actor.ragdoll, hitDir, isHead ? "headshot" : weapon === "bat" ? (heavy ? "bat-heavy" : "bat-light") : weapon === "saw" ? "saw" : "gun", zone);
+				strikeBody(actor.ragdoll);
 				knockedDown = true;
 			} else {
 				actor.combatState = "flinch";
 				actor.combatTimer = 0.32;
+				// The victim keeps an eye on the attacker.
+				engagedUntil.set(agentId, performance.now() + 5000);
 				// The body stays in its pose; the push travels through a spring in chest and head, and a standing person gives way a little.
 				const push = weapon === "saw" ? 2.4 : 1.5;
 				if (wasSeated) actor.knockVel.set(0, 0, 0);
 				else actor.knockVel.set(hitDir.x * push, 0, hitDir.z * push);
-				const front = hitDir.x * Math.sin(actor.currentYaw) + hitDir.z * Math.cos(actor.currentYaw);
-				const left = hitDir.x * Math.cos(actor.currentYaw) - hitDir.z * Math.sin(actor.currentYaw);
-				// Each place answers in its own way: a shoulder turns the chest, a leg gives way, a belly hit folds the body.
-				const side = zone === "lShoulder" || zone === "lLeg" ? 1 : zone === "rShoulder" || zone === "rLeg" ? -1 : 0;
-				const fold = zone === "stomach" ? 1.6 : isLeg ? 0.7 : 0;
-				actor.hitPitchVel += front * push * (isHead ? -5.2 : 4.2) * (side ? 0.45 : 1) + fold * push * 2.4;
-				actor.hitRollVel -= left * push * 3.4 - side * push * 2.6;
-				actor.hitYawVel += side * front * push * 5.5;
+				pushSpring(push);
 			}
 
 			// Immediately force badge refresh with updated HP / KO state
@@ -2096,6 +2161,16 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		return was !== actor.gaze;
 	};
 
+	/** The hit spring on top of a ragdoll pose. */
+	const joltBones = (actor: AgentActor) => {
+		if (Math.abs(actor.hitPitch) + Math.abs(actor.hitRoll) + Math.abs(actor.hitYaw) < 0.004) return;
+		actor.modelRoot.getWorldQuaternion(tmpQuat);
+		for (const [bone, share] of HIT_CHAIN) {
+			const ref = getBone(actor.bones, bone);
+			if (ref) addModelSpaceOffset(ref.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler.set(actor.hitPitch * share, actor.hitYaw * share, actor.hitRoll * share, "YXZ")));
+		}
+	};
+
 	const stepHitSpring = (actor: AgentActor, h: number) => {
 		actor.hitPitchVel += (-actor.hitPitch * 210 - actor.hitPitchVel * 17) * h;
 		actor.hitRollVel += (-actor.hitRoll * 210 - actor.hitRollVel * 17) * h;
@@ -2139,16 +2214,31 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			actor.lastAgent = agent;
 			if (motion && motionWaiting.size > 0 && actor.combatState === "none" && motionWaiting.delete(actor)) installMotion(actor, motion);
 
+			actor.hurt = Math.max(0, actor.hurt - dt / 14);
+			if (actor.chairVel.lengthSq() > 1e-3) {
+				const nx = actor.slot.seatPos.x + actor.chairShift.x + actor.chairVel.x * dt;
+				const nz = actor.slot.seatPos.z + actor.chairShift.z + actor.chairVel.z * dt;
+				const safe = liveLayoutRef ? resolvePlayerCollision({ x: nx, y: 0, z: nz }, 0.3, liveLayoutRef.colliders) : { x: nx, z: nz };
+				actor.chairShift.set(safe.x - actor.slot.seatPos.x, 0, safe.z - actor.slot.seatPos.z);
+				actor.chairVel.multiplyScalar(Math.exp(-dt * 2.4));
+			} else if (actor.locomotion === "seated" && actor.combatState === "none" && actor.chairShift.lengthSq() > 0) {
+				// Pulled back to the desk by the person who sits down.
+				actor.chairShift.multiplyScalar(Math.exp(-dt * 6));
+				if (actor.chairShift.lengthSq() < 1e-6) actor.chairShift.set(0, 0, 0);
+			}
+
 			// Kicked swivel chair
 			if (Math.abs(actor.chairKickSpin) > 0.05) {
-				if (Math.abs(actor.chairKickSpin) > 5.0 && actor.chairKickYaw === 0) {
+				if (Math.abs(actor.chairKickSpin) > 5.0 && !actor.chairKicked) {
+					actor.chairKicked = true;
 					onChairKick?.(actor.slot.seatPos);
 				}
 				actor.chairKickYaw += actor.chairKickSpin * dt;
 				actor.chairKickSpin *= Math.exp(-dt * 3.2);
 			} else if (Math.abs(actor.chairKickYaw) > 0.002) {
 				actor.chairKickSpin = 0;
-				actor.chairKickYaw *= Math.exp(-dt * 1.4);
+				actor.chairKicked = false;
+				if (actor.combatState === "none") actor.chairKickYaw *= Math.exp(-dt * 1.4);
 			}
 
 			// Real Verlet/PBD ragdoll collapse + severance dissolve before removal!
@@ -2159,6 +2249,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				if (actor.ragdoll) {
 					stepRagdoll(actor.ragdoll, dt, liveLayoutRef, onBodyImpact);
 					applyRagdollToSkeleton(actor.ragdoll, actor.root, actor.bones);
+					if (!actor.ragdoll.settled) {
+						stepHitSpring(actor, Math.min(dt, 0.033));
+						joltBones(actor);
+					}
+					actor.body?.keepHandsUp(actor.root);
 				}
 				// Phase 2: clean upward severance dissolve fade (NO ugly shrinking scale!)
 				if (t > 0.62) {
@@ -2203,7 +2298,28 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			}
 
 			// Real FPS combat physics: 14-node Verlet ragdoll knockdowns/KO, bone-blended get-up, flinch
-			if (actor.combatState !== "none") {
+			if (actor.combatState === "flinch") {
+				// A flinch is a layer on the pose the person has: the same clip, gaze and chair go on, the spring moves the body.
+				if (actor.knockVel.lengthSq() > 0.001) {
+					const nx = actor.root.position.x + actor.knockVel.x * dt;
+					const nz = actor.root.position.z + actor.knockVel.z * dt;
+					if (liveLayoutRef) {
+						const safe = resolvePlayerCollision({ x: nx, y: 0, z: nz }, 0.42, liveLayoutRef.colliders);
+						actor.root.position.x = safe.x;
+						actor.root.position.z = safe.z;
+					} else {
+						actor.root.position.x = nx;
+						actor.root.position.z = nz;
+					}
+					actor.knockVel.multiplyScalar(Math.exp(-dt * 6.5));
+				}
+				actor.combatTimer -= dt;
+				if (actor.combatTimer <= 0) {
+					actor.combatState = "none";
+					if (actor.locomotion === "seated" && liveLayoutRef && Math.hypot(actor.root.position.x - actor.slot.seatPos.x, actor.root.position.z - actor.slot.seatPos.z) > 0.6)
+						startSprintBackToDesk(actor.agentId, liveLayoutRef, { carryFolder: false, force: true });
+				}
+			} else if (actor.combatState !== "none") {
 				actor.modelRoot.visible = true;
 				actor.folderMesh.visible = false;
 				actor.mugMesh.visible = false;
@@ -2215,6 +2331,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					}
 					stepRagdoll(actor.ragdoll, dt, liveLayoutRef, onBodyImpact);
 					applyRagdollToSkeleton(actor.ragdoll, actor.root, actor.bones);
+					actor.body?.keepHandsUp(actor.root);
 				} else if (actor.combatState === "getting-up") {
 					const riseFrac = Math.max(0, Math.min(1, 1 - actor.combatTimer / 1.35));
 					const smooth = riseFrac * riseFrac * (3 - 2 * riseFrac);
@@ -2257,35 +2374,6 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						if (ref) low = Math.min(low, tmpVec.setFromMatrixPosition(ref.bone.matrixWorld).y - pad);
 					}
 					if (low < 0) actor.modelRoot.position.y = -low;
-				} else if (actor.combatState === "flinch") {
-					if (actor.knockVel.lengthSq() > 0.001) {
-						const nx = actor.root.position.x + actor.knockVel.x * dt;
-						const nz = actor.root.position.z + actor.knockVel.z * dt;
-						if (liveLayoutRef) {
-							const safe = resolvePlayerCollision({ x: nx, y: 0, z: nz }, 0.42, liveLayoutRef.colliders);
-							actor.root.position.x = safe.x;
-							actor.root.position.z = safe.z;
-						} else {
-							actor.root.position.x = nx;
-							actor.root.position.z = nz;
-						}
-						actor.knockVel.multiplyScalar(Math.exp(-dt * 6.5));
-					}
-					if (actor.mixer && actor.body) {
-						const clip = actor.locomotion === "seated" ? "SeatedIdle" : "StandAtBossDesk";
-						playClip(actor, clip, 0.12);
-						actor.body.restore();
-						actor.mixer.update(dt);
-						actor.body.save();
-						actor.root.updateMatrixWorld(true);
-					}
-					const h = Math.min(dt, 0.033);
-					stepHitSpring(actor, h);
-					actor.modelRoot.getWorldQuaternion(tmpQuat);
-					for (const [bone, share] of HIT_CHAIN) {
-						const ref = getBone(actor.bones, bone);
-						if (ref) addModelSpaceOffset(ref.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler.set(actor.hitPitch * share, actor.hitYaw * share, actor.hitRoll * share, "YXZ")));
-					}
 				}
 
 				const headBoneC = getBone(actor.bones, "Bip01 Head");
@@ -2311,7 +2399,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							actor.ragdoll = null;
 							actor.combatState = "getting-up";
 							actor.combatTimer = 1.35;
-						} else if (actor.combatState === "getting-up" || actor.combatState === "flinch") {
+						} else if (actor.combatState === "getting-up") {
 							actor.combatState = "none";
 							actor.getUpFromQuats = null;
 							actor.ragdoll = null;
@@ -2357,11 +2445,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				if (actor.elevatorWaitTimer > 0) {
 					actor.elevatorWaitTimer = Math.max(0, actor.elevatorWaitTimer - dt);
 				} else {
-				const sprinting =
+				const sprinting = actor.hurt < 0.3 && (
 					actor.locomotion === "sprinting-back" ||
 					actor.locomotion === "walking-to-conference" ||
-					actor.locomotion === "walking-to-huddle";
-				const cruise: number = sprinting ? Math.min(SPRINT_SPEED, actor.pace.run * 1.2) : Math.min(WALK_SPEED, actor.pace.walk * actor.baseScale.z);
+					actor.locomotion === "walking-to-huddle");
+				const cruise: number = sprinting ? Math.min(SPRINT_SPEED, actor.pace.run * 1.2) : Math.min(WALK_SPEED, actor.pace.walk * actor.baseScale.z) * (1 - 0.35 * actor.hurt);
 				const accel = sprinting ? 5.2 : 2.3;
 				const wp0 = actor.path[actor.pathIdx];
 				if (wp0) {
@@ -2686,7 +2774,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 											? "SeatedTalking"
 											: isListeningToPlayer || isListeningInMeeting
 												? "SeatedIdle"
-												: isBusy || isInMeeting
+												: (isBusy && actor.hurt < 0.3) || isInMeeting
 													? "SeatedTyping"
 													: "SeatedIdle";
 				const desired = actor.actions[wanted] ? wanted : (CLIP_STAND_IN[wanted] ?? wanted);
@@ -2886,7 +2974,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 								actor.thinkBlend * -0.10 +
 								handoffBow * 0.16 +
 								(actor.body?.posture.x ?? 0) +
-								actor.hitPitch * 0.6;
+								(actor.hitPitch + actor.hurt * 0.3) * 0.6;
 							const sp1Yaw = actor.thinkBlend * 0.04 + (actor.body?.posture.y ?? 0) + actor.hitYaw * 0.6;
 							const sp1Roll = (actor.body?.posture.z ?? 0) + actor.hitRoll * 0.6;
 							if (Math.abs(sp1Pitch) + Math.abs(sp1Yaw) + Math.abs(sp1Roll) > 1e-4) {
@@ -2896,11 +2984,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						}
 						if (actor.spine2Clean) {
 							const sp2Yaw = talkingToPlayer && isSeated ? Math.max(-0.26, Math.min(0.26, normalizeAngle(lookAngle - actor.currentYaw) * 0.28)) : 0;
-							const sp2Pitch = -breath * breathAmp + handoffBow * 0.10 + actor.hitPitch * 0.4;
+							const sp2Pitch = -breath * breathAmp + handoffBow * 0.10 + (actor.hitPitch + actor.hurt * 0.3) * 0.4;
 							tmpEuler.set(sp2Pitch, sp2Yaw, breath * 0.006 + actor.hitRoll * 0.4, "YXZ");
 							addModelSpaceOffset(actor.spine2Clean.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler));
 						}
-						const totalPitch = actor.lookPitch + nod + breath * 0.012 + actor.thinkBlend * -0.07 + handoffBow * 0.14 - (actor.body?.posture.x ?? 0) * 0.7 + actor.hitPitch * 0.8;
+						const totalPitch = actor.lookPitch + nod + breath * 0.012 + actor.thinkBlend * -0.07 + actor.hurt * 0.1 + handoffBow * 0.14 - (actor.body?.posture.x ?? 0) * 0.7 + actor.hitPitch * 0.8;
 						const totalYaw = actor.lookYaw + actor.thinkBlend * -0.10;
 						const totalRoll = actor.thinkBlend * 0.06 - (actor.body?.posture.z ?? 0) * 0.6;
 						if (Math.abs(totalYaw) > 1e-4 || Math.abs(totalPitch) > 1e-4 || Math.abs(totalRoll) > 1e-4) {
@@ -2912,7 +3000,30 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						if (head) actor.headPos.setFromMatrixPosition(head.bone.matrixWorld);
 						if (near && actor.body) {
 							bodyInput.breath = breath;
+							const clutch = actor.hurt > 0.2 && !bodyInput.typing && !actor.waving && !actor.carryFolder && !actor.mugMesh.visible;
+							const wound = clutch ? getBone(actor.bones, WOUND_BONE[actor.woundZone]) : null;
+							if (wound) {
+								actor.root.worldToLocal(tmpVec.setFromMatrixPosition(wound.bone.matrixWorld));
+								const out = actor.woundZone === "head" ? 0.12 : actor.woundZone === "lLeg" || actor.woundZone === "rLeg" ? 0.1 : 0.17;
+								tmpVec.z += out;
+								tmpVec.x *= 0.8;
+								if (actor.woundZone === "head") tmpVec.y += 0.06;
+							}
+							// The hand of the other side reaches a shoulder; the right hand goes to all other places.
+							const woundHand = actor.woundZone === "rShoulder" || actor.woundZone === "lLeg" ? 0 : 1;
+							const handing = isAtBoss && actor.handoffTimer > 0 && !actor.handoffFolderCommitted && actor.carryFolder;
+							if (handing) {
+								// Both hands keep the folder and lay it on the desk.
+								const u = Math.min(1, (1 - actor.handoffTimer / 1.15) / 0.42);
+								const e = u * u * (3 - 2 * u);
+								for (const side of [0, 1] as const) {
+									const from = actor.folderHold[side];
+									tmpVec.set(from.x, from.y + (0.86 - from.y) * e, from.z + 0.2 * e);
+									actor.body.hold(side, tmpVec, actor.folderTurn[side], true);
+								}
+							} else for (const side of [0, 1] as const) actor.body.hold(side, wound && side === woundHand ? tmpVec : null);
 							actor.body.finish(bodyInput, actor.root, actor.modelRoot);
+							if (isMoving && actor.carryFolder) for (const side of [0, 1] as const) actor.body.handPose(side, actor.root, actor.folderHold[side], actor.folderTurn[side]);
 						}
 
 						if (actor.face && head) {
@@ -3555,6 +3666,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		},
 		engageAgent,
 		getSeatedChairYaws,
+		getChairShifts,
 		triggerHitReaction,
 		raycastAgentHitZone,
 		applyWeaponHit,
