@@ -1975,6 +1975,8 @@ export function buildArchitecture(
 			}
 		});
 		bossDeskGroup.add(deskModel);
+		// The bulb under the green shade of the desk lamp.
+		pictureLamps.push({ x: boss.deskPos.x + 0.42, y: 1.09, z: boss.deskPos.z - 1.02, halfX: 0.03, halfZ: 0.1 });
 	} else {
 		// Executive walnut desk slab & sculpted side panels
 		const bTop = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.065, 2.55), bossWalnutMat);
