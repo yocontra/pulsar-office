@@ -79,6 +79,14 @@ declare global {
 
 const HIT_PLACE = { head: "head", chest: "chest", stomach: "stomach", lShoulder: "left shoulder", rShoulder: "right shoulder", lLeg: "left leg", rLeg: "right leg" } as const;
 
+/** The same person varies what they say, and two people do not say the same thing at once. */
+const spokenBefore = new Map<string, number>();
+function pickLine(id: string, lines: readonly string[]): string {
+	let h = spokenBefore.get(id) ?? [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+	spokenBefore.set(id, ++h);
+	return lines[h % lines.length]!;
+}
+
 export function OfficeApp() {
 	const mountRef = useRef<HTMLDivElement | null>(null);
 	const engineRef = useRef<OfficeEngine | null>(null);
@@ -493,7 +501,7 @@ export function OfficeApp() {
 			if (isFiringPhrase(text)) {
 				const target = agentsRef.current.find((a) => a.id === targetId);
 				if (target) {
-					speakAgentText(targetId, "Understood, manager. Packing up my desk now.", true, "direct");
+					speakAgentText(targetId, "Oh. Okay. I'll get my things.", true, "direct");
 					scheduleUndoableSever(target, `Terminating ${target.name}. Undo within 5 s`);
 					return;
 				}
@@ -726,8 +734,8 @@ export function OfficeApp() {
 							engine.audio.playAlertChime(ear.pos, true);
 						}
 						const callout = a.needsYou?.reason === "approval"
-							? `${a.name} here — I need your approval in ${a.project}.`
-							: `${a.name} here — quick question for you.`;
+							? pickLine(a.id, ["Hey, have you got a second? I need you to sign off on something.", "Sorry to bother you. Could you approve this for me?", "I can't go on without your okay. Whenever you're ready."])
+							: pickLine(a.id, ["Hey, quick question for you.", "Have you got a minute? I'm a little stuck.", "Oh, good, you're here. Can I ask you something?"]);
 						if (!engine.audio.isMuted && engine.audio.isReady && autoSpeakRef.current && ear.dist <= 9.0 && !ear.occluded) {
 							speakAgentText(a.id, callout, false, "alert");
 						}
@@ -921,8 +929,8 @@ export function OfficeApp() {
 			}
 			if (target && autoSpeakRef.current && engine && !engine.audio.isMuted) {
 				const quips = ev.knockedDown
-					? ["Oof! My chair!", "Whoa! Watch the suit!", "Hey! HR is hearing about this!"]
-					: ["Wait—!", "Ow, hey!", "Watch it!"];
+					? ["What is wrong with you?", "Okay. Okay, I'm staying down.", "I am so telling somebody about this."]
+					: ["Hey! What was that for?", "Stop it! That really hurts.", "Are you serious right now?"];
 				speakAgentText(ev.agentId, quips[Math.floor(Math.random() * quips.length)]!, true, "direct");
 			}
 		};

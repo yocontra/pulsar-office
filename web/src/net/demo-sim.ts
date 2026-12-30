@@ -527,8 +527,8 @@ export class DemoSimulator {
 				if (lines.length > 24) lines.shift();
 				this.transcripts.set(a.id, lines);
 			}
-			if (this.tick % 3 === 1) {
-				const sample = DEMO_CHAT[Math.floor(this.tick / 3) % DEMO_CHAT.length]!;
+			if (this.tick % 7 === 1) {
+				const sample = DEMO_CHAT[Math.floor(this.tick / 7) % DEMO_CHAT.length]!;
 				const from = this.agents.find((a) => a.id === sample[0]);
 				const to = this.agents.find((a) => a.id === sample[1]);
 				if (from && to) {

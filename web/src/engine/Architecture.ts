@@ -1644,6 +1644,8 @@ export function buildArchitecture(
 			normalScale: new THREE.Vector2(0.3, 0.3),
 			roughness: 0.7,
 			metalness: 0,
+			// The panels of the model are single sheets; from behind they would be gone.
+			side: THREE.DoubleSide,
 		});
 		disposables.push(walnutMat);
 		rd.traverse((obj) => {

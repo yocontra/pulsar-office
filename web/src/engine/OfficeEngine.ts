@@ -1965,10 +1965,14 @@ export class OfficeEngine {
 							const social = this.characters?.getCoffeeSocialAgents() ?? [];
 							if (social.length >= 2) {
 								const pairs: Array<[string, string]> = [
-									["Espresso's strong today. Almost masks the latency spike.", "At least the linter finally stopped complaining."],
-									["Did you hear the pneumatic tube? Another handoff.", "Better than a three-hour merge conflict."],
-									["My typecheck passed on the first try today.", "Quiet. You'll jinx the CI runner."],
-									["That hallway feels longer every sprint.", "At least they took all the doors off."],
+									["Is this the good coffee, or the other one?", "It's the other one. It's always the other one."],
+									["I heard the tube go again. Was that for you?", "No, thank God. Not before lunch."],
+									["So, how's it going over there?", "Oh, you know. It's going."],
+									["Did they change the lights in here?", "I think that's just what we look like."],
+									["Have you ever walked all the way to the end of that hall?", "Once. There was a meeting room."],
+									["Somebody ate my lunch again.", "Did it have your name on it?"],
+									["My tests passed on the first try this morning.", "Really? I'd run them again."],
+									["You look tired.", "I look like this at home, too."],
 								];
 								const speaker = social[this.coffeeBanterIdx % social.length]!;
 								const peer = social.find((s) => s.agentId !== speaker.agentId && s.tableIndex === speaker.tableIndex)
@@ -2039,22 +2043,12 @@ export class OfficeEngine {
 								.trim()
 								.slice(0, 40);
 							const exchanges: Array<[string, string]> = [
-								[
-									`${member.role}, how's ${shortTask} looking?`,
-									`Making solid progress on ${shortTask}. No blockers yet.`,
-								],
-								[
-									`I'm checking the edge cases for ${nearTeam.project} now.`,
-									`Good call — flag me before we wire it into ${shortLead}.`,
-								],
-								[
-									`Just wrapping my pass on ${shortTask}.`,
-									`Nice, keep me posted and I'll integrate it with the main branch.`,
-								],
-								[
-									`Quick sync on ${nearTeam.project} — tests are running in my pane.`,
-									`Let me know once they go green so we can move to review.`,
-								],
+								["Okay, where are we with this?", "Nearly there. I just want to check one more thing."],
+								["Does this look right to you?", "Mostly, yeah. Scroll down a bit. There, that part."],
+								["I'm done with my half, I think.", "Great. Send it over and I'll put them together."],
+								["Are the tests still running?", "They are. Give it another minute."],
+								["Wait, why did we do it this way?", "Good question. I think it was my idea, actually."],
+								["Do you want me to take the next one?", "Please. I'm still stuck on this."],
 							];
 							const [lineA, lineB] = exchanges[this.huddleBanterIdx % exchanges.length]!;
 							const leadFirst = this.huddleBanterIdx % 2 === 0;

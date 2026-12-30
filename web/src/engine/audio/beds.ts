@@ -11,13 +11,14 @@ export type PlaySpot = (key: SampleKey, pos: Vec3, opts: { gain: number; ref: nu
 
 /** Supply air per room: the duct (level, low-pass) and the grille (level, band). High ceilings hiss bright, carpet wings are dull. */
 const AIR: Record<SpaceKind, readonly [duct: number, ductHz: number, hiss: number, hissLo: number, hissHi: number]> = {
-	lobby: [0.2, 900, 0.22, 2100, 12000],
-	hall: [0.2, 1250, 0.17, 1500, 7600],
-	wing: [0.14, 800, 0.15, 1700, 6800],
-	conf: [0.11, 1300, 0.13, 1500, 6000],
-	coffee: [0.13, 800, 0.19, 2300, 10500],
-	weapons: [0.15, 420, 0.17, 2700, 11500],
-	boss: [0.08, 460, 0.1, 1400, 5200],
+	// Noise with treble, or noise that swells, is heard as wind. So the air is one steady, low tone colour at the edge of hearing.
+	lobby: [0.03, 150, 0, 2100, 12000],
+	hall: [0.03, 160, 0, 1500, 7600],
+	wing: [0.024, 150, 0, 1700, 6800],
+	conf: [0.018, 150, 0, 1500, 6000],
+	coffee: [0.024, 150, 0, 2300, 10500],
+	weapons: [0.024, 130, 0, 2700, 11500],
+	boss: [0.014, 130, 0, 1400, 5200],
 };
 /** What stays when the mains are off: the ground outside, at the edge of hearing. */
 const DEAD_AIR = 0.004;
@@ -66,7 +67,7 @@ export class RoomBeds {
 		this.nextCreak = now + 25 + Math.random() * 50;
 		this.nextLift = now + 35 + Math.random() * 60;
 		this.nextGlug = now + 12 + Math.random() * 30;
-		this.nextLife = now + 2 + Math.random() * 4;
+		this.nextLife = now + 15 + Math.random() * 30;
 		// The same loop from two places gives two channels with no common part: the air is all around, not in the head.
 		this.airGain = ctx.createGain(); this.airGain.gain.value = 0;
 		this.airFilter = ctx.createBiquadFilter(); this.airFilter.type = "lowpass"; this.airFilter.frequency.value = 700; this.airFilter.Q.value = 0.4;
@@ -135,7 +136,7 @@ export class RoomBeds {
 		this.at = listener;
 		if (now >= this.nextSlow && this.powered && this.airReady) {
 			this.nextSlow = now + 3 + Math.random() * 4;
-			const [duct, ductHz, hiss, lo, hi] = AIR[this.zone], sway = () => 1 + (Math.random() - 0.5) * 0.3;
+			const [duct, ductHz, hiss, lo, hi] = AIR[this.zone], sway = () => 1;
 			this.ramp(this.airGain.gain, duct * sway(), now, 1.1); this.ramp(this.airFilter.frequency, ductHz * sway(), now, 0.9);
 			this.ramp(this.hissGain.gain, hiss * sway(), now, 1.4); this.ramp(this.hissLo.frequency, lo, now, 0.5); this.ramp(this.hissHi.frequency, hi * sway(), now, 0.9);
 			// Old ballasts drift. Without this a hum is a test tone.
@@ -144,7 +145,7 @@ export class RoomBeds {
 		const layout = this.layout;
 		if (!layout) return;
 		if (now >= this.nextPlace) { this.nextPlace = now + 0.22; this.place(layout, listener, now); }
-		if (now >= this.nextLife) { this.nextLife = now + 3.5 + Math.random() ** 1.5 * 12; this.life(layout, listener); }
+		if (now >= this.nextLife) { this.nextLife = now + 25 + Math.random() * 50; this.life(layout, listener); }
 		if (!this.powered && now >= this.nextLamp) {
 			this.nextLamp = now + 1.8 + Math.random() * 4.2;
 			this.spot(`lamp:${Math.floor(Math.random() * 3)}`, this.lamp, { gain: 0.07 + Math.random() * 0.03, ref: 2, max: 30, priority: 2, rate: 0.94 + Math.random() * 0.12 });

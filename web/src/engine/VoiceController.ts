@@ -1,3 +1,4 @@
+import { speechChunks } from "./speech.ts";
 import type { Vec3 } from "./FloorLayout.ts";
 import type { SpatialAudio } from "./SpatialAudio.ts";
 import { mapVoiceToKokoro } from "../../../src/shared/voices.ts";
@@ -564,15 +565,7 @@ export class VoiceController {
 		if (this.audio.isMuted || !text.trim()) return;
 		if (opts?.interrupt) this.stopSpeaking();
 
-		// Split into concise sentences for near-instant first-audio playback
-		const sentences = text
-			.replace(/```[\s\S]*?```/g, "")
-			.replace(/\s+/g, " ")
-			.trim()
-			.match(/[^.!?]+[.!?]*/g)
-			?.map((s) => s.trim())
-			.filter(Boolean)
-			.slice(0, 4) ?? [text.trim()];
+		const sentences = speechChunks(text);
 
 		for (const s of sentences) {
 			this.speakQueue.push({ agentId, voiceId, pos, text: s, rate: opts?.rate, pitch: opts?.pitch });

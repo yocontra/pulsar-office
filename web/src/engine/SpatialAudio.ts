@@ -22,6 +22,8 @@ const FLOOR: Record<StepSurface, FloorSurface> = { carpet: "carpet", stone: "ter
 
 /** Direct sound to room sound. 1 would be the exact physical ratio, which is wetter than a close game mix wants. */
 const REVERB_TRIM = 0.6;
+/** Room on a voice. Carpet, partitions and ceiling tile leave little: the words stay in front of it. */
+const VOICE_ROOM = 0.16;
 /** One-shot voices at the same time. The least important and oldest one gives way. */
 const MAX_VOICES = 28;
 /** The older one-shots give their wet part as a small number; this one means "as the room does it". */
@@ -81,6 +83,7 @@ function readStoredMuted(): boolean {
 }
 
 export class SpatialAudio {
+	private nextWhoosh = 0;
 	private readonly hurtAt = new Map<string, number>();
 	private ctx: BaseAudioContext | null = null;
 	private busSum: GainNode | null = null;
@@ -294,7 +297,7 @@ export class SpatialAudio {
 		if (!this.voices.canPlay(o.priority, now)) return;
 		const input = this.ctx.createGain(), pan = this.ctx.createStereoPanner(), send = this.ctx.createGain();
 		input.gain.value = o.gain; pan.pan.value = o.pan ?? 0;
-		send.gain.value = REVERB_TRIM * 1.6 * (o.wet ?? 1); // the shoes are 1.6 m below the ears
+		send.gain.value = REVERB_TRIM * 0.8 * (o.wet ?? 1); // the shoes are 1.6 m below the ears
 		input.connect(pan); pan.connect(this.mix.foley); input.connect(send); send.connect(this.mix.reverb.input);
 		if (!this.voices.add({ priority: o.priority, startedAt: now, endsAt: now + delay + buffer.duration / rate + 0.05, input, nodes: [input, pan, send] })) return;
 		const src = this.ctx.createBufferSource();
@@ -444,7 +447,7 @@ export class SpatialAudio {
 			gain.connect(panner);
 			panner.connect(this.mix!.voice);
 			const send = this.ctx.createGain();
-			send.gain.value = REVERB_TRIM * 1.8 * VOICE_LEVEL;
+			send.gain.value = VOICE_ROOM;
 			gain.connect(send);
 			send.connect(this.mix!.reverb.input);
 
@@ -492,7 +495,7 @@ export class SpatialAudio {
 		const t = this.ctx.currentTime, tau = snap ? 0.001 : 0.06;
 		ch.filter.frequency.setTargetAtTime(Math.min(OPEN_LOWPASS_HZ, lowpassHz), t, tau);
 		ch.gain.gain.setTargetAtTime(directGain, t, tau);
-		ch.send.gain.setTargetAtTime(REVERB_TRIM * 1.8 * VOICE_LEVEL * wet, t, tau);
+		ch.send.gain.setTargetAtTime(VOICE_ROOM * wet, t, tau);
 		this.moveChannel(ch, virtualPos, snap);
 	}
 
@@ -773,7 +776,11 @@ export class SpatialAudio {
 	/** Pneumatic tube launch whoosh with brass latch snap. */
 	playTubeWhoosh(pos: Vec3): void {
 		if (!this.ctx || !this.live) return;
-		const panner = this.makeSpot(pos, { ref: 2.0, max: 24, rolloff: 1.0, dur: 0.5, priority: 5 });
+		// Only for who stands at the pipe, and not again and again.
+		const L = this.listener;
+		if (this.ctx.currentTime < this.nextWhoosh || Math.hypot(pos.x - L.x, pos.z - L.z) > 4.5) return;
+		this.nextWhoosh = this.ctx.currentTime + 25;
+		const panner = this.makeSpot(pos, { ref: 1, max: 6, rolloff: 1.6, dur: 0.5, priority: 5 });
 		if (!panner) return;
 		const now = this.ctx.currentTime;
 		const latch = this.ctx.createOscillator();
@@ -792,11 +799,11 @@ export class SpatialAudio {
 		const bp = this.ctx.createBiquadFilter();
 		bp.type = "bandpass";
 		bp.frequency.setValueAtTime(280, now);
-		bp.frequency.exponentialRampToValueAtTime(1650, now + 0.22);
-		bp.frequency.exponentialRampToValueAtTime(420, now + 0.48);
+		bp.frequency.exponentialRampToValueAtTime(620, now + 0.22);
+		bp.frequency.exponentialRampToValueAtTime(300, now + 0.48);
 		bp.Q.value = 1.4;
 		const g = this.ctx.createGain();
-		g.gain.value = 0.24;
+		g.gain.value = 0.1;
 		src.connect(bp);
 		bp.connect(g);
 		g.connect(panner);
