@@ -8,12 +8,14 @@ inharmonic modal resonances, saturated air/blast bodies, and subtle office room 
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import wave
 
 import numpy as np
 
 SR = 48_000
+ONLY = sys.argv[1:]  # name prefixes; no argument makes all files
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT_DIR = os.path.join(ROOT, "web", "public", "sfx")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -133,6 +135,8 @@ def trim_and_normalize(x: np.ndarray, target_db: float = -1.2, fade_ms: float = 
 
 
 def write_mp3(name: str, samples: np.ndarray, target_db: float = -1.2) -> None:
+    if ONLY and not any(name.startswith(o) for o in ONLY):
+        return
     y = trim_and_normalize(samples, target_db=target_db)
     pcm = (y * 32767.0).astype(np.int16)
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
@@ -154,10 +158,14 @@ def write_mp3(name: str, samples: np.ndarray, target_db: float = -1.2) -> None:
 
 
 def modal_wood(t: np.ndarray, modes, jitter: float = 1.0) -> np.ndarray:
+    """Each listed mode is a group of close, unequal partials, as in a real irregular body. One sine per mode is heard as a note."""
+    rng = np.random.default_rng(int(modes[0][0] * 7 + jitter * 1000))
     sig = np.zeros_like(t)
     for freq, amp, decay in modes:
-        sig += amp * np.sin(2.0 * math.pi * freq * jitter * t) * np.exp(-t / decay)
-    return sig
+        for _ in range(9):
+            f = freq * jitter * 2.0 ** rng.uniform(-0.42, 0.42)
+            sig += amp * rng.uniform(0.2, 0.62) * np.sin(2.0 * math.pi * f * t + rng.uniform(0, 6.28)) * np.exp(-t / (decay * rng.uniform(0.35, 1.0)))
+    return sig * np.minimum(1.0, t / 0.0002)
 
 
 def build_all() -> None:

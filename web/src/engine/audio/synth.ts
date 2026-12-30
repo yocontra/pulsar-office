@@ -171,7 +171,7 @@ export function* airLoopSteps(sr: number): Generator<void, Float32Array> {
 		b0 = 0.99765 * b0 + w * 0.099046; b1 = 0.963 * b1 + w * 0.2965164; b2 = 0.57 * b2 + w * 1.0526913;
 		const p = (b0 + b1 + b2 + w * 0.1848) * 0.2;
 		r0 += k * (p - r0); r1 += k * (r0 - r1);
-		out[i] = p * 0.8 + r1 * 1.4;
+		out[i] = p * 0.8 + r1 * 0.9;
 		if (i % (sr >> 1) === 0) yield;
 	}
 	const looped = loopable(out, n);

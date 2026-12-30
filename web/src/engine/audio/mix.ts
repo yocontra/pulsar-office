@@ -107,7 +107,7 @@ export class SampleLibrary {
 }
 
 /** A quiet office at night: about 20 dB below a voice at 1.5 m. */
-const BEDS_LEVEL = 0.36;
+const BEDS_LEVEL = 0.3;
 export const VOICE_LEVEL = 0.8;
 const FADE_SEC = 0.4;
 const curve = (up: boolean) => Float32Array.from({ length: 33 }, (_, i) => (up ? Math.sin : Math.cos)((i / 32) * Math.PI * 0.5)) as Float32Array<ArrayBuffer>;
