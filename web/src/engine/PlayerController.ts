@@ -32,9 +32,12 @@ export interface PlayerStepEvent extends StepEvent {
 }
 
 const GRAVITY = 14.5;
-const JUMP_SPEED = 4.6;
+/** A standing jump lifts the eye 0.45 m. */
+const JUMP_SPEED = Math.sqrt(2 * 14.5 * 0.45);
+/** The knees take the same visible load as from the higher jump that the landing was tuned for. */
+const LAND_WEIGHT = 1.27;
 /** Head height above the eye line that still clears the corridor ceiling. */
-const MAX_JUMP = 0.82;
+const MAX_JUMP = 0.5;
 const CROUCH_DROP = 0.62;
 
 export class PlayerController {
@@ -452,7 +455,7 @@ export class PlayerController {
 				this.groundTime = 0;
 				// Absorbing the fall costs a stride: about a quarter of the speed.
 				this.velocity.multiplyScalar(0.74);
-				this.head.land(impact);
+				this.head.land(impact * LAND_WEIGHT);
 				this.audio.playLand(floorSurfaceAt(layout, b.x, b.z), impact);
 			}
 		}
@@ -510,11 +513,11 @@ export class PlayerController {
 	}
 
 	private applyCamera(): void {
-		const h = this.head;
+		const h = this.head, ahead = h.ahead + playerMotion.lunge;
 		this.camera.position.set(
-			this.pos.x + Math.cos(this.yaw) * h.right - Math.sin(this.yaw) * h.ahead,
+			this.pos.x + Math.cos(this.yaw) * h.right - Math.sin(this.yaw) * ahead,
 			this.pos.y + h.up,
-			this.pos.z - Math.sin(this.yaw) * h.right - Math.cos(this.yaw) * h.ahead,
+			this.pos.z - Math.sin(this.yaw) * h.right - Math.cos(this.yaw) * ahead,
 		);
 		// Look input is used as it is; everything else is a small offset on top.
 		this.euler.set(
