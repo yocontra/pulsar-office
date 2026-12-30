@@ -10,6 +10,8 @@ export interface GiBox {
 	/** Emitted radiance. Boxes with a lightId can change at runtime. */
 	emit?: Rgb;
 	lightId?: string;
+	/** Downward ceiling panel: sampled directly by the baker. */
+	panel?: boolean;
 }
 
 export interface GiZone {
@@ -93,7 +95,7 @@ export function buildGiScene(layout: FloorLayout): GiScene {
 				const halfZ = sz * 0.43;
 				const lightId = `${id}/${ix}-${iz}`;
 				panels.push({ lightId, zoneId: id, x, y: ceilingY, z, halfX, halfZ, radiance });
-				box(x - halfX, ceilingY, z - halfZ, x + halfX, ceilingY + 0.02, z + halfZ, GI_ALBEDO.white, { emit: radiance, lightId });
+				box(x - halfX, ceilingY, z - halfZ, x + halfX, ceilingY + 0.02, z + halfZ, GI_ALBEDO.white, { emit: radiance, lightId, panel: true });
 			}
 		}
 	};

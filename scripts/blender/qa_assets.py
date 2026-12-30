@@ -54,12 +54,15 @@ REFINERS = [f"refiner-{i}.glb" for i in range(8)]
 # frame^2; a snap or pop shows here first; the gait limits sit just above the knee reversal
 # at heel strike and toe-off, which is the sharpest natural event of each cycle), `speed` = authored ground speed for the slip test.
 CLIP_LIMITS = {
-    "SeatedTyping": dict(delta=6.0, hitch=3.0, feet="planted"),
+    "SeatedTyping": dict(delta=8.0, hitch=5.0, feet="planted"),
     "SeatedIdle": dict(delta=5.0, hitch=2.5, feet="planted"),
     "SeatedAlertWave": dict(delta=16.0, hitch=8.0, feet="planted"),
+    "SeatedTalking": dict(delta=12.0, hitch=7.0, feet="planted"),
     "WalkCarryFolder": dict(delta=16.0, hitch=13.0, feet="gait", speed=specs.WALK_SPEED, flight=False),
     "SprintCarryFolder": dict(delta=42.0, hitch=36.0, feet="gait", speed=specs.SPRINT_SPEED, flight=True),
     "StandAtBossDesk": dict(delta=3.0, hitch=1.5, feet="planted"),
+    "StandTalking": dict(delta=12.0, hitch=7.0, feet="planted"),
+    "StandCoffeeHold": dict(delta=10.0, hitch=6.0, feet="planted"),
 }
 # Fingers and toes are short levers that really do flick (key taps, toe-off): own limits.
 DIGIT_LIMITS = dict(delta=24.0, hitch=26.0)

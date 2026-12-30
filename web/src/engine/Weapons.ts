@@ -247,6 +247,20 @@ export class WeaponSystem {
 	private reloading = false;
 	private reloadTimer = 0;
 	private readonly reloadDuration = 1.20;
+	// Critically-damped spring-damper state for organic first-person hand inertia
+	private lagX = 0;
+	private lagY = 0;
+	private lagVx = 0;
+	private lagVy = 0;
+	private rollLag = 0;
+	private rollLagV = 0;
+	private vertLag = 0;
+	private vertLagV = 0;
+	private prevVerticalVel = 0;
+	private armLPos = new THREE.Vector3(...ARM_POSE_UNARMED.lPos);
+	private armLRot = new THREE.Vector3(...ARM_POSE_UNARMED.lRot);
+	private armRPos = new THREE.Vector3(...ARM_POSE_UNARMED.rPos);
+	private armRRot = new THREE.Vector3(...ARM_POSE_UNARMED.rRot);
 	private particles: BurstParticle[] = [];
 	private tracers: ShotTracer[] = [];
 	private disposables: Array<{ dispose: () => void }> = [];
@@ -710,7 +724,19 @@ export class WeaponSystem {
 		}
 	}
 
-	update(dt: number, elapsed: number, moveSpeed: number, bobPhase?: number): void {
+	update(
+		dt: number,
+		elapsed: number,
+		moveSpeed: number,
+		bobPhase?: number,
+		motion?: {
+			yawDelta?: number;
+			pitchDelta?: number;
+			strafeInput?: number;
+			verticalVel?: number;
+			isSprinting?: boolean;
+		},
+	): void {
 		if (this.cooldown > 0) this.cooldown = Math.max(0, this.cooldown - dt);
 		if (this.charging) this.chargeTime = Math.min(1.0, this.chargeTime + dt);
 		if (this.interactTimer > 0) this.interactTimer = Math.max(0, this.interactTimer - dt);
@@ -727,15 +753,48 @@ export class WeaponSystem {
 		if (this.equipProgress < 1) {
 			this.equipProgress = Math.min(1, this.equipProgress + dt * 4.5);
 		}
-		const drawDrop = (1 - this.equipProgress * this.equipProgress) * -0.24;
+		const easeOut = (t: number) => 1 - (1 - t) * (1 - t) * (1 - t);
+		const drawDrop = (1 - easeOut(this.equipProgress)) * -0.24;
 		const targetAds = this.aiming && this.equipped ? 1 : 0;
-		this.adsBlend += (targetAds - this.adsBlend) * Math.min(1, dt * 14);
+		this.adsBlend += (targetAds - this.adsBlend) * (1 - Math.exp(-dt * 15));
 
+		// Critically-damped spring-damper hand lag driven by look turns, strafe tilt & jump/landing impulse
+		const safeDt = Math.max(0.001, Math.min(0.05, dt));
+		const yawVel = THREE.MathUtils.clamp((motion?.yawDelta ?? 0) / safeDt, -7.5, 7.5);
+		const pitchVel = THREE.MathUtils.clamp((motion?.pitchDelta ?? 0) / safeDt, -6.0, 6.0);
+		const dampScale = 1 - this.adsBlend * 0.72;
+		const targetLagX = THREE.MathUtils.clamp(yawVel * 0.011, -0.055, 0.055) * dampScale;
+		const targetLagY = THREE.MathUtils.clamp(-pitchVel * 0.009, -0.042, 0.042) * dampScale;
+		const spring = (x: number, v: number, target: number, omega: number): [number, number] => {
+			const acc = omega * omega * (target - x) - 2 * omega * v;
+			const nv = v + acc * safeDt;
+			return [x + nv * safeDt, nv];
+		};
+		[this.lagX, this.lagVx] = spring(this.lagX, this.lagVx, targetLagX, 16.5);
+		[this.lagY, this.lagVy] = spring(this.lagY, this.lagVy, targetLagY, 16.5);
+
+		const strafeTarget = -THREE.MathUtils.clamp(motion?.strafeInput ?? 0, -1, 1) * 0.055 * dampScale;
+		[this.rollLag, this.rollLagV] = spring(this.rollLag, this.rollLagV, strafeTarget, 12.0);
+
+		const vVel = motion?.verticalVel ?? 0;
+		// Detect landing impact (negative vertical velocity snapping back to 0)
+		if (this.prevVerticalVel < -1.2 && Math.abs(vVel) < 0.05) {
+			this.vertLagV -= THREE.MathUtils.clamp(Math.abs(this.prevVerticalVel) * 0.095, 0.12, 0.42);
+		}
+		this.prevVerticalVel = vVel;
+		const targetVert = THREE.MathUtils.clamp(-vVel * 0.0065, -0.026, 0.022) * dampScale;
+		[this.vertLag, this.vertLagV] = spring(this.vertLag, this.vertLagV, targetVert, 13.5);
+
+		const sprinting = Boolean(motion?.isSprinting) && moveSpeed > 3.8 && this.adsBlend < 0.3 && !this.reloading && this.attackTimer <= 0;
 		const bobScale = 1 - this.adsBlend * 0.78;
 		const bobAmt = Math.min(1, moveSpeed / 3.2) * bobScale;
 		const walkT = bobPhase ?? elapsed * 8.2;
-		const swayX = (Math.sin(elapsed * 1.4) * 0.004 + Math.cos(walkT * 0.5) * 0.011 * bobAmt) * bobScale;
-		const swayY = (Math.cos(elapsed * 2.8) * 0.003 + Math.sin(walkT) * 0.010 * bobAmt) * bobScale;
+		const sprintLift = sprinting ? -0.022 : 0;
+		const sprintTiltZ = sprinting ? 0.14 : 0;
+		const breathY = Math.sin(elapsed * 1.95) * 0.0038 * bobScale;
+		const breathX = Math.cos(elapsed * 0.98) * 0.0022 * bobScale;
+		const swayX = (breathX + Math.cos(walkT * 0.5) * (sprinting ? 0.017 : 0.010) * bobAmt) * bobScale + this.lagX;
+		const swayY = (breathY + Math.sin(walkT) * (sprinting ? 0.014 : 0.0085) * bobAmt) * bobScale + this.lagY + this.vertLag + sprintLift;
 
 		let p = 0;
 		if (this.attackTimer > 0) {
@@ -744,8 +803,10 @@ export class WeaponSystem {
 		}
 		const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 		const charge = this.charging ? this.getChargeRatio() : 0;
+		const chargeTremor = charge > 0.35 ? Math.sin(elapsed * 46) * (charge - 0.35) * 0.008 : 0;
 
 		let wpOffX = 0, wpOffY = 0, wpOffZ = 0, wpRx = 0, wpRy = 0, wpRz = 0;
+		const rProg = this.reloading && this.equipped === "gun" ? 1 - this.reloadTimer / this.reloadDuration : 0;
 
 		if (this.equipped === "bat") {
 			const base = VIEW_POSE.bat;
@@ -770,7 +831,7 @@ export class WeaponSystem {
 				wpOffX = -0.38 * hMult * ease; wpOffY = -0.02 * ease; wpOffZ = -0.18 * ease;
 				wpRx = 0.78 * hMult * ease; wpRy = 1.24 * hMult * ease; wpRz = 1.36 * hMult * ease;
 			} else if (charge > 0) {
-				wpOffX = charge * 0.16; wpOffY = charge * 0.08;
+				wpOffX = charge * 0.16 + chargeTremor; wpOffY = charge * 0.08 + chargeTremor * 0.6;
 				wpRx = -charge * 0.36; wpRy = -charge * 0.48; wpRz = -charge * 0.42;
 			}
 			this.models.bat.position.set(
@@ -780,8 +841,8 @@ export class WeaponSystem {
 			);
 			this.models.bat.rotation.set(
 				lerp(base.rot[0], ads.rot[0], this.adsBlend) + wpRx,
-				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy,
-				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz,
+				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy + this.lagX * 0.65,
+				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz + this.rollLag + sprintTiltZ,
 			);
 			const showTrail = p >= 0.22 && p <= 0.56;
 			this.swingTrail.visible = showTrail;
@@ -809,8 +870,8 @@ export class WeaponSystem {
 			);
 			this.models.saw.rotation.set(
 				lerp(base.rot[0], ads.rot[0], this.adsBlend) + wpRx,
-				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy,
-				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz,
+				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy + this.lagX * 0.55,
+				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz + this.rollLag + sprintTiltZ * 0.7,
 			);
 			const showTrail = p >= 0.18 && p <= 0.62;
 			this.swingTrail.visible = showTrail;
@@ -825,22 +886,21 @@ export class WeaponSystem {
 			const ads = ADS_POSE.gun;
 			const kick = Math.sin(Math.min(1, p * 2.0) * Math.PI);
 			// Staged reload motion: drop mag (0..0.4), insert (0.4..0.75), rack slide (0.75..1.0)
-			const rProg = this.reloading ? 1 - this.reloadTimer / this.reloadDuration : 0;
 			const relDrop = this.reloading ? Math.sin(Math.min(1, rProg * 1.15) * Math.PI) : 0;
 			const slideRack = rProg > 0.74 ? Math.sin(((rProg - 0.74) / 0.26) * Math.PI) : 0;
-			wpOffY = kick * 0.026 - relDrop * 0.16;
+			wpOffY = kick * 0.026 - relDrop * 0.13;
 			wpOffZ = kick * 0.085 + slideRack * 0.04;
-			wpRx = kick * 0.34 - relDrop * 0.62;
-			wpRy = relDrop * 0.34;
-			wpRz = kick * 0.04 - relDrop * 0.56;
+			wpRx = kick * 0.34 - relDrop * 0.48;
+			wpRy = relDrop * 0.38;
+			wpRz = kick * 0.04 - relDrop * 0.52;
 			const gx = lerp(base.pos[0], ads.pos[0], this.adsBlend) + swayX;
 			const gy = lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + wpOffY + drawDrop;
 			const gz = lerp(base.pos[2], ads.pos[2], this.adsBlend) + wpOffZ;
 			this.models.gun.position.set(gx, gy, gz);
 			this.models.gun.rotation.set(
 				lerp(base.rot[0], ads.rot[0], this.adsBlend) + wpRx,
-				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy,
-				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz,
+				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy + this.lagX * 0.7,
+				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz + this.rollLag + sprintTiltZ * 0.8,
 			);
 			this.muzzleStar.position.set(gx, gy + 0.048, gz - 0.25);
 			this.muzzleLight.position.set(gx, gy + 0.048, gz - 0.29);
@@ -848,7 +908,7 @@ export class WeaponSystem {
 			this.swingTrail.visible = false;
 		}
 
-		// Sync articulated first-person executive arms smoothly with active pose/action
+		// Sync articulated first-person executive arms with exponential pose blending + animated left-hand reload
 		if (this.leftArmPivot && this.rightArmPivot) {
 			const pose =
 				this.equipped === "bat"
@@ -860,26 +920,61 @@ export class WeaponSystem {
 							: ARM_POSE_UNARMED;
 			const reach = this.interactTimer > 0 ? Math.sin((1 - this.interactTimer / 0.48) * Math.PI) : 0;
 			const rFollow = this.equipped ? 0.58 : 1.0;
-			this.leftArmPivot.position.set(
-				pose.lPos[0] + swayX * 0.8 + (this.equipped === "bat" ? wpOffX * 0.45 : 0),
-				pose.lPos[1] + swayY * 0.8 + drawDrop * 0.7 + (this.equipped === "bat" ? wpOffY * 0.35 : 0),
-				pose.lPos[2] + (this.equipped === "bat" ? wpOffZ * 0.35 : 0),
+
+			// 3-stage left-hand pistol reload (rise to mag well -> seat mag -> rack slide)
+			let relLx = 0, relLy = 0, relLz = 0, relLRx = 0, relLRz = 0;
+			if (this.reloading && this.equipped === "gun") {
+				if (rProg < 0.35) {
+					const k = Math.sin((rProg / 0.35) * Math.PI * 0.5);
+					relLx = k * 0.44; relLy = k * 0.30; relLz = -k * 0.14;
+					relLRx = k * 0.26; relLRz = -k * 0.32;
+				} else if (rProg < 0.72) {
+					const k = Math.sin(((rProg - 0.35) / 0.37) * Math.PI);
+					relLx = 0.44; relLy = 0.30 + k * 0.08; relLz = -0.14 - k * 0.04;
+					relLRx = 0.26 + k * 0.10; relLRz = -0.32;
+				} else {
+					const k = 1 - (rProg - 0.72) / 0.28;
+					const rack = Math.sin((1 - k) * Math.PI);
+					relLx = 0.44 * k + rack * 0.02;
+					relLy = 0.36 * k + rack * 0.04;
+					relLz = -0.14 * k + rack * 0.09;
+					relLRx = 0.26 * k; relLRz = -0.32 * k;
+				}
+			}
+
+			const lWalkSwing = !this.equipped ? Math.sin(walkT * 0.5) * (sprinting ? 0.055 : 0.022) * bobAmt : 0;
+			const rWalkSwing = !this.equipped ? -lWalkSwing : 0;
+			const poseBlend = 1 - Math.exp(-safeDt * 14);
+
+			const tLx = pose.lPos[0] + swayX * 0.8 + (this.equipped === "bat" ? wpOffX * 0.45 : 0) + relLx;
+			const tLy = pose.lPos[1] + swayY * 0.8 + drawDrop * 0.7 + (this.equipped === "bat" ? wpOffY * 0.35 : 0) + relLy + lWalkSwing * 0.35;
+			const tLz = pose.lPos[2] + (this.equipped === "bat" ? wpOffZ * 0.35 : 0) + relLz - lWalkSwing;
+			this.armLPos.lerp({ x: tLx, y: tLy, z: tLz }, poseBlend);
+			this.armLRot.lerp(
+				{
+					x: pose.lRot[0] + wpRx * 0.28 + relLRx + lWalkSwing * 0.9,
+					y: pose.lRot[1] + wpRy * 0.22 + this.lagX * 0.5,
+					z: pose.lRot[2] + wpRz * 0.16 + this.rollLag * 0.8 + relLRz,
+				},
+				poseBlend,
 			);
-			this.leftArmPivot.rotation.set(
-				pose.lRot[0] + wpRx * 0.28,
-				pose.lRot[1] + wpRy * 0.22,
-				pose.lRot[2] + wpRz * 0.16,
+			this.leftArmPivot.position.copy(this.armLPos);
+			this.leftArmPivot.rotation.set(this.armLRot.x, this.armLRot.y, this.armLRot.z);
+
+			const tRx = pose.rPos[0] + swayX + wpOffX * rFollow;
+			const tRy = pose.rPos[1] + swayY + drawDrop * 0.8 + wpOffY * rFollow + reach * 0.08 + rWalkSwing * 0.35;
+			const tRz = pose.rPos[2] + wpOffZ * rFollow - reach * 0.18 - rWalkSwing;
+			this.armRPos.lerp({ x: tRx, y: tRy, z: tRz }, poseBlend);
+			this.armRRot.lerp(
+				{
+					x: pose.rRot[0] + wpRx * 0.42 + reach * 0.28 + rWalkSwing * 0.9,
+					y: pose.rRot[1] + wpRy * 0.32 - reach * 0.18 + this.lagX * 0.65,
+					z: pose.rRot[2] + wpRz * 0.22 + this.rollLag + sprintTiltZ * 0.5,
+				},
+				poseBlend,
 			);
-			this.rightArmPivot.position.set(
-				pose.rPos[0] + swayX + wpOffX * rFollow,
-				pose.rPos[1] + swayY + drawDrop * 0.8 + wpOffY * rFollow + reach * 0.08,
-				pose.rPos[2] + wpOffZ * rFollow - reach * 0.18,
-			);
-			this.rightArmPivot.rotation.set(
-				pose.rRot[0] + wpRx * 0.42 + reach * 0.28,
-				pose.rRot[1] + wpRy * 0.32 - reach * 0.18,
-				pose.rRot[2] + wpRz * 0.22,
-			);
+			this.rightArmPivot.position.copy(this.armRPos);
+			this.rightArmPivot.rotation.set(this.armRRot.x, this.armRRot.y, this.armRRot.z);
 		}
 
 		if (this.muzzleFlash > 0) {

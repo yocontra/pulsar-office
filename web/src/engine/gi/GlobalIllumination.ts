@@ -1,8 +1,11 @@
 import * as THREE from "three";
 import type { GiScene, Rgb } from "./GiScene.ts";
-import { BAKE_FRAG, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
+import { BAKE_FRAG, GI_CEILING_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;
+/** Bounce rays per texel in one batch, and the average total with the shadow rays to nearby panels. */
+const RAYS = 8;
+const RAYS_COST = 26;
 const MAX_TEXELS = 5_200_000;
 const BOX_ROW = 256;
 const INDEX_ROW = 1024;
@@ -16,6 +19,7 @@ const shared = {
 	uGiBoxes: { value: null as THREE.Texture | null },
 	uGiCells: { value: null as THREE.Texture | null },
 	uGiIndex: { value: null as THREE.Texture | null },
+	uGiLightCells: { value: null as THREE.Texture | null },
 	uGiCellInfo: { value: new THREE.Vector4() },
 	uGiVolume: { value: null as THREE.Texture | null },
 	uGiOrigin: { value: new THREE.Vector3() },
@@ -118,6 +122,22 @@ export class GlobalIllumination {
 			cellData[i * 2 + 1] = c.length;
 			flat.push(...c);
 		});
+		// Panels that can light each column, sorted by nothing: the shader applies the exact radius.
+		const lightCells = new Float32Array(cw * cd * 2);
+		const panelIdx = boxes.flatMap((b, i) => (b.panel ? [i] : []));
+		for (let z = 0; z < cd; z++) {
+			for (let x = 0; x < cw; x++) {
+				const start = flat.length;
+				for (const i of panelIdx) {
+					const b = boxes[i]!;
+					const dx = (b.min[0] + b.max[0]) / 2 - (ox + x + 0.5);
+					const dz = (b.min[2] + b.max[2]) / 2 - (oz + z + 0.5);
+					if (dx * dx + dz * dz < 8.25 * 8.25) flat.push(i);
+				}
+				lightCells[(z * cw + x) * 2] = start;
+				lightCells[(z * cw + x) * 2 + 1] = flat.length - start;
+			}
+		}
 		const idx = new Float32Array(INDEX_ROW * Math.max(1, Math.ceil(flat.length / INDEX_ROW)));
 		idx.set(flat);
 		const rows = Math.max(1, Math.ceil(boxes.length / BOX_ROW));
@@ -126,6 +146,7 @@ export class GlobalIllumination {
 			const o = i * 16;
 			data.set(b.min, o);
 			data.set(b.max, o + 4);
+			data[o + 3] = b.panel ? 1 : 0;
 			data.set(b.albedo, o + 8);
 			if (b.emit) data.set(b.emit, o + 12);
 			if (b.emit && b.lightId) {
@@ -138,6 +159,7 @@ export class GlobalIllumination {
 		this.boxTex = dataTexture(data, BOX_ROW * 4, rows, THREE.RGBAFormat);
 		shared.uGiBoxes.value = this.boxTex;
 		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGFormat);
+		shared.uGiLightCells.value = dataTexture(lightCells, cw, cd, THREE.RGFormat);
 		shared.uGiIndex.value = dataTexture(idx, INDEX_ROW, idx.length / INDEX_ROW, THREE.RedFormat);
 		shared.uGiCellInfo.value.set(ox, oz, cw, cd);
 
@@ -166,7 +188,7 @@ export class GlobalIllumination {
 			this.renderer.clear(true, false, false);
 		}
 		this.renderer.setRenderTarget(prev);
-		this.jobs = [{ region: this.fullRegion(), epochs: [32, 32, 32, 64, 256].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+		this.jobs = [{ region: this.fullRegion(), epochs: [64, 32, 32, 64, 256].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
 	}
 
 	/** Scales a light's emission. 0 is off. The surroundings are re-traced over the next frames. */
@@ -199,7 +221,7 @@ export class GlobalIllumination {
 		if (!this.accum || !this.display) return;
 		// A new change restarts only after the running quick pass, so a flickering light still converges.
 		if (this.dirty && (!this.jobs[0] || this.jobs[0].epoch >= 3)) {
-			this.jobs = [{ region: this.dirty, epochs: [16, 16, 16, 24, 128].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
+			this.jobs = [{ region: this.dirty, epochs: [16, 16, 16, 32, 192].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
 			this.dirty = null;
 		}
 		if (!this.jobs[0]) return;
@@ -214,11 +236,10 @@ export class GlobalIllumination {
 	}
 
 	private step(job: Job, budget: number): number {
-		const RAYS = 8;
 		const ep = job.epochs[job.epoch]!;
 		const tiles = shared.uGiDim.value.y * DIRS;
 		const area = (job.region.x1 - job.region.x0) * (job.region.z1 - job.region.z0);
-		const n = Math.min(tiles - job.tile, Math.max(1, Math.floor(budget / (area * RAYS))));
+		const n = Math.min(tiles - job.tile, Math.max(1, Math.floor(budget / (area * RAYS_COST))));
 		const u = this.bake.uniforms;
 		(u.uRegion!.value as THREE.Vector4).set(job.region.x0, job.region.z0, job.region.x1, job.region.z1);
 		u.uFirst!.value = job.batch * RAYS;
@@ -237,7 +258,7 @@ export class GlobalIllumination {
 				if (job.epoch >= job.epochs.length) this.jobs.shift();
 			}
 		}
-		return n * area * RAYS;
+		return n * area * RAYS_COST;
 	}
 
 	private draw(mat: THREE.RawShaderMaterial, target: THREE.WebGLRenderTarget, first: number, count: number): void {
@@ -260,6 +281,7 @@ export class GlobalIllumination {
 		shared.uGiBoxes.value?.dispose();
 		shared.uGiCells.value?.dispose();
 		shared.uGiIndex.value?.dispose();
+		shared.uGiLightCells.value?.dispose();
 		this.lights.clear();
 		this.jobs = [];
 		this.dirty = null;
@@ -276,6 +298,7 @@ export class GlobalIllumination {
 const PARS = /* glsl */ `
 uniform mat4 uGiCamWorld;
 ${GI_TRACE_GLSL}
+${GI_CEILING_GLSL}
 ${GI_VOLUME_GLSL}
 `;
 
@@ -294,7 +317,9 @@ const LIGHT = /* glsl */ `
 		GiHit h;
 		if ( giTrace( giP + giG * 0.012, giR, 45.0, h ) ) {
 			vec3 hp = giP + giR * h.t;
-			vec3 L = giEmission( h.box ) + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
+			float giCone = h.t * ( 0.003 + material.roughness * material.roughness * 1.4 );
+			vec3 giE = h.n.y < -0.5 && hp.y > 2.5 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
+			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
 			giSpec = mix( giSpec, L, giSharp );
 		}
 	}

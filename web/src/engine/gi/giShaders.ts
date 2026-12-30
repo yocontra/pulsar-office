@@ -41,8 +41,32 @@ bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 	}
 	return hit.box >= 0;
 }
+uniform highp sampler2D uGiLightCells; // offset, count of the panels near each column (indices live in uGiIndex)
+const float GI_NEAR = 7.5;
 vec3 giAlbedo(int b) { return texelFetch(uGiBoxes, ivec2((b & 255) * 4 + 2, b >> 8), 0).rgb; }
 vec3 giEmission(int b) { return texelFetch(uGiBoxes, ivec2((b & 255) * 4 + 3, b >> 8), 0).rgb; }
+`;
+
+/**
+ * Radiance of the ceiling around a reflected hit, box-filtered over the reflection cone.
+ * Gives clean, roughness-correct panel reflections from a single ray.
+ */
+export const GI_CEILING_GLSL = /* glsl */ `
+vec3 giCeilingGlow(vec3 hp, float width) {
+	ivec2 cell = ivec2(floor(hp.xz - uGiCellInfo.xy));
+	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(uGiCellInfo.zw)))) return vec3(0.0);
+	vec2 c = texelFetch(uGiLightCells, cell, 0).rg;
+	vec3 sum = vec3(0.0);
+	vec2 w = vec2(max(width, 0.004));
+	for (int i = 0; i < int(c.y); i++) {
+		int b = giIndexAt(int(c.x) + i);
+		ivec2 bt = ivec2((b & 255) * 4, b >> 8);
+		vec2 lo = texelFetch(uGiBoxes, bt, 0).xz, hi = texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz;
+		vec2 k = smoothstep(lo - w, lo + w, hp.xz) * (1.0 - smoothstep(hi - w, hi + w, hp.xz));
+		sum += giEmission(b) * k.x * k.y;
+	}
+	return sum;
+}
 `;
 
 /** Six-direction irradiance volume stored as a 2D atlas: columns are height slices, rows are +X -X +Y -Y +Z -Z. */
@@ -108,6 +132,27 @@ void main() {
 	vec3 N = vec3(equal(vec3(axis), vec3(0.0, 1.0, 2.0))) * sgn;
 	vec3 T = N.yzx, B = N.zxy;
 	vec3 sum = vec3(0.0);
+	// Nearby panels: one stratified shadow ray each. Smooth where random hits would leave blotches.
+	ivec2 cell = ivec2(floor(p.xz - uGiCellInfo.xy));
+	vec2 lc = texelFetch(uGiLightCells, cell, 0).rg;
+	vec2 lu = fract(vec2(0.7548776662, 0.5698402909) * float(uFirst / uRays + 1) + 0.5);
+	vec3 direct = vec3(0.0);
+	for (int i = 0; i < int(lc.y); i++) {
+		int b = giIndexAt(int(lc.x) + i);
+		vec3 e = giEmission(b);
+		if (e.r + e.g + e.b <= 0.0) continue;
+		ivec2 bt = ivec2((b & 255) * 4, b >> 8);
+		vec3 lo = texelFetch(uGiBoxes, bt, 0).xyz, hi = texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xyz;
+		if (distance((lo.xz + hi.xz) * 0.5, p.xz) > GI_NEAR) continue;
+		vec3 d = vec3(mix(lo.x, hi.x, lu.x), lo.y, mix(lo.z, hi.z, lu.y)) - p;
+		float d2 = dot(d, d), dist = sqrt(d2);
+		vec3 l = d / dist;
+		float c = dot(l, N);
+		if (c <= 0.0 || l.y <= 0.0) continue;
+		GiHit h;
+		if (giTrace(p, l, dist - 0.002, h) && h.box != b) continue;
+		direct += e * c * l.y * (hi.x - lo.x) * (hi.z - lo.z) / max(d2, 0.03);
+	}
 	for (int i = 0; i < uRays; i++) {
 		// R2 low-discrepancy sequence mapped to a cosine-weighted hemisphere
 		vec2 u = fract(vec2(0.7548776662, 0.5698402909) * float(uFirst + i + 1) + 0.5);
@@ -115,11 +160,15 @@ void main() {
 		vec3 rd = normalize(T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(max(1e-4, 1.0 - u.x)));
 		GiHit h;
 		if (giTrace(p, rd, 60.0, h)) {
-			sum += giEmission(h.box);
+			ivec2 bt = ivec2((h.box & 255) * 4, h.box >> 8);
+			vec2 lp = (texelFetch(uGiBoxes, bt, 0).xz + texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz) * 0.5;
+			// Panels within reach were already counted above. The rest (far panels, screens, signs) count here.
+			bool counted = h.n.y < -0.5 && texelFetch(uGiBoxes, bt, 0).w > 0.5 && distance(lp, p.xz) <= GI_NEAR;
+			if (!counted) sum += giEmission(h.box);
 			if (uBounce) sum += giAlbedo(h.box) * giIrradiance(p + rd * h.t, h.n, h.n) * 0.31830988618;
 		}
 	}
-	outColor = vec4(sum * (3.14159265359 / float(uRays)), 1.0);
+	outColor = vec4(direct + sum * (3.14159265359 / float(uRays)), 1.0);
 }
 `;
 
