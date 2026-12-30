@@ -147,7 +147,7 @@ const BODY: Record<Exclude<SurfaceKind, "carpetTile" | "perforated">, string> = 
 	// Vacuum marks: strokes 0.36 m wide lay the pile in opposite directions, so they show only through the view angle.
 	#ifdef SF_TILES
 	float lay = (turned * 2.0 - 1.0) * (1.0 - 0.7 * wear);
-	float nap = 1.0 + (lot - 0.5) * 0.07 + lay * (0.012 + 0.05 * (V.z * V.z - V.x * V.x));
+	float nap = 1.0 + (lot - 0.5) * 0.05 + lay * (0.008 + 0.03 * (V.z * V.z - V.x * V.x));
 	vec2 te = min(tf, 0.5 - tf);
 	float seam = 0.7 * max(sfLine(te.x, 0.0009, px), sfLine(te.y, 0.0009, px));
 	#else

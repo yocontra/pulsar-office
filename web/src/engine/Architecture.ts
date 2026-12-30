@@ -1625,15 +1625,17 @@ export function buildArchitecture(
 			map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 			normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
 			roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
-			roughness: 0.48,
-			metalness: 0.02,
+			color: 0xc9a68c, // oiled walnut: the one warm thing in a cool room
+			normalScale: new THREE.Vector2(0.3, 0.3),
+			roughness: 0.7,
+			metalness: 0,
 		});
 		disposables.push(walnutMat);
 		rd.traverse((obj) => {
 			if ((obj as THREE.Mesh).isMesh) {
 				const m = obj as THREE.Mesh;
 				// The dark-brass ToeKick keeps its Blender material.
-				if (m.name.includes("CounterTop")) {
+				if (m.name.includes("CounterTop") || m.name.includes("RecWhite")) {
 					m.material = walnutMat;
 				}
 			}
