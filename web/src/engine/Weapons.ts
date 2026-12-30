@@ -617,12 +617,7 @@ export class WeaponSystem {
 		if (this.sinceContact < 0.05 && this.equipped !== "gun" && !this.struck) this.stopOnTarget();
 	}
 
-	spawnPaperBurst(worldPos: THREE.Vector3, count = 6): void {
-		this.fx.paper(worldPos, count, 1.7, 2.3);
-	}
-
 	spawnSeveranceBurst(worldPos: THREE.Vector3): void {
-		this.fx.paper(worldPos, 14, 1.8, 2.9);
 		this.fx.sparks(worldPos, 16, 3);
 	}
 

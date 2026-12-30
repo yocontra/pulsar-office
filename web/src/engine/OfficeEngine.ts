@@ -96,7 +96,7 @@ export interface EngineStats {
 }
 
 const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "metal">> = {
-	mug: "ceramic", shard: "ceramic", paper: "paper", bin: "metal", stool: "metal", stapler: "metal", casing: "metal",
+	mug: "ceramic", shard: "ceramic", paper: "paper", leaf: "paper", bin: "metal", stool: "metal", stapler: "metal", casing: "metal",
 };
 const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
 
@@ -1234,6 +1234,7 @@ export class OfficeEngine {
 		const head = this.getAgentHeadPos(agentId);
 		if (!head) return;
 		this.weapons.spawnSeveranceBurst(new THREE.Vector3(head.x, head.y, head.z));
+		this.props?.scatterPages(head, 5);
 		this.audio.playSeveranceChime(head);
 	}
 
@@ -1401,7 +1402,7 @@ export class OfficeEngine {
 					this.hitStopTimer = res.ko ? 0.055 : heavy ? 0.048 : 0.036;
 				}
 				if (eq === "bat" || res.knockedDown || res.ko) {
-					this.weapons.spawnPaperBurst(bestHitPos, heavy ? 12 : eq === "bat" ? 8 : 5);
+					this.props?.scatterPages(bestHitPos, heavy ? 7 : eq === "bat" ? 5 : 3);
 					this.player.addCameraKick(heavy ? 0.055 : 0.036, (Math.random() - 0.5) * (heavy ? 0.06 : 0.04));
 				}
 				onCombatHit?.({

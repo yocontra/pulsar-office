@@ -3,7 +3,7 @@ import { clamp } from "./math.ts";
 import { playerMotion } from "./motion.ts";
 import { type HitSurface, raycastLayout } from "./raycast.ts";
 
-type Kind = "shell" | "spark" | "paper" | "chip" | "hole";
+type Kind = "shell" | "spark" | "chip" | "hole";
 interface Particle {
 	alive: boolean;
 	pos: THREE.Vector3;
@@ -78,7 +78,6 @@ export class EffectPools {
 		this.pools = {
 			shell: make(case9, new THREE.MeshStandardMaterial({ color: 0xd9b063, metalness: 1, roughness: 0.28, side: THREE.DoubleSide }), 24),
 			spark: make(new THREE.BoxGeometry(0.003, 0.003, 0.018), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.9, 1.1) }), 64),
-			paper: make(new THREE.PlaneGeometry(0.148, 0.21), new THREE.MeshStandardMaterial({ color: 0xf0eadb, roughness: 0.9, side: THREE.DoubleSide }), 48),
 			chip: make(new THREE.DodecahedronGeometry(0.0032).scale(1, 0.55, 1.3), new THREE.MeshStandardMaterial({ roughness: 0.9 }), 96),
 			hole: make(hole, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), 24),
 		};
@@ -156,14 +155,6 @@ export class EffectPools {
 		}
 	}
 
-	paper(pos: THREE.Vector3, n: number, speed: number, up: number): void {
-		for (let i = 0; i < n; i++) {
-			const p = this.spawn("paper", pos, rand(1.6, 2.4), 1), a = rand(0, Math.PI * 2), v = speed * rand(0.5, 1.2);
-			p.vel.set(Math.cos(a) * v, up * rand(0.7, 1.3), Math.sin(a) * v);
-			p.spin.set(rand(-5, 5), rand(-5, 5), rand(-5, 5));
-		}
-	}
-
 	puff(pos: THREE.Vector3, vel: THREE.Vector3, size: number, grow: number, max: number, alpha: number, color: number): void {
 		const p = this.puffs.find((x) => !x.alive) ?? this.puffs[0]!;
 		p.alive = true; p.life = 0; p.max = max; p.size = size; p.grow = grow; p.alpha = alpha; p.seed = Math.random();
@@ -233,14 +224,7 @@ export class EffectPools {
 				if (p.life >= p.max) { p.alive = false; pool.live--; this.m.makeScale(0, 0, 0); pool.mesh.setMatrixAt(i, this.m); continue; }
 				n = i + 1;
 				if (kind !== "hole" && !p.resting) {
-					if (kind === "paper") {
-						// A sheet falls slowly and glides along its own plane.
-						const drag = Math.exp(-2.1 * dt);
-						p.vel.multiplyScalar(drag);
-						p.vel.y -= 2.9 * dt;
-						this.v.set(1, 0, 0).applyQuaternion(p.rot);
-						p.vel.addScaledVector(this.v, Math.sin(p.life * 5 + i) * 1.1 * dt);
-					} else p.vel.y -= 9.81 * dt;
+					p.vel.y -= 9.81 * dt;
 					if (kind === "shell") this.bounceOffWalls(p, dt);
 					p.pos.addScaledVector(p.vel, dt);
 					const floor = kind === "shell" ? 0.005 : 0.004;
@@ -248,14 +232,13 @@ export class EffectPools {
 						if (kind === "shell") this.land(p, floor);
 						else {
 							p.pos.y = floor; p.vel.multiplyScalar(0.3); p.vel.y = 0; p.spin.set(0, 0, 0);
-							if (kind === "paper") { p.rot.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, i * 2.4)); p.resting = true; }
 						}
 					}
 					const w = p.spin.length();
 					if (w > 0.01) p.rot.multiply(this.q.setFromAxisAngle(this.v.copy(p.spin).divideScalar(w), w * dt));
 					if (kind === "spark" && p.vel.lengthSq() > 0.01) p.rot.setFromUnitVectors(Z, this.v.copy(p.vel).normalize());
 				}
-				const size = p.size * clamp((p.max - p.life) / (kind === "paper" ? 0.35 : kind === "hole" ? 2 : 0.12), 0, 1);
+				const size = p.size * clamp((p.max - p.life) / (kind === "hole" ? 2 : 0.12), 0, 1);
 				this.m.compose(p.pos, p.rot, this.s.set(size, size, size * p.stretch));
 				pool.mesh.setMatrixAt(i, this.m);
 			}
