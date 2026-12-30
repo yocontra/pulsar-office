@@ -7,7 +7,7 @@ import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView, s
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const [w, h] = arg("size", "3440x1440").split("x").map(Number) as [number, number];
-const PARTS: Array<[string, number]> = [["everything", 0], ["material order", 2048], ["2x multisampling", 8192], ["1 AO blur", 16384], ["- contact occlusion", 1], ["- reflections", 2], ["- AO pass", 8], ["- set dressing", 16], ["- people", 32], ["- room culling", 256], ["- multisampling", 512], ["+ full-res AO", 1024]];
+const PARTS: Array<[string, number]> = [["everything", 0], ["material order", 2048], ["4x multisampling", 8192], ["1 AO blur", 16384], ["- contact occlusion", 1], ["- reflections", 2], ["- AO pass", 8], ["- set dressing", 16], ["- people", 32], ["- room culling", 256], ["- multisampling", 512], ["+ full-res AO", 1024]];
 const side = serveWeb(resolve(arg("web", "dist/web")));
 const parts = arg("parts").split(",").filter(Boolean).map(Number);
 if (parts.length) PARTS.splice(0, PARTS.length, ...PARTS.filter(([, b]) => b === 0 || parts.includes(b)));

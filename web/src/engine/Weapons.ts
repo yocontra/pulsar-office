@@ -640,6 +640,11 @@ export class WeaponSystem {
 		return this.inventory.has(kind);
 	}
 
+	/** Something of the player is in view: a weapon, or a bare hand that reaches out. */
+	get inView(): boolean {
+		return this.equipped !== null || this.interactTimer > 0;
+	}
+
 	getEquipped(): WeaponKind | null {
 		return this.equipped;
 	}

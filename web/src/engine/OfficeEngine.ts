@@ -280,7 +280,7 @@ export class OfficeEngine {
 			multisampling: 0,
 		});
 		this.composer.addPass(new RenderPass(this.scene, this.camera));
-		this.setMsaa(4);
+		this.setMsaa(2);
 		this.renderer.setOpaqueSort(nearFirst);
 
 		try {
@@ -1570,7 +1570,7 @@ export class OfficeEngine {
 		this.gi?.setDisabled(bits);
 		this.cullingOff = Boolean(bits & 256);
 		this.renderer.setOpaqueSort(bits & 2048 ? (null as never) : nearFirst);
-		this.setMsaa(bits & 512 ? 0 : bits & 8192 ? 2 : 4);
+		this.setMsaa(bits & 512 ? 0 : bits & 8192 ? 4 : 2);
 		for (const p of this.composer.passes) {
 			if (!(p instanceof N8AOPostPass)) continue;
 			p.enabled = !(bits & 8);
@@ -1991,7 +1991,7 @@ export class OfficeEngine {
 			this.readyBy = null;
 			this.callbacks.onReady();
 		}
-		if (this.weaponPass) this.weaponPass.enabled = !this.overviewActive;
+		if (this.weaponPass) this.weaponPass.enabled = !this.overviewActive && this.weapons.inView;
 		this.composer.render(dt);
 		this.lastDrawCalls = this.renderer.info.render.calls;
 		this.lastTriangles = this.renderer.info.render.triangles;
