@@ -62,7 +62,7 @@ const CLIP_NAMES = Object.keys(CHARACTER_CLIPS.clips) as CharacterClipName[];
 const CLIP_FADE: Record<MotionName, number> = {
 	WalkFree: 0.3,
 	SprintFree: 0.3,
-	SeatedTyping: 0.35,
+	SeatedTyping: 0.5,
 	SeatedIdle: 0.45,
 	SeatedAlertWave: 0.28,
 	SeatedTalking: 0.28,
@@ -75,7 +75,7 @@ const CLIP_FADE: Record<MotionName, number> = {
 /** Seat offset of the procedural fallback pose (the baked seated clips lower the hips themselves). */
 const FALLBACK_SEAT_OFFSET = new THREE.Vector3(0, -0.37, 0.04);
 /** Time to slide from the stand position onto the chair when a sprint ends. */
-const SIT_SLIDE_SECONDS = 0.32;
+const SIT_SLIDE_SECONDS = 0.6;
 const WOUND_BONE: Record<RagdollHitZone, string> = {
 	head: "Bip01 Head", chest: "Bip01 Spine2", stomach: "Bip01 Spine1", lShoulder: "Bip01 L UpperArm", rShoulder: "Bip01 R UpperArm", lLeg: "Bip01 L Thigh", rLeg: "Bip01 R Thigh",
 };
@@ -2090,7 +2090,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	};
 
 	/** Seat the carried folder in the hands, riding the chest rotation of the playing clip. */
-	const placeFolderFromBones = (actor: AgentActor, clip: "WalkCarryFolder" | "SprintCarryFolder") => {
+	const tiltAxis = new THREE.Vector3(1, 0, 0);
+	const tmpHoldTurn = new THREE.Quaternion();
+	const tmpHandTurn = new THREE.Quaternion();
+	let folderTilt = 0;
+	const placeFolderFromBones = (actor: AgentActor, clip: "WalkCarryFolder" | "SprintCarryFolder", tilt = 0) => {
 		const chest = getBone(actor.bones, "Bip01 Spine2");
 		const lHand = getBone(actor.bones, "Bip01 L Hand");
 		const rHand = getBone(actor.bones, "Bip01 R Hand");
@@ -2102,6 +2106,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		tmpQuat.multiply(tmpQuatB).multiply(actor.chestRestInv);
 		tmpQuatB.set(spec.quaternion[0], spec.quaternion[1], spec.quaternion[2], spec.quaternion[3]);
 		actor.folderMesh.quaternion.copy(tmpQuat).multiply(tmpQuatB);
+		if (tilt) actor.folderMesh.quaternion.premultiply(tmpQuat.setFromAxisAngle(tiltAxis, tilt));
 
 		actor.root.worldToLocal(rHand.bone.getWorldPosition(tmpHandR));
 		if (spec.mode === "hands") {
@@ -2871,7 +2876,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 				if (clipDriven && actor.mixer) {
 					// The baked clips carry the hips (seat height, stride bob) themselves
-					actor.modelRoot.position.set(0, 0, 0);
+					// A half step toward the desk brings the folder over its edge.
+					actor.modelRoot.position.set(0, 0, 0.2 * handoffBow * handoffBow * (3 - 2 * handoffBow));
 					actor.modelRoot.rotation.set(actor.leanPitch, 0, actor.leanRoll);
 					const action = actor.actions[desired]!;
 					const gait = desired === walk ? actor.pace.walk : desired === run ? actor.pace.run : 0;
@@ -2916,7 +2922,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						const poseDt = dt * stride;
 						const near = dist < 14;
 						bodyInput.dt = poseDt;
-						bodyInput.seated = (isSeated && !turning) || isInMeeting;
+						// Until the hips are on the chair the legs carry the body: planted feet, real steps.
+						bodyInput.seated = (isSeated && actor.sitSlide <= 0) || isInMeeting;
 						bodyInput.moving = isMoving && speed > 0;
 						bodyInput.sprinting = desired === run;
 						bodyInput.swing = !actor.actions.WalkFree;
@@ -2924,7 +2931,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						bodyInput.holdHands = bodyInput.seated && !actor.waving;
 						bodyInput.typing = bodyInput.seated && desired === "SeatedTyping";
 						bodyInput.keyTop = isSeated ? undefined : LAPTOP_TIP_Y;
-						bodyInput.near = near && (turning || actor.sitSlide <= 0);
+						bodyInput.near = near;
 						bodyInput.cup = actor.mugMesh.visible;
 						bodyInput.sip = actor.sipTimer > 0 ? Math.sin(Math.PI * Math.min(1, (2.2 - actor.sipTimer) / 2.2)) : 0;
 						if (near) actor.body?.begin(bodyInput, actor.root, actor.modelRoot);
@@ -2972,7 +2979,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							const sp1Pitch =
 								(isListeningToPlayer && talkAmp <= 0.04 ? -0.05 : 0) +
 								actor.thinkBlend * -0.10 +
-								handoffBow * 0.16 +
+								handoffBow * 0.3 +
 								(actor.body?.posture.x ?? 0) +
 								(actor.hitPitch + actor.hurt * 0.3) * 0.6;
 							const sp1Yaw = actor.thinkBlend * 0.04 + (actor.body?.posture.y ?? 0) + actor.hitYaw * 0.6;
@@ -2984,7 +2991,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						}
 						if (actor.spine2Clean) {
 							const sp2Yaw = talkingToPlayer && isSeated ? Math.max(-0.26, Math.min(0.26, normalizeAngle(lookAngle - actor.currentYaw) * 0.28)) : 0;
-							const sp2Pitch = -breath * breathAmp + handoffBow * 0.10 + (actor.hitPitch + actor.hurt * 0.3) * 0.4;
+							const sp2Pitch = -breath * breathAmp + handoffBow * 0.16 + (actor.hitPitch + actor.hurt * 0.3) * 0.4;
 							tmpEuler.set(sp2Pitch, sp2Yaw, breath * 0.006 + actor.hitRoll * 0.4, "YXZ");
 							addModelSpaceOffset(actor.spine2Clean.bone, tmpQuat, tmpQuatB.setFromEuler(tmpEuler));
 						}
@@ -3000,6 +3007,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						if (head) actor.headPos.setFromMatrixPosition(head.bone.matrixWorld);
 						if (near && actor.body) {
 							bodyInput.breath = breath;
+							folderTilt = 0;
 							const clutch = actor.hurt > 0.2 && !bodyInput.typing && !actor.waving && !actor.carryFolder && !actor.mugMesh.visible;
 							const wound = clutch ? getBone(actor.bones, WOUND_BONE[actor.woundZone]) : null;
 							if (wound) {
@@ -3016,10 +3024,16 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 								// Both hands keep the folder and lay it on the desk.
 								const u = Math.min(1, (1 - actor.handoffTimer / 1.15) / 0.42);
 								const e = u * u * (3 - 2 * u);
+								folderTilt = 1.45 * e;
+								const midY = (actor.folderHold[0].y + actor.folderHold[1].y) / 2;
+								const midZ = (actor.folderHold[0].z + actor.folderHold[1].z) / 2;
+								tmpHoldTurn.setFromAxisAngle(tiltAxis, folderTilt);
 								for (const side of [0, 1] as const) {
 									const from = actor.folderHold[side];
-									tmpVec.set(from.x, from.y + (0.86 - from.y) * e, from.z + 0.2 * e);
-									actor.body.hold(side, tmpVec, actor.folderTurn[side], true);
+									tmpVec.set(from.x, from.y - midY, from.z - midZ).applyQuaternion(tmpHoldTurn);
+									tmpVec.y += midY + (0.845 - midY) * e;
+									tmpVec.z += midZ + (0.57 - midZ) * e;
+									actor.body.hold(side, tmpVec, tmpHandTurn.copy(tmpHoldTurn).multiply(actor.folderTurn[side]), true);
 								}
 							} else for (const side of [0, 1] as const) actor.body.hold(side, wound && side === woundHand ? tmpVec : null);
 							actor.body.finish(bodyInput, actor.root, actor.modelRoot);
@@ -3048,6 +3062,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 							actor.folderMesh.visible = placeFolderFromBones(
 								actor,
 								desired === run ? "SprintCarryFolder" : "WalkCarryFolder",
+								folderTilt,
 							);
 						} else {
 							actor.folderMesh.visible = false;

@@ -282,7 +282,7 @@ export class BodyRig {
 
 	private holdHands(dt: number, root: THREE.Object3D): void {
 		for (const arm of this.arms) {
-			arm.holdK = arm.holding ? Math.min(1, arm.holdK + dt / 0.3) : Math.max(0, arm.holdK - dt / 0.4);
+			arm.holdK = arm.holding ? Math.min(1, arm.holdK + dt / 0.3) : Math.max(0, arm.holdK - dt / 0.7);
 			if (arm.holdK <= 0) continue;
 			const k = arm.holdK * arm.holdK * (3 - 2 * arm.holdK);
 			const hand = arm.limb.c;
