@@ -11,13 +11,13 @@ export type PlaySpot = (key: SampleKey, pos: Vec3, opts: { gain: number; ref: nu
 
 /** Supply air per room: the duct (level, low-pass) and the grille (level, band). High ceilings hiss bright, carpet wings are dull. */
 const AIR: Record<SpaceKind, readonly [duct: number, ductHz: number, hiss: number, hissLo: number, hissHi: number]> = {
-	lobby: [0.17, 900, 0.5, 2100, 12000],
-	hall: [0.2, 1250, 0.36, 1500, 7600],
-	wing: [0.14, 800, 0.3, 1700, 6800],
-	conf: [0.11, 1300, 0.26, 1500, 6000],
-	coffee: [0.13, 800, 0.4, 2300, 10500],
-	weapons: [0.15, 420, 0.34, 2700, 11500],
-	boss: [0.08, 460, 0.2, 1400, 5200],
+	lobby: [0.2, 900, 0.22, 2100, 12000],
+	hall: [0.2, 1250, 0.17, 1500, 7600],
+	wing: [0.14, 800, 0.15, 1700, 6800],
+	conf: [0.11, 1300, 0.13, 1500, 6000],
+	coffee: [0.13, 800, 0.19, 2300, 10500],
+	weapons: [0.15, 420, 0.17, 2700, 11500],
+	boss: [0.08, 460, 0.1, 1400, 5200],
 };
 /** What stays when the mains are off: the ground outside, at the edge of hearing. */
 const DEAD_AIR = 0.004;
