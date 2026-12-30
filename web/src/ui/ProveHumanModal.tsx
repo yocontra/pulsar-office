@@ -33,21 +33,24 @@ export function ProveHumanModal({ reason, verified, onSuccess, onClose }: ProveH
 
 	return (
 		<div className="modal-backdrop" onClick={onClose}>
-			<div className="modal-panel" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
-				<div className="modal-header">
-					<div>
-						<div className="modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-							<ShieldCheck size={16} color={verified ? "#5ef2c2" : "#ffbe5c"} />
+			<div className="lumon-panel" style={{ width: "min(460px, 92vw)" }} onClick={(e) => e.stopPropagation()}>
+				<div className="lumon-panel-head">
+					<div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+						<span className="lumon-panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+							<ShieldCheck size={15} color={verified ? "#5ef2c2" : "#ffbe5c"} />
 							<span>{verified ? "HUMAN VERIFIED" : "VERIFY HUMAN IDENTITY"}</span>
-						</div>
-						<div className="modal-sub">PASSKEY · TOUCH ID / FACE ID</div>
+						</span>
+						<span style={{ fontFamily: "var(--font-mono)", fontSize: 10, letterSpacing: "0.1em", color: "var(--lumon-muted)" }}>
+							PASSKEY · TOUCH ID / FACE ID
+						</span>
 					</div>
-					<button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-						<X size={16} />
+					<button type="button" className="lumon-btn is-ghost" style={{ padding: "6px 10px", whiteSpace: "nowrap" }} onClick={onClose} aria-label="Close">
+						<X size={13} style={{ verticalAlign: -2, marginRight: 3 }} />
+						ESC
 					</button>
 				</div>
 
-				<div style={{ padding: 18, display: "flex", flexDirection: "column", gap: 14 }}>
+				<div className="lumon-panel-body" style={{ gap: 14 }}>
 					<div style={{ fontSize: 13, lineHeight: 1.5, color: "#d8eee6" }}>
 						{reason}
 					</div>
@@ -60,12 +63,12 @@ export function ProveHumanModal({ reason, verified, onSuccess, onClose }: ProveH
 						</div>
 					)}
 					<div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-						<button type="button" className="hud-key-btn" onClick={onClose} disabled={busy}>
+						<button type="button" className="lumon-btn is-ghost" onClick={onClose} disabled={busy}>
 							CANCEL
 						</button>
 						<button
 							type="button"
-							className="hud-key-btn is-approve"
+							className="lumon-btn is-approve"
 							onClick={() => void runVerify()}
 							disabled={busy}
 						>

@@ -286,10 +286,10 @@ def slotted_head(name, material, radius, slot_deg, loc, dome=0.0006, height=0.00
 # ----------------------------------------------------------------------------- build
 def build():
     # Matte slate (Cerakote-like): mostly dielectric so the form reads against the dark rack board.
-    slate = mesh.mat("GunSlate", mesh.srgb(0x3D474E), rough=0.6, metal=0.35)
-    chrome = mesh.mat("GunChrome", mesh.srgb(0xBFC7CA), rough=0.2, metal=1.0)
-    brass = mesh.mat("GunBrass", mesh.srgb(0xC9A65A), rough=0.28, metal=1.0)
-    walnut = mesh.mat("GunWalnut", mesh.srgb(0x5C361D), rough=0.55)
+    slate = mesh.pbr_mat("GunSlate", "metal", tint=mesh.srgb(0x2D353B), rough=0.44, metal=0.68, normal_strength=0.28, max_size=256)
+    chrome = mesh.pbr_mat("GunChrome", "metal", tint=mesh.srgb(0xBFC7CA), rough=0.20, metal=1.0, normal_strength=0.20, max_size=256)
+    brass = mesh.pbr_mat("GunBrass", "metal", tint=mesh.srgb(0xC9A65A), rough=0.26, metal=1.0, normal_strength=0.22, max_size=256)
+    walnut = mesh.pbr_mat("GunWalnut", "walnut", tint=mesh.srgb(0x4F2D18), rough=0.46, coat=0.12, normal_strength=0.42, max_size=256)
     emerald = mesh.srgb(0x5EF2C2)
     sight = mesh.mat("GunSight", emerald, rough=0.2, emission=emerald, strength=2.2)
 

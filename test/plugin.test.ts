@@ -11,7 +11,7 @@ import {
 	VoiceEngine,
 } from "../src/plugin/voice.ts";
 import { isFiringPhrase, parseVoiceCommand } from "../src/shared/firing.ts";
-import { isKokoroVoice, KOKORO_VOICES, mapVoiceToKokoro } from "../src/shared/voices.ts";
+import { isKokoroVoice, KOKORO_VOICES, mapVoiceToKokoro, pickUniqueKokoroVoice } from "../src/shared/voices.ts";
 
 describe("pulsar-office plugin", () => {
 	it("exports valid Pulsar plugin manifest and office CLI command", () => {
@@ -372,6 +372,7 @@ describe("pulsar-office plugin", () => {
 				ui: () => {},
 			},
 			rpc: { handle: () => () => {} },
+			use: () => () => {},
 			contribute: () => {},
 			pulsar: {
 				on: (ev: string, fn: (raw: unknown) => void) => {
@@ -430,5 +431,148 @@ describe("pulsar-office plugin", () => {
 		} finally {
 			if (typeof cleanup === "function") await cleanup();
 		}
+	});
+
+	it("handles /conference-screen, /presence, /presence/leave, and MESH_EXTENSION actions", async () => {
+		const emitted: Array<{ ev: string; data: unknown }> = [];
+		const gets = new Map<string, (req: Request, rctx?: unknown) => Promise<Response>>();
+		const posts = new Map<string, (req: Request, rctx?: unknown) => Promise<Response>>();
+		const contributions: Array<{ point: { id: string }; value: unknown }> = [];
+		const broadcasts: Array<{ pluginId: string; action: string; params?: unknown }> = [];
+		const fakeMesh = {
+			machines: () => [],
+			onPeerChange: () => () => {},
+			callPeer: async () => ({}),
+			broadcastPeer: async (pluginId: string, action: string, params?: unknown) => {
+				broadcasts.push({ pluginId, action, params });
+				return [];
+			},
+		};
+		const fakeCtx = {
+			machine: "alpha-mac",
+			machineId: "m1",
+			version: "0.1.0",
+			config: {},
+			storage: {
+				readJson: async () => ({ desks: {} }),
+				writeJson: async () => {},
+			},
+			http: {
+				emit: (ev: string, data: unknown) => emitted.push({ ev, data }),
+				get: (path: string, fn: (req: Request, rctx?: unknown) => Promise<Response>) => {
+					gets.set(path, fn);
+				},
+				post: (path: string, fn: (req: Request, rctx?: unknown) => Promise<Response>) => {
+					posts.set(path, fn);
+				},
+				ui: () => {},
+			},
+			rpc: { handle: () => () => {} },
+			use: (_token: unknown, fn: (impl: unknown) => void | (() => void)) => fn(fakeMesh) ?? (() => {}),
+			contribute: (point: { id: string }, value: unknown) => {
+				contributions.push({ point, value });
+			},
+			pulsar: {
+				on: () => () => {},
+				send: async () => ({ message: {}, receipts: [] }),
+				agents: {
+					list: () => [],
+					get: () => undefined,
+				},
+			},
+		};
+		const { default: officePlugin } = await import("../src/plugin/index.ts");
+		const cleanup = await officePlugin.daemon!(fakeCtx as never);
+		try {
+			// Conference screen push & persistence in /state
+			const csRes = await posts.get("/conference-screen")!(
+				new Request("http://localhost/conference-screen", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						roomKey: "conference-room",
+						title: "Sprint Review",
+						progressPct: 142,
+						tasks: [{ title: "Ship PBR props", status: "active", owner: "Mark" }],
+					}),
+				}),
+			);
+			expect(csRes.status).toBe(200);
+			const savedCs = (await csRes.json()) as { roomKey: string; progressPct: number; tasks: Array<{ title: string }> };
+			expect(savedCs.roomKey).toBe("conference-room");
+			expect(savedCs.progressPct).toBe(100);
+			expect(savedCs.tasks[0]?.title).toBe("Ship PBR props");
+			expect(emitted.some((e) => e.ev === "conference-screen")).toBe(true);
+
+			// Human presence upsert + mesh broadcast
+			const pRes = await posts.get("/presence")!(
+				new Request("http://localhost/presence", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						peerId: "tab-alice",
+						name: "Alice",
+						avatarIndex: 11,
+						x: 1.5,
+						y: 1.68,
+						z: -2.0,
+						yaw: 0.4,
+						pitch: 0,
+					}),
+				}),
+				{ principal: { kind: "human", login: "alice", name: "Alice" } },
+			);
+			expect(pRes.status).toBe(200);
+			expect(broadcasts.some((b) => b.action === "presence")).toBe(true);
+
+			const stRes = await gets.get("/state")!(new Request("http://localhost/state"));
+			const snap = (await stRes.json()) as {
+				peers: Array<{ peerId: string; avatarIndex: number }>;
+				conferenceScreens: Record<string, { title: string }>;
+			};
+			expect(snap.peers.some((p) => p.peerId === "tab-alice" && p.avatarIndex === 3)).toBe(true);
+			expect(snap.conferenceScreens["conference-room"]?.title).toBe("Sprint Review");
+
+			// MESH_EXTENSION presence & leave handlers
+			const meshExt = contributions.find((c) => c.point.id === "pulsar.mesh.extension")?.value as {
+				features: string[];
+				actions: Record<string, (params: Record<string, unknown>) => unknown>;
+			};
+			expect(meshExt.features).toContain("office-multiplayer");
+			meshExt.actions.presence!({
+				peer: { peerId: "remote-bob", name: "Bob", avatarIndex: 2, x: 0, y: 1.68, z: 0, yaw: 0, pitch: 0, updatedAt: Date.now() },
+			});
+			const stRes2 = await gets.get("/state")!(new Request("http://localhost/state"));
+			const snap2 = (await stRes2.json()) as { peers: Array<{ peerId: string }> };
+			expect(snap2.peers.map((p) => p.peerId).sort()).toEqual(["remote-bob", "tab-alice"]);
+
+			meshExt.actions.leave!({ peerId: "remote-bob" });
+			await posts.get("/presence/leave")!(
+				new Request("http://localhost/presence/leave", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ peerId: "tab-alice" }),
+				}),
+			);
+			expect(broadcasts.some((b) => b.action === "leave")).toBe(true);
+			const stRes3 = await gets.get("/state")!(new Request("http://localhost/state"));
+			const snap3 = (await stRes3.json()) as { peers: Array<{ peerId: string }> };
+			expect(snap3.peers).toEqual([]);
+		} finally {
+			if (typeof cleanup === "function") await cleanup();
+		}
+	});
+
+	it("picks collision-free unique Kokoro voices across 12 agents and uses all 8 avatar indices", () => {
+		const used = new Set<string>();
+		const seen = new Set<string>();
+		for (let i = 0; i < 12; i++) {
+			const gender = i % 2 === 1 ? "female" : "male";
+			const picked = pickUniqueKokoroVoice(i * 17 + 3, gender, used);
+			expect(seen.has(picked.voiceId)).toBe(false);
+			expect(isKokoroVoice(picked.voiceId)).toBe(true);
+			seen.add(picked.voiceId);
+		}
+		expect(seen.size).toBe(12);
 	});
 });

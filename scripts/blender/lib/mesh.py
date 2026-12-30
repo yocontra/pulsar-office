@@ -9,6 +9,7 @@ mesh per material so an instanced prop costs few draw calls. Objects whose names
 looks up are passed as `keep` and stay separate, single-material, at the scene root.
 """
 import math
+import os
 
 import bmesh
 import bpy
@@ -24,7 +25,7 @@ def T(x, y, z):
 
 # ----------------------------------------------------------------------------- materials
 def mat(name, color, rough=0.5, metal=0.0, emission=None, strength=0.0, alpha=1.0,
-        transmission=0.0, ior=1.45, coat=0.0):
+        transmission=0.0, ior=1.45, coat=0.0, sheen=0.0):
     """Principled material using only values the glTF exporter carries (no procedural nodes).
 
     `color` is linear RGB. `transmission` > 0 exports KHR_materials_transmission (glass)."""
@@ -46,9 +47,93 @@ def mat(name, color, rough=0.5, metal=0.0, emission=None, strength=0.0, alpha=1.
     if coat > 0:
         b.inputs["Coat Weight"].default_value = coat
         b.inputs["Coat Roughness"].default_value = 0.08
+    if sheen > 0 and "Sheen Weight" in b.inputs:
+        b.inputs["Sheen Weight"].default_value = sheen
+        b.inputs["Sheen Roughness"].default_value = 0.65
     if alpha < 1.0:
         b.inputs["Alpha"].default_value = alpha
         m.surface_render_method = "BLENDED"
+    return m
+
+
+def _load_pbr_tex(path, colorspace, max_size=256):
+    if not path or not os.path.exists(path):
+        return None
+    img = bpy.data.images.load(path, check_existing=True)
+    img.colorspace_settings.name = colorspace
+    w, h = img.size
+    if max(w, h) > max_size:
+        k = max_size / max(w, h)
+        img.scale(max(1, int(w * k)), max(1, int(h * k)))
+    img.pack()
+    return img
+
+
+def pbr_mat(name, tex_folder, tint=None, rough=0.5, metal=0.0, coat=0.0, sheen=0.0,
+            normal_strength=0.35, max_size=256, rough_bias=0.0):
+    """Principled material backed by real scanned PBR maps in web/public/textures/<tex_folder>/.
+
+    `tint` is linear RGB (e.g. from srgb(0xRRGGBB)). Automatically handles folders without
+    albedo (like `fabric/`). Maps are downscaled and packed for compact WebP GLB embedding.
+    """
+    m = bpy.data.materials.get(name)
+    if m:
+        return m
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    b = nt.nodes["Principled BSDF"]
+    b.inputs["Metallic"].default_value = metal
+    if coat > 0:
+        b.inputs["Coat Weight"].default_value = coat
+        b.inputs["Coat Roughness"].default_value = 0.08
+    if sheen > 0 and "Sheen Weight" in b.inputs:
+        b.inputs["Sheen Weight"].default_value = sheen
+        b.inputs["Sheen Roughness"].default_value = 0.65
+
+    tex_dir = os.path.join(common.ROOT, "web", "public", "textures", tex_folder)
+    albedo_img = _load_pbr_tex(os.path.join(tex_dir, "albedo.jpg"), "sRGB", max_size)
+    normal_img = _load_pbr_tex(os.path.join(tex_dir, "normal.jpg"), "Non-Color", max_size)
+    rough_img = _load_pbr_tex(os.path.join(tex_dir, "roughness.jpg"), "Non-Color", max_size)
+
+    if albedo_img:
+        tex_a = nt.nodes.new("ShaderNodeTexImage")
+        tex_a.image = albedo_img
+        if tint is not None:
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "MULTIPLY"
+            mix.inputs["Factor"].default_value = 1.0
+            mix.inputs["B"].default_value = (*tint, 1.0)
+            nt.links.new(tex_a.outputs["Color"], mix.inputs["A"])
+            nt.links.new(mix.outputs["Result"], b.inputs["Base Color"])
+        else:
+            nt.links.new(tex_a.outputs["Color"], b.inputs["Base Color"])
+    elif tint is not None:
+        b.inputs["Base Color"].default_value = (*tint, 1.0)
+
+    if rough_img:
+        tex_r = nt.nodes.new("ShaderNodeTexImage")
+        tex_r.image = rough_img
+        # Scale map slightly around target roughness without complex shader nodes glTF drops
+        mr = nt.nodes.new("ShaderNodeMapRange")
+        lo = max(0.05, min(0.95, rough - 0.16 + rough_bias))
+        hi = max(lo + 0.05, min(1.0, rough + 0.16 + rough_bias))
+        mr.inputs["To Min"].default_value = lo
+        mr.inputs["To Max"].default_value = hi
+        nt.links.new(tex_r.outputs["Color"], mr.inputs["Value"])
+        nt.links.new(mr.outputs["Result"], b.inputs["Roughness"])
+    else:
+        b.inputs["Roughness"].default_value = rough
+
+    if normal_img and normal_strength > 0:
+        tex_n = nt.nodes.new("ShaderNodeTexImage")
+        tex_n.image = normal_img
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nmap.inputs["Strength"].default_value = normal_strength
+        nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], b.inputs["Normal"])
+
     return m
 
 
@@ -408,5 +493,8 @@ def export(filename):
             raise RuntimeError(f"{filename}: {o.name!r} must sit at the root with an identity transform")
         if len(o.data.materials) != 1:
             raise RuntimeError(f"{filename}: {o.name!r} needs exactly one material (has {len(o.data.materials)})")
+        if not o.data.uv_layers:
+            # Ensure PBR texture maps project cleanly on every prop without touching authored UVs (e.g. CRT_Screen)
+            uv_box(o, 1.5)
     report(filename)
     return common.export_prop_glb(filename)

@@ -162,6 +162,43 @@ export interface VoiceCapabilities {
 	voices: VoiceOption[];
 }
 
+export interface ConferenceScreenTask {
+	id: string;
+	title: string;
+	status: "done" | "active" | "blocked" | "todo";
+	owner?: string;
+}
+
+export interface ConferenceScreenContent {
+	roomKey: string; // e.g. "conference-room", project id, or lead agentId
+	title: string;
+	subtitle?: string;
+	progressPct?: number; // 0..100
+	statusText?: string;
+	tasks?: ConferenceScreenTask[];
+	metrics?: WorkMetric[];
+	notes?: string;
+	updatedBy?: string;
+	updatedAt: number;
+}
+
+export interface OfficeHumanPeer {
+	peerId: string;
+	name: string;
+	login?: string;
+	machine?: string;
+	avatarIndex: number;
+	x: number;
+	y: number;
+	z: number;
+	yaw: number;
+	pitch: number;
+	speed?: number;
+	weapon?: "bat" | "saw" | "gun" | null;
+	speaking?: boolean;
+	updatedAt: number;
+}
+
 export interface OfficeStateSnapshot {
 	machine: string;
 	machineId: string;
@@ -171,6 +208,8 @@ export interface OfficeStateSnapshot {
 	bossFolders: BossFolderItem[];
 	handoffs: HandoffLink[];
 	projectMedia?: Record<string, WorkMediaItem[]>;
+	conferenceScreens?: Record<string, ConferenceScreenContent>;
+	peers?: OfficeHumanPeer[];
 	meeting: MeetingState | null;
 	layout: OfficeLayoutData;
 	voice: VoiceCapabilities;

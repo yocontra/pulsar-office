@@ -40,14 +40,14 @@ PROPS = {
         names=["=DoorLeaf", "^Vision", "^Handle", "=BadgeReaderLED"],
         box=((-0.69, 0, -0.17), (0.82, 2.44, 0.17)), floor=0.0, tris=8000,
     ),
-    "lumon-drop.glb": dict(names=["=LumonDroplet"], box=((-0.61, 0, -0.61), (0.61, 2.04, 0.61)), floor=0.0, tris=10000),
     "boss-desk.glb": dict(names=["^WalnutBody", "^LampGlow", "^LampShade"], box=((-0.57, 0, -1.285), (0.57, 1.17, 1.285)), floor=0.0, tris=16000),
     # Weapons: origin at the grip centre (the box must contain the origin), no floor contact.
     "weapon-bat.glb": dict(names=["^WeaponBat_"], box=((-0.04, -0.15, -0.04), (0.04, 0.64, 0.04)), floor=None, tris=12000),
     "weapon-saw.glb": dict(names=["^WeaponSaw_"], box=((-0.31, -0.075, -0.02), (0.38, 0.075, 0.02)), floor=None, tris=12000),
     "weapon-gun.glb": dict(names=["^WeaponGun_"], box=((-0.03, -0.14, -0.26), (0.03, 0.08, 0.11)), floor=None, tris=12000),
+    "fp-arms.glb": dict(names=["=LeftArm", "=LeftHand", "=RightArm", "=RightHand"], box=((-0.40, -0.15, -0.50), (0.40, 0.15, 0.05)), floor=None, tris=12000),
 }
-REFINERS = [f"refiner-{i}.glb" for i in range(4)]
+REFINERS = [f"refiner-{i}.glb" for i in range(8)]
 
 # Per-clip motion limits at 30 fps. `delta` = largest joint rotation between two frames
 # (degrees), `hitch` = largest change of that rotation between two frame steps (degrees per

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Mic, MicOff, SkipForward, X } from "lucide-react";
-import type { MeetingState, OfficeAgent } from "../../../src/shared/types.ts";
+import { Mic, MicOff, SkipForward, SlidersHorizontal, X } from "lucide-react";
+import type { ConferenceScreenContent, MeetingState, OfficeAgent } from "../../../src/shared/types.ts";
 
 interface ConferenceOverlayProps {
 	meeting: MeetingState;
@@ -8,6 +8,7 @@ interface ConferenceOverlayProps {
 	bargeInActive: boolean;
 	onToggleBargeIn: () => void;
 	onInterruptSend: (text: string) => void;
+	onUpdateBoard?: (content: ConferenceScreenContent) => void;
 	onNextSpeaker: () => void;
 	onAdjourn: () => void;
 }
@@ -18,16 +19,44 @@ export function ConferenceOverlay({
 	bargeInActive,
 	onToggleBargeIn,
 	onInterruptSend,
+	onUpdateBoard,
 	onNextSpeaker,
 	onAdjourn,
 }: ConferenceOverlayProps) {
 	const [draft, setDraft] = useState("");
+	const [boardOpen, setBoardOpen] = useState(false);
+	const [boardTitle, setBoardTitle] = useState(`${meeting.projectName} · LIVE STATUS`);
+	const [boardPct, setBoardPct] = useState(60);
+	const [boardNotes, setBoardNotes] = useState(meeting.agenda);
 
 	const submit = (e: React.FormEvent) => {
 		e.preventDefault();
 		if (!draft.trim()) return;
 		onInterruptSend(draft.trim());
 		setDraft("");
+	};
+
+	const saveBoard = () => {
+		onUpdateBoard?.({
+			roomKey: "conference-room",
+			title: boardTitle.trim() || `${meeting.projectName} · STATUS`,
+			subtitle: meeting.agenda,
+			progressPct: boardPct,
+			statusText: boardPct >= 100 ? "COMPLETE" : "IN PROGRESS",
+			tasks: meeting.participantIds.slice(0, 6).map((pid, idx) => {
+				const a = agents.find((it) => it.id === pid);
+				return {
+					id: `m-${idx}`,
+					title: a?.activity || `Syncing on ${meeting.projectName}`,
+					status: a?.status === "needs-you" ? "blocked" : a?.status === "idle" ? "done" : "active",
+					owner: a?.name ?? pid,
+				};
+			}),
+			notes: boardNotes.trim() || undefined,
+			updatedBy: "Manager",
+			updatedAt: Date.now(),
+		});
+		setBoardOpen(false);
 	};
 
 	return (
@@ -43,11 +72,59 @@ export function ConferenceOverlay({
 							: `ROUND ${meeting.round}/${meeting.maxAutoRounds} · ${meeting.agenda}`}
 					</div>
 				</div>
-				<button type="button" className="hud-key-btn is-danger" onClick={onAdjourn}>
-					<X size={11} style={{ verticalAlign: -1, marginRight: 2 }} />
-					ADJOURN
-				</button>
+				<div style={{ display: "flex", gap: 6 }}>
+					{onUpdateBoard && (
+						<button
+							type="button"
+							className={`hud-key-btn ${boardOpen ? "is-active-tab" : ""}`}
+							onClick={() => setBoardOpen((v) => !v)}
+							title="Update the big Conference Room screen live"
+						>
+							<SlidersHorizontal size={11} style={{ verticalAlign: -1, marginRight: 3 }} />
+							BOARD
+						</button>
+					)}
+					<button type="button" className="hud-key-btn is-danger" onClick={onAdjourn}>
+						<X size={11} style={{ verticalAlign: -1, marginRight: 2 }} />
+						ADJOURN
+					</button>
+				</div>
 			</div>
+
+			{boardOpen && (
+				<div style={{ display: "flex", flexDirection: "column", gap: 6, padding: 8, background: "#03110e", border: "1px solid var(--lumon-border)" }}>
+					<input
+						className="lumon-input"
+						style={{ padding: "5px 8px", fontSize: 11 }}
+						value={boardTitle}
+						onChange={(e) => setBoardTitle(e.target.value)}
+						placeholder="Board title..."
+					/>
+					<div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 10, fontFamily: "var(--font-mono)" }}>
+						<span style={{ color: "var(--lumon-muted)" }}>PROGRESS</span>
+						<input
+							type="range"
+							min={0}
+							max={100}
+							step={5}
+							value={boardPct}
+							onChange={(e) => setBoardPct(Number(e.target.value))}
+							style={{ flex: 1 }}
+						/>
+						<span style={{ color: "var(--lumon-accent)", minWidth: 32, textAlign: "right" }}>{boardPct}%</span>
+					</div>
+					<input
+						className="lumon-input"
+						style={{ padding: "5px 8px", fontSize: 11 }}
+						value={boardNotes}
+						onChange={(e) => setBoardNotes(e.target.value)}
+						placeholder="Status notes..."
+					/>
+					<div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+						<button type="button" className="hud-key-btn" onClick={saveBoard}>UPDATE BOARD</button>
+					</div>
+				</div>
+			)}
 
 			<div className="conference-attendees">
 				{meeting.participantIds.map((pid) => {

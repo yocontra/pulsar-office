@@ -29,18 +29,22 @@ AVATARS = [
     ("Business_Female_01", "refiner-1.glb"),
     ("Business_Male_02", "refiner-2.glb"),
     ("Business_Female_02", "refiner-3.glb"),
+    ("Business_Male_03", "refiner-4.glb"),
+    ("Business_Female_03", "refiner-5.glb"),
+    ("Business_Male_04", "refiner-6.glb"),
+    ("Business_Female_04", "refiner-7.glb"),
 ]
 MAX_TEX_SIZE = 1024
 SEAT_COMPRESSION = 0.012  # the cushion gives this much under the sitter
 
 # PBR response per surface (roughness, base-colour gain, specular level; 0.5 = glTF default F0).
 SURFACES = {
-    "suit": (0.86, 1.0, 0.5),  # matte wool
-    "skin": (0.52, 1.0, 0.35),  # warm skin, no plastic sheen under the ceiling panels
-    "scalp": (0.80, 1.0, 0.2),  # hair painted on the head mesh: must not mirror the ceiling panels
-    "shoes": (0.37, 1.0, 0.5),  # semi-gloss leather
-    "eyes": (0.07, 0.86, 0.5),  # dark, wet, catches a highlight
-    "hair": (0.72, 1.0, 0.3),  # hair cards and lashes
+    "suit": (0.88, 1.0, 0.25),  # matte wool
+    "skin": (0.64, 1.0, 0.28),  # warm matte skin, no plastic sheen under ceiling panels
+    "scalp": (0.86, 1.0, 0.14),  # hair painted on the head mesh: must not mirror ceiling panels
+    "shoes": (0.44, 1.0, 0.40),  # semi-gloss leather
+    "eyes": (0.14, 0.86, 0.45),  # natural dark eyes without wet-marble glare
+    "hair": (0.68, 1.0, 0.25),  # hair cards and lashes
     "glasses": (0.10, 1.0, 0.5),
 }
 SCALP_MAX_VALUE = 0.24  # head texels darker than this (sRGB, brightest channel) are painted hair
@@ -194,6 +198,9 @@ def make_material(name, surface, color_img, normal_img=None, alpha=None):
     bsdf.inputs["Roughness"].default_value = rough
     bsdf.inputs["Metallic"].default_value = 0.0
     bsdf.inputs["Specular IOR Level"].default_value = specular
+    if surface == "suit" and "Sheen Weight" in bsdf.inputs:
+        bsdf.inputs["Sheen Weight"].default_value = 0.35
+        bsdf.inputs["Sheen Roughness"].default_value = 0.65
     if color_img:
         tex = nt.nodes.new("ShaderNodeTexImage")
         tex.image = color_img
@@ -207,14 +214,22 @@ def make_material(name, surface, color_img, normal_img=None, alpha=None):
             nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
         else:
             nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-        if alpha:
+        if alpha == "CLIP":
+            # Force glTF exporter to emit alphaMode: "MASK" (cutoff 0.45) instead of BLEND
+            cutoff = nt.nodes.new("ShaderNodeMath")
+            cutoff.operation = "GREATER_THAN"
+            cutoff.inputs[1].default_value = 0.45
+            nt.links.new(tex.outputs["Alpha"], cutoff.inputs[0])
+            nt.links.new(cutoff.outputs["Value"], bsdf.inputs["Alpha"])
+            mat.surface_render_method = "DITHERED"
+        elif alpha:
             nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
-            mat.surface_render_method = "BLENDED" if alpha == "BLEND" else "DITHERED"
+            mat.surface_render_method = "BLENDED"
     if normal_img:
         tex_n = nt.nodes.new("ShaderNodeTexImage")
         tex_n.image = normal_img
         nmap = nt.nodes.new("ShaderNodeNormalMap")
-        nmap.inputs["Strength"].default_value = 0.75
+        nmap.inputs["Strength"].default_value = 0.55
         nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
         nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
@@ -246,7 +261,7 @@ def setup_materials(mesh, tex_dir, ankle_h):
         "body_n": load_image(find_texture(tex_dir, ["body", "normal"]), "Non-Color"),
         "head": load_image(find_texture(tex_dir, ["head", "color"]), "sRGB"),
         "head_n": load_image(find_texture(tex_dir, ["head", "normal"]), "Non-Color"),
-        "opacity": load_image(find_texture(tex_dir, ["opacity"], exclude=["glasses"]), "sRGB", 512),
+        "opacity": load_image(find_texture(tex_dir, ["opacity"], exclude=["glasses"]), "sRGB", 768),
         "glasses": load_image(find_texture(tex_dir, ["glasses", "opacity"]), "sRGB", 256),
     }
     me = mesh.data
@@ -277,6 +292,8 @@ def setup_materials(mesh, tex_dir, ankle_h):
     is_eye = [d in ("Bip01 LEye", "Bip01 REye") for d in dom]
     dark = painted_hair_sampler(img["head"])
     uv = me.uv_layers.active.data
+    head_bone = mesh.parent.data.bones.get("Bip01 Head") if mesh.parent and mesh.parent.type == "ARMATURE" else None
+    head_origin = (mesh.parent.matrix_world @ head_bone.head_local) if head_bone else Vector((0.0, 0.0, 1.55))
     face_key = []
     for poly in me.polygons:
         k = kind[poly.material_index]
@@ -287,7 +304,11 @@ def setup_materials(mesh, tex_dir, ankle_h):
             if all(is_eye[v] for v in vs):
                 key = "eyes"
             else:
-                key = "scalp" if dark([uv[li].uv for li in poly.loop_indices]) else "skin"
+                wc = mesh.matrix_world @ poly.center
+                # Classify upper crown and rear-of-head polygons as matte scalp too (fixes blonde/grey hair glare)
+                is_crown = (wc.z - head_origin.z) > 0.145
+                is_rear_hair = (wc.y - head_origin.y) > 0.065 and (wc.z - head_origin.z) > 0.02
+                key = "scalp" if (dark([uv[li].uv for li in poly.loop_indices]) or is_crown or is_rear_hair) else "skin"
         elif k == "glasses":
             key = "glasses"
         else:

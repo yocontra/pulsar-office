@@ -1,12 +1,14 @@
 import type { PluginAgentSummary, PluginContext } from "pulsar/plugin";
 import type {
 	BossFolderItem,
+	ConferenceScreenContent,
 	HandoffLink,
 	MeetingMessage,
 	MeetingState,
 	OfficeAgent,
 	OfficeAgentStatus,
 	OfficeAttention,
+	OfficeHumanPeer,
 	OfficeLayoutData,
 	OfficeMessageEvent,
 	OfficePluginConfig,
@@ -14,14 +16,14 @@ import type {
 	OfficeSubagentItem,
 	WorkMediaItem,
 } from "../shared/types.ts";
-import { inferCategory, type ArtifactStore } from "./artifacts.ts";
+import { inferCategory, sanitizeConferenceScreen, scanConferenceScreenFile, type ArtifactStore } from "./artifacts.ts";
 import type { VoiceEngine } from "./voice.ts";
 
 const MAX_RECENT_MESSAGES = 60;
 const MAX_BOSS_DESK_SLOTS = 6;
 const MAX_BOSS_INBOX = 40;
 const HANDOFF_TTL_MS = 5 * 60 * 1000;
-const AVATAR_COUNT = 4;
+const AVATAR_COUNT = 8;
 
 export function hashString(s: string): number {
 	let h = 2166136261;
@@ -85,6 +87,8 @@ export class OfficeStateStore {
 	private readonly bossFolders = new Map<string, BossFolderItem>();
 	private readonly handoffs = new Map<string, HandoffLink>();
 	private meeting: MeetingState | null = null;
+	private conferenceScreens = new Map<string, ConferenceScreenContent>();
+	private humanPeers = new Map<string, OfficeHumanPeer>();
 	private layout: OfficeLayoutData = { desks: {} };
 	private readonly ctx: PluginContext<OfficePluginConfig>;
 	private readonly voice: VoiceEngine;
@@ -276,6 +280,49 @@ export class OfficeStateStore {
 		return this.meeting;
 	}
 
+	setConferenceScreen(raw: unknown): ConferenceScreenContent | null {
+		const clean = sanitizeConferenceScreen(raw);
+		if (!clean) return null;
+		this.conferenceScreens.set(clean.roomKey, clean);
+		this.ctx.http.emit("conference-screen", clean);
+		return clean;
+	}
+
+	getConferenceScreens(): Record<string, ConferenceScreenContent> {
+		return Object.fromEntries(this.conferenceScreens.entries());
+	}
+
+	upsertPeer(raw: OfficeHumanPeer): OfficeHumanPeer {
+		const peer: OfficeHumanPeer = {
+			...raw,
+			peerId: String(raw.peerId).slice(0, 64),
+			name: String(raw.name || "Operator").slice(0, 48),
+			avatarIndex: Number.isFinite(raw.avatarIndex) ? Math.abs(Math.floor(raw.avatarIndex)) % AVATAR_COUNT : 0,
+			x: Number.isFinite(raw.x) ? raw.x : 0,
+			y: Number.isFinite(raw.y) ? raw.y : 1.68,
+			z: Number.isFinite(raw.z) ? raw.z : 0,
+			yaw: Number.isFinite(raw.yaw) ? raw.yaw : 0,
+			pitch: Number.isFinite(raw.pitch) ? raw.pitch : 0,
+			speed: Number.isFinite(raw.speed) ? raw.speed : 0,
+			weapon: raw.weapon === "bat" || raw.weapon === "saw" || raw.weapon === "gun" ? raw.weapon : null,
+			speaking: Boolean(raw.speaking),
+			updatedAt: Date.now(),
+		};
+		this.humanPeers.set(peer.peerId, peer);
+		return peer;
+	}
+
+	removePeer(peerId: string): boolean {
+		return this.humanPeers.delete(peerId);
+	}
+
+	listPeers(now = Date.now()): OfficeHumanPeer[] {
+		for (const [id, p] of this.humanPeers) {
+			if (now - p.updatedAt > 15_000) this.humanPeers.delete(id);
+		}
+		return [...this.humanPeers.values()];
+	}
+
 	endMeeting(): MeetingState | null {
 		if (!this.meeting) return null;
 		const ended: MeetingState = { ...this.meeting, active: false, speakingAgentId: null };
@@ -433,6 +480,16 @@ export class OfficeStateStore {
 				for (const img of scanned) pushUniqueMedia(pid, img);
 			}),
 		);
+		const conferenceScreens: Record<string, ConferenceScreenContent> = Object.fromEntries(
+			this.conferenceScreens.entries(),
+		);
+		await Promise.all(
+			agents.map(async (a) => {
+				if (!a.cwd || conferenceScreens[a.id]) return;
+				const scanned = await scanConferenceScreenFile(a.cwd, a.id);
+				if (scanned) conferenceScreens[a.id] = scanned;
+			}),
+		);
 		return {
 			machine: this.ctx.machine,
 			machineId: this.ctx.machineId,
@@ -442,6 +499,8 @@ export class OfficeStateStore {
 			bossFolders: [...this.bossFolders.values()].sort((a, b) => b.deliveredAt - a.deliveredAt),
 			handoffs: this.getActiveHandoffs(),
 			projectMedia,
+			conferenceScreens,
+			peers: this.listPeers(),
 			meeting: this.meeting,
 			layout: this.layout,
 			voice: this.voice.capabilities(),

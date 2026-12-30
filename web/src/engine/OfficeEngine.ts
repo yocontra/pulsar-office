@@ -13,7 +13,16 @@ import {
 } from "postprocessing";
 import { N8AOPostPass } from "n8ao";
 import * as THREE from "three";
-import type { BossFolderItem, HandoffLink, MeetingState, OfficeAgent, OfficeMessageEvent, WorkMediaItem } from "../../../src/shared/types.ts";
+import type {
+	BossFolderItem,
+	ConferenceScreenContent,
+	HandoffLink,
+	MeetingState,
+	OfficeAgent,
+	OfficeHumanPeer,
+	OfficeMessageEvent,
+	WorkMediaItem,
+} from "../../../src/shared/types.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { buildAgentCharacters, type AgentCharacterSystem } from "./AgentCharacter.ts";
 import { buildArchitecture, type OfficeArchitecture } from "./Architecture.ts";
@@ -33,9 +42,10 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
+import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
-import { SpatialAudio } from "./SpatialAudio.ts";
+import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
 import { WeaponSystem } from "./Weapons.ts";
 import { buildWorkstations, type WorkstationSystem } from "./Workstation.ts";
 
@@ -68,6 +78,9 @@ export interface EngineStats {
 	bufferHeight: number;
 	drawCalls: number;
 	triangles: number;
+	geometries: number;
+	textures: number;
+	programs: number;
 	rooms: number;
 	agents: number;
 }
@@ -86,7 +99,10 @@ export class OfficeEngine {
 	private workstations: WorkstationSystem | null = null;
 	private characters: AgentCharacterSystem | null = null;
 	private tubes: PneumaticTubeSystem | null = null;
+	private peerSystem: MultiplayerPeerSystem | null = null;
 	private weapons: WeaponSystem;
+	private hemiLight: THREE.HemisphereLight | null = null;
+	private readonly tmpSkyColor = new THREE.Color();
 	private dynamicKeyLights: THREE.DirectionalLight[] = [];
 	private pooledFillLights: THREE.PointLight[] = [];
 	private fillAnchors: Array<{
@@ -102,6 +118,10 @@ export class OfficeEngine {
 	private bossFolders: BossFolderItem[] = [];
 	private handoffs: HandoffLink[] = [];
 	private projectMedia: Record<string, WorkMediaItem[]> = {};
+	private conferenceScreens: Record<string, ConferenceScreenContent> = {};
+	private humanPeers: OfficeHumanPeer[] = [];
+	private localPeerId: string | null = null;
+	private lastAudioZone: AudioZone | null = null;
 	private overviewActive = false;
 	private meetingActive = false;
 	private savedFirstPerson: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
@@ -125,6 +145,7 @@ export class OfficeEngine {
 	private readonly callbacks: EngineCallbacks;
 	private resizeObserver: ResizeObserver;
 	private shadowUpdateTimer = 0;
+	private hitStopTimer = 0;
 	private bossDeskArrivedAt = new Map<string, number>();
 	private coffeeBanterTimer = 6;
 	private coffeeBanterIdx = 0;
@@ -181,6 +202,9 @@ export class OfficeEngine {
 
 		this.audio = new SpatialAudio();
 		this.weapons = new WeaponSystem(this.scene, this.camera);
+		this.weapons.setShellBounceHandler((pos) => {
+			this.audio.playShellCasing({ x: pos.x, y: pos.y, z: pos.z });
+		});
 		this.player = new PlayerController(
 			this.camera,
 			this.renderer.domElement,
@@ -199,7 +223,7 @@ export class OfficeEngine {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
 			n8aoPass.configuration.aoRadius = 1.45;
 			n8aoPass.configuration.distanceFalloff = 0.9;
-			n8aoPass.configuration.intensity = 3.0;
+			n8aoPass.configuration.intensity = 3.35;
 			n8aoPass.configuration.halfRes = true; // Allowed by bar.md for AO
 			n8aoPass.configuration.aoSamples = 8;
 			n8aoPass.configuration.denoiseSamples = 4;
@@ -210,9 +234,9 @@ export class OfficeEngine {
 		}
 
 		const bloom = new BloomEffect({
-			luminanceThreshold: 1.15,
-			luminanceSmoothing: 0.22,
-			intensity: 0.28,
+			luminanceThreshold: 1.32,
+			luminanceSmoothing: 0.24,
+			intensity: 0.16,
 			mipmapBlur: true,
 		});
 		const tone = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
@@ -231,11 +255,12 @@ export class OfficeEngine {
 		);
 		this.composer.addPass(new EffectPass(this.camera, new FXAAEffect()));
 
-		// Calibrated Severance fluorescent hemisphere fill + crisp directional key light
-		const hemi = new THREE.HemisphereLight(0xeef6f3, 0x2a4538, 0.52);
+		// Calibrated fluorescent hemisphere fill + deeper emerald-slate bounce + crisp directional key light
+		const hemi = new THREE.HemisphereLight(0xeef6f3, 0x1c342a, 0.44);
+		this.hemiLight = hemi;
 		this.scene.add(hemi);
 
-		const key1 = new THREE.DirectionalLight(0xf6fcf9, 1.15);
+		const key1 = new THREE.DirectionalLight(0xf6fcf9, 1.32);
 		key1.position.set(4, 14, 6);
 		key1.castShadow = true;
 		key1.shadow.mapSize.set(2048, 2048);
@@ -332,13 +357,23 @@ export class OfficeEngine {
 		const assignedByRoom = new Map(assignments.map((a) => [a.roomIndex, a.lead]));
 
 		if (!this.meetingActive) {
+			const mainCustom =
+				this.conferenceScreens["conference-room"] ??
+				this.conferenceScreens["main"] ??
+				null;
 			this.arch?.updateConferenceLaptops([], 0);
-			this.arch?.updateConferenceBoard(null, 0);
+			if (mainCustom) {
+				this.arch?.updateConferenceScreen(mainCustom, 0);
+			} else {
+				this.arch?.updateConferenceBoard(null, 0);
+			}
 			this.arch?.updateConferenceDoorSign(
 				{
-					subtitle: "OPEN · [M] MEETING · [L] LEADS",
-					badge: "OPEN",
-					active: false,
+					subtitle: mainCustom
+						? mainCustom.title.slice(0, 26).toUpperCase()
+						: "OPEN · [M] MEETING · [L] LEADS",
+					badge: mainCustom ? `${mainCustom.progressPct ?? 0}%` : "OPEN",
+					active: Boolean(mainCustom),
 				},
 				0,
 			);
@@ -356,28 +391,78 @@ export class OfficeEngine {
 							label: lead.activity ?? "Working on subtask",
 							status: "running" as const,
 						}));
-				this.arch?.updateConferenceHuddle(lead.name, lead.project, subs, rIdx);
-				const taskLabel = (lead.activity || lead.project || "Active work").slice(0, 42).toUpperCase();
+				const custom =
+					this.conferenceScreens[lead.id] ??
+					this.conferenceScreens[slugifyProject(lead.project)] ??
+					this.conferenceScreens[layout.conferenceRooms[rIdx]?.id ?? ""] ??
+					null;
+				this.arch?.updateConferenceHuddle(lead.name, lead.project, subs, rIdx, custom);
+				const taskLabel = (custom?.title || lead.activity || lead.project || "Active work").slice(0, 42).toUpperCase();
 				this.arch?.updateConferenceDoorSign(
 					{
 						subtitle: `${lead.name.toUpperCase()} + ${subs.length} · ${taskLabel}`,
-						badge: "IN USE",
+						badge: custom?.progressPct !== undefined ? `${custom.progressPct}%` : "IN USE",
 						active: true,
 					},
 					rIdx,
 				);
 			} else {
-				this.arch?.updateConferenceBoard(null, rIdx);
+				const roomCustom = this.conferenceScreens[layout.conferenceRooms[rIdx]?.id ?? ""] ?? null;
+				if (roomCustom) {
+					this.arch?.updateConferenceScreen(roomCustom, rIdx);
+				} else {
+					this.arch?.updateConferenceBoard(null, rIdx);
+				}
 				this.arch?.updateConferenceDoorSign(
 					{
-						subtitle: "OPEN · SUBAGENT TEAM ROOM",
-						badge: "OPEN",
-						active: false,
+						subtitle: roomCustom ? roomCustom.title.slice(0, 26).toUpperCase() : "OPEN · SUBAGENT TEAM ROOM",
+						badge: roomCustom ? `${roomCustom.progressPct ?? 0}%` : "OPEN",
+						active: Boolean(roomCustom),
 					},
 					rIdx,
 				);
 			}
 		}
+	}
+
+	setConferenceScreens(screens: Record<string, ConferenceScreenContent>): void {
+		this.conferenceScreens = { ...screens };
+		if (this.layout) {
+			this.refreshSubagentHuddles(this.layout, [...this.agentsById.values()], false);
+		}
+	}
+
+	upsertConferenceScreen(content: ConferenceScreenContent): void {
+		this.conferenceScreens[content.roomKey] = content;
+		if (this.layout) {
+			this.refreshSubagentHuddles(this.layout, [...this.agentsById.values()], false);
+		}
+	}
+
+	updateHumanPeers(peers: OfficeHumanPeer[], localPeerId: string | null): void {
+		this.humanPeers = peers;
+		this.localPeerId = localPeerId;
+		this.peerSystem?.syncPeers(peers, localPeerId);
+	}
+
+	getLocalPresence(): {
+		x: number;
+		y: number;
+		z: number;
+		yaw: number;
+		pitch: number;
+		speed: number;
+		weapon: WeaponKind | null;
+	} {
+		return {
+			x: this.player.pos.x,
+			y: this.player.pos.y,
+			z: this.player.pos.z,
+			yaw: this.player.yaw,
+			pitch: this.player.pitch,
+			speed: this.player.getSpeed(),
+			weapon: this.weapons.getEquipped(),
+		};
 	}
 
 	private syncRoomOrder(agents: OfficeAgent[]): void {
@@ -537,6 +622,10 @@ export class OfficeEngine {
 			this.scene.remove(this.tubes.group);
 			this.tubes.dispose();
 		}
+		if (this.peerSystem) {
+			this.scene.remove(this.peerSystem.group);
+			this.peerSystem.dispose();
+		}
 
 		this.agentsById = new Map(agents.map((a) => [a.id, a]));
 		this.syncRoomOrder(agents);
@@ -564,9 +653,9 @@ export class OfficeEngine {
 					x: cc.x,
 					y: room.ceilingY - 0.35,
 					z: cc.z,
-					color: 0xf3faf7,
-					intensity: room.clusterCenters.length > 1 ? 15.0 : 13.5,
-					distance: room.clusterCenters.length > 1 ? 19.0 : 16.5,
+					color: 0xe3fbf2,
+					intensity: room.clusterCenters.length > 1 ? 15.8 : 14.2,
+					distance: room.clusterCenters.length > 1 ? 19.5 : 17.0,
 					decay: 1.32,
 				});
 			}
@@ -646,6 +735,7 @@ export class OfficeEngine {
 					this.characters.snapAtBossDesk(f.agentId, layout, f.slotIndex);
 				}
 			}
+			this.weapons.prewarm(this.renderer, this.scene, this.camera);
 		}
 		this.hasLoadedWorld = true;
 
@@ -653,6 +743,11 @@ export class OfficeEngine {
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
+		}
+		this.peerSystem = new MultiplayerPeerSystem(this.assets, maxAniso);
+		this.scene.add(this.peerSystem.group);
+		if (this.humanPeers.length > 0) {
+			this.peerSystem.syncPeers(this.humanPeers, this.localPeerId);
 		}
 
 		// Preserve rack visibility for already picked-up weapons across layout rebuilds
@@ -782,7 +877,7 @@ export class OfficeEngine {
 			return;
 		}
 		if (!slot) return;
-		const standYaw = slot.facingYaw;
+		const standYaw = Math.atan2(slot.standPos.x - slot.seatPos.x, slot.standPos.z - slot.seatPos.z);
 		this.player.teleport(slot.standPos.x, slot.standPos.z, standYaw, -0.18);
 		this.engageAgent(agentId, 18);
 	}
@@ -911,7 +1006,7 @@ export class OfficeEngine {
 				})),
 				0,
 			);
-			this.characters?.moveToConferenceSeats(meeting.participantIds, this.layout);
+			this.characters?.moveToConferenceSeats(meeting.participantIds, this.layout, true);
 			this.characters?.setMeetingSpeaker(
 				meeting.speakingAgentId,
 				meeting.interruptedByOperator,
@@ -951,12 +1046,12 @@ export class OfficeEngine {
 		const aspect = Math.max(1.0, this.camera.aspect);
 		const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * aspect);
 		// Align long Z corridor across the wide horizontal viewport axis for minimal wasted space
-		const dHoriz = (spanZ * 0.53) / Math.tan(hFov * 0.5);
-		const dVert = (spanX * 0.58) / Math.tan(vFov * 0.5);
-		const dist = Math.max(18, dHoriz, dVert);
+		const dHoriz = (spanZ * 0.66) / Math.tan(hFov * 0.5);
+		const dVert = (spanX * 0.72) / Math.tan(vFov * 0.5);
+		const dist = Math.max(24, dHoriz, dVert);
 		this.player.setExactCamera(
-			new THREE.Vector3(cx + dist * 0.42, dist * 0.9, cz + dist * 0.08),
-			new THREE.Vector3(cx, 0.5, cz),
+			new THREE.Vector3(cx + dist * 0.34, dist * 0.94, cz + dist * 0.04),
+			new THREE.Vector3(cx, 0.4, cz),
 		);
 	}
 
@@ -1000,12 +1095,19 @@ export class OfficeEngine {
 		this.audio.unlock();
 		this.weapons.pickup(kind);
 		this.arch?.setWeaponRackVisible(kind, false);
-		this.audio.playWeaponPickup();
+		this.audio.playWeaponPickup(kind);
 	}
 
 	equipWeapon(kind: WeaponKind | null): void {
+		const prev = this.weapons.getEquipped();
 		this.weapons.equip(kind);
-		if (kind) this.arch?.setWeaponRackVisible(kind, false);
+		if (kind) {
+			this.arch?.setWeaponRackVisible(kind, false);
+			if (kind !== prev) {
+				this.audio.unlock();
+				this.audio.playEquipWeapon(kind);
+			}
+		}
 	}
 
 	getWeaponState(): { equipped: WeaponKind | null; inventory: WeaponKind[] } {
@@ -1019,8 +1121,49 @@ export class OfficeEngine {
 		return this.weapons.getAmmoState();
 	}
 
+	getWeaponSpread(): number {
+		return this.weapons.getSpread();
+	}
+
+	getBatChargeRatio(): number {
+		return this.weapons.getChargeRatio();
+	}
+
+	startBatCharge(): void {
+		this.weapons.startCharge();
+	}
+
+	isBatCharging(): boolean {
+		return this.weapons.isCharging();
+	}
+
+	releaseBatCharge(
+		onCombatHit?: (ev: {
+			agentId: string;
+			weapon: WeaponKind;
+			hp: number;
+			knockedDown: boolean;
+			headshot: boolean;
+			ko: boolean;
+			heavy?: boolean;
+		}) => void,
+	): boolean {
+		const res = this.weapons.releaseCharge();
+		if (!res.fired) return false;
+		return this.resolveWeaponAttack("bat", res.heavy, onCombatHit);
+	}
+
+	triggerInteractGesture(): void {
+		this.weapons.triggerInteractGesture();
+	}
+
 	reloadWeapon(): boolean {
-		return this.weapons.reload();
+		const ok = this.weapons.reload();
+		if (ok) {
+			this.audio.unlock();
+			this.audio.playReloadSound();
+		}
+		return ok;
 	}
 
 	reviveAgent(agentId: string): void {
@@ -1043,23 +1186,53 @@ export class OfficeEngine {
 			knockedDown: boolean;
 			headshot: boolean;
 			ko: boolean;
+			heavy?: boolean;
 		}) => void,
+		heavy = false,
 	): boolean {
 		const eq = this.weapons.getEquipped();
 		if (!eq || !this.layout) return false;
-		if (!this.weapons.triggerAttack()) return false;
+		const ammoBefore = eq === "gun" ? this.weapons.getAmmoState() : null;
+		if (!this.weapons.triggerAttack(heavy)) {
+			if (eq === "gun" && ammoBefore && !ammoBefore.reloading && ammoBefore.ammo <= 0) {
+				this.audio.unlock();
+				this.audio.playDryFire();
+				this.audio.playReloadSound();
+			}
+			return false;
+		}
+		return this.resolveWeaponAttack(eq, heavy, onCombatHit);
+	}
+
+	private resolveWeaponAttack(
+		eq: WeaponKind,
+		heavy: boolean,
+		onCombatHit?: (ev: {
+			agentId: string;
+			weapon: WeaponKind;
+			hp: number;
+			knockedDown: boolean;
+			headshot: boolean;
+			ko: boolean;
+			heavy?: boolean;
+		}) => void,
+	): boolean {
+		if (!this.layout) return false;
 		this.audio.unlock();
-		this.audio.playWeaponSwing(eq);
+		this.audio.playWeaponSwing(eq, heavy);
+		if (eq === "gun" && this.weapons.getAmmoState().reloading) {
+			window.setTimeout(() => this.audio.playReloadSound(), 140);
+		}
 
 		// Punchy FPS recoil kick per weapon
-		if (eq === "gun") this.player.addCameraKick(0.048, (Math.random() - 0.5) * 0.02);
-		else if (eq === "bat") this.player.addCameraKick(0.028, -0.055);
-		else this.player.addCameraKick(0.02, (Math.random() - 0.5) * 0.022);
+		if (eq === "gun") this.player.addCameraKick(0.052, (Math.random() - 0.5) * 0.024);
+		else if (eq === "bat") this.player.addCameraKick(heavy ? 0.048 : 0.028, heavy ? -0.088 : -0.055);
+		else this.player.addCameraKick(0.022, (Math.random() - 0.5) * 0.026);
 
 		// Full-body vertical capsule ray hit detection (works standing, seated, or knocked down!)
-		const maxDist = eq === "gun" ? 24.0 : eq === "bat" ? 3.6 : 3.4;
-		const rayRadius = eq === "gun" ? (this.weapons.isAiming() ? 0.34 : 0.42) : eq === "bat" ? 0.68 : 0.58;
-		const minDot = eq === "bat" ? 0.55 : eq === "saw" ? 0.62 : 0.90;
+		const maxDist = eq === "gun" ? 24.0 : eq === "bat" ? (heavy ? 3.9 : 3.6) : 3.4;
+		const rayRadius = eq === "gun" ? (this.weapons.isAiming() ? 0.34 : 0.42) : eq === "bat" ? (heavy ? 0.78 : 0.68) : 0.58;
+		const minDot = eq === "bat" ? 0.52 : eq === "saw" ? 0.62 : 0.90;
 		const origin = this.camera.position;
 		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
 		let bestId: string | null = null;
@@ -1111,13 +1284,16 @@ export class OfficeEngine {
 		}
 
 		if (bestId && bestHitPos) {
-			this.weapons.spawnImpactSparks(bestHitPos);
-			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z });
-			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout);
+			this.weapons.spawnImpactSparks(bestHitPos, heavy || bestHeadshot);
+			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z }, heavy, bestHeadshot);
+			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy);
 			if (res) {
+				if (heavy || bestHeadshot || res.ko) {
+					this.hitStopTimer = res.ko ? 0.055 : heavy ? 0.048 : 0.036;
+				}
 				if (eq === "bat" || res.knockedDown || res.ko) {
-					this.weapons.spawnPaperBurst(bestHitPos, eq === "bat" ? 8 : 5);
-					this.player.addCameraKick(0.036, (Math.random() - 0.5) * 0.04);
+					this.weapons.spawnPaperBurst(bestHitPos, heavy ? 12 : eq === "bat" ? 8 : 5);
+					this.player.addCameraKick(heavy ? 0.055 : 0.036, (Math.random() - 0.5) * (heavy ? 0.06 : 0.04));
 				}
 				onCombatHit?.({
 					agentId: bestId,
@@ -1126,6 +1302,7 @@ export class OfficeEngine {
 					knockedDown: res.knockedDown,
 					headshot: bestHeadshot,
 					ko: res.ko,
+					heavy,
 				});
 			}
 		}
@@ -1200,6 +1377,9 @@ export class OfficeEngine {
 			bufferHeight: canvas.height,
 			drawCalls: this.lastDrawCalls,
 			triangles: this.lastTriangles,
+			geometries: this.renderer.info.memory.geometries,
+			textures: this.renderer.info.memory.textures,
+			programs: this.renderer.info.programs?.length ?? 0,
 			rooms: this.layout?.rooms.length ?? 0,
 			agents: this.agentsById.size,
 		};
@@ -1210,8 +1390,14 @@ export class OfficeEngine {
 		this.rafId = requestAnimationFrame(this.loop);
 		this.timer.update();
 		const rawDt = this.timer.getDelta();
-		const dt = Math.min(0.05, Math.max(0.001, rawDt));
+		const fullDt = Math.min(0.05, Math.max(0.001, rawDt));
 		const elapsed = this.timer.getElapsed();
+		let simDt = fullDt;
+		if (this.hitStopTimer > 0) {
+			this.hitStopTimer = Math.max(0, this.hitStopTimer - fullDt);
+			simDt = fullDt * 0.12;
+		}
+		const dt = simDt;
 
 		if (rawDt > 0.0001) {
 			const instMs = rawDt * 1000;
@@ -1222,23 +1408,25 @@ export class OfficeEngine {
 		if (this.layout) {
 			if (!this.overviewActive) {
 				this.player.update(dt, this.layout);
-				const targetFov = this.weapons.isAiming() && this.weapons.getEquipped() === "gun" ? 50 : 62;
+				const isAimingGun = this.weapons.isAiming() && this.weapons.getEquipped() === "gun";
+				const targetFov = isAimingGun ? 50 : this.player.isSprinting ? 66 : 62;
 				if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-					this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
+					this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
 					this.camera.updateProjectionMatrix();
 				}
 			}
-			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed());
+			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed(), this.player.bobPhase);
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
 			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms);
 			this.workstations?.update(dt, elapsed, this.agentsById, this.player.pos);
+			this.peerSystem?.update(dt, elapsed);
 			this.characters?.update(
 				dt,
 				elapsed,
 				this.player.pos,
 				this.agentsById,
 				(id) => this.audio.getSpeakingAmplitude(id),
-				(id, pos, dist) => this.audio.playKeystroke(id, pos, dist),
+				(id, pos, dist, kind) => this.audio.playKeystroke(id, pos, dist, kind),
 				(agentId, slotIndex) => {
 					const agent = this.agentsById.get(agentId);
 					if (agent && this.layout) {
@@ -1267,6 +1455,15 @@ export class OfficeEngine {
 					}
 				},
 				this.overviewActive,
+				(id, pos, dist) => this.audio.playChairSwivel(id, pos, dist),
+				(kind) => {
+					if (this.layout) {
+						this.audio.playElevator(kind, { x: 0, y: 1.4, z: this.layout.lobby.maxZ - 0.5 });
+						this.arch?.triggerElevatorCycle(kind);
+					}
+				},
+				(pos, impactSpeed) => this.audio.playBodyThud(pos, impactSpeed),
+				(pos) => this.audio.playChairKick(pos),
 			);
 			if (this.characters) {
 				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
@@ -1484,20 +1681,64 @@ export class OfficeEngine {
 									: this.player.pos.z > this.layout.lobby.minZ
 										? "RECEPTION LOBBY"
 										: "MAIN CORRIDOR";
-			const rKey = `${this.overviewActive ? "ov" : inBoss ? "boss" : inWeapons ? "weapons" : inConf ? "conf" : inCoffee ? "coffee" : room?.id ?? "hall"}:${room?.hasAlert ? 1 : 0}`;
+			const zoneKey = inBoss
+				? "boss"
+				: inWeapons
+					? "weapons"
+					: inConf
+						? "conf"
+						: inCoffee
+							? "coffee"
+							: room?.id ?? (this.player.pos.z > this.layout.lobby.minZ ? "lobby" : "hall");
+			const audioZone: AudioZone = inBoss
+				? "boss"
+				: inWeapons
+					? "weapons"
+					: inConf
+						? "conf"
+						: inCoffee
+							? "coffee"
+							: room
+								? "wing"
+								: this.player.pos.z > this.layout.lobby.minZ
+									? "lobby"
+									: "hall";
+			if (audioZone !== this.lastAudioZone) {
+				this.lastAudioZone = audioZone;
+				this.audio.setZone(audioZone);
+			}
+			// Subtle smooth per-zone ambient color-temperature grading
+			if (this.hemiLight && !this.overviewActive) {
+				const targetSky =
+					audioZone === "boss"
+						? 0xfff0d6
+						: audioZone === "coffee"
+							? 0xfff5e2
+							: audioZone === "weapons"
+								? 0xffdfd0
+								: audioZone === "conf"
+									? 0xe8f6f2
+									: 0xeef6f3;
+				this.tmpSkyColor.setHex(targetSky);
+				this.hemiLight.color.lerp(this.tmpSkyColor, Math.min(1, dt * 1.8));
+			}
+			const rKey = `${this.overviewActive ? "ov" : zoneKey}:${room?.hasAlert ? 1 : 0}`;
 			if (rKey !== this.lastRoomKey) {
 				this.lastRoomKey = rKey;
 				this.callbacks.onRoomChange(label, Boolean(room?.hasAlert), room?.id ?? null);
 			}
 		}
 
-		// Throttle shadow-map rendering to 30 Hz and measure accurate full-frame draw stats
+		// Throttle shadow-map rendering to 20 Hz and measure accurate full-frame draw stats
 		this.frameCounter++;
-		if ((this.frameCounter & 1) === 0) {
+		if (this.frameCounter % 3 === 0) {
 			this.renderer.shadowMap.needsUpdate = true;
 		}
 		this.renderer.info.reset();
 		this.composer.render(dt);
+		if (!this.overviewActive) {
+			this.weapons.renderOverlay(this.renderer);
+		}
 		this.lastDrawCalls = this.renderer.info.render.calls;
 		this.lastTriangles = this.renderer.info.render.triangles;
 	};
@@ -1514,6 +1755,7 @@ export class OfficeEngine {
 		this.workstations?.dispose();
 		this.characters?.dispose();
 		this.tubes?.dispose();
+		this.peerSystem?.dispose();
 		this.weapons.dispose();
 		this.composer.dispose();
 		this.renderer.dispose();

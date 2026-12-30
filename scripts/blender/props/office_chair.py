@@ -173,11 +173,11 @@ def _tris(obs):
 
 # ------------------------------------------------------------------ build
 def build():
-    fabric = mesh.mat("ChairFabric", mesh.srgb(0x2D3F3B), rough=0.92)
-    piping = mesh.mat("ChairPiping", mesh.srgb(0x56695F), rough=0.78)
-    shell = mesh.mat("ChairShell", mesh.srgb(0x1C1E20), rough=0.5)
-    chrome = mesh.mat("ChairChrome", mesh.srgb(0xDDE2E6), rough=0.15, metal=1.0)
-    rubber = mesh.mat("ChairRubber", mesh.srgb(0x121314), rough=0.8)
+    fabric = mesh.pbr_mat("ChairFabric", "fabric", tint=mesh.srgb(0x223E36), rough=0.88, sheen=0.55, normal_strength=0.42, max_size=256)
+    piping = mesh.mat("ChairPiping", mesh.srgb(0x4E6459), rough=0.78, sheen=0.35)
+    shell = mesh.mat("ChairShell", mesh.srgb(0x191C1E), rough=0.52)
+    chrome = mesh.pbr_mat("ChairChrome", "metal", tint=mesh.srgb(0xDDE2E6), rough=0.16, metal=1.0, normal_strength=0.18, max_size=256)
+    rubber = mesh.mat("ChairRubber", mesh.srgb(0x121314), rough=0.76)
 
     _base(chrome, shell)
     _casters(chrome, shell, rubber)

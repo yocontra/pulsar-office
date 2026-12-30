@@ -125,7 +125,7 @@ def build_cladding(white, glow):
     for i in range(count):
         a = x0 + i * (width + GAP)
         # Eight broad flutes per panel: narrower flutes alias into moire bands from across the lobby.
-        section = fluted_section(a, a + width, 8, 0.011, 0.010, 0.030, CLAD)
+        section = fluted_section(a, a + width, 8, 0.017, 0.010, 0.030, CLAD)
         panel = mesh.prism(f"Fascia{i}", [(s, -(BODY_Z + d)) for s, d in section], FASCIA_TOP - BODY_Y0, white,
                            plane="XY", loc=(0, 0, (FASCIA_TOP + BODY_Y0) / 2), bevel=0)
         mesh.finish(panel, 0, sharp=28.0)  # crisp flute arrises (the first flute facet turns 34 degrees)
@@ -140,11 +140,11 @@ def build_cladding(white, glow):
 
 
 def build():
-    white = mesh.mat("RecWhite", mesh.srgb(0xECEDE8), rough=0.25, coat=0.3)
-    walnut = mesh.mat("RecWalnut", (0.19, 0.10, 0.052), rough=0.42)
-    brass = mesh.mat("RecBrass", mesh.srgb(0x8A6A34), rough=0.3, metal=1.0)
-    shadow = mesh.mat("RecShadow", mesh.srgb(0x1A1C1E), rough=0.65)
-    glow = mesh.mat("RecGlow", (0.75, 0.98, 0.90), rough=0.5, emission=(0.75, 0.98, 0.90), strength=1.5)
+    white = mesh.pbr_mat("RecWhite", "plaster", tint=mesh.srgb(0xDCDED8), rough=0.42, coat=0.14, normal_strength=0.22, max_size=256)
+    walnut = mesh.pbr_mat("RecWalnut", "walnut", tint=mesh.srgb(0x6E4932), rough=0.38, coat=0.18, normal_strength=0.40, max_size=256)
+    brass = mesh.pbr_mat("RecBrass", "metal", tint=mesh.srgb(0xC29B52), rough=0.24, metal=1.0, normal_strength=0.25, max_size=256)
+    shadow = mesh.mat("RecShadow", mesh.srgb(0x16191B), rough=0.68)
+    glow = mesh.mat("RecGlow", (0.24, 0.92, 0.76), rough=0.45, emission=(0.24, 0.92, 0.76), strength=2.4)
 
     build_counter(walnut)
     build_toe_kick(brass)

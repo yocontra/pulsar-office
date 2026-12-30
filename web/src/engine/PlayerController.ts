@@ -31,8 +31,25 @@ export class PlayerController {
 	private lastDragY = 0;
 	private pointerLocked = false;
 	private headBobPhase = 0;
-	private stepCooldown = 0;
-	private leanTarget: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
+	private bobOffsetY = 0;
+	private bobOffsetX = 0;
+	private sprintingNow = false;
+	private strafeRoll = 0;
+	private landDip = 0;
+	private landDipVel = 0;
+	private takeoffDip = 0;
+	private leanState: {
+		fromPos: THREE.Vector3;
+		fromYaw: number;
+		fromPitch: number;
+		toPos: THREE.Vector3;
+		toYaw: number;
+		toPitch: number;
+		t: number;
+		duration: number;
+		returning: boolean;
+		sitDip: boolean;
+	} | null = null;
 	private savedPose: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
 	private exitLeanTimer: ReturnType<typeof setTimeout> | null = null;
 	private enabled = true;
@@ -43,6 +60,19 @@ export class PlayerController {
 	private verticalVel = 0;
 	private grounded = true;
 
+	get isSprinting(): boolean {
+		return this.sprintingNow;
+	}
+
+	get bobPhase(): number {
+		return this.headBobPhase;
+	}
+
+	get isLeaningIn(): boolean {
+		return this.leanState !== null && !this.leanState.returning;
+	}
+
+	private stepCooldown = 0;
 	private readonly camera: THREE.PerspectiveCamera;
 	private readonly domElement: HTMLElement;
 	private readonly audio: SpatialAudio;
@@ -80,10 +110,6 @@ export class PlayerController {
 		return this.pointerLocked;
 	}
 
-	get isLeaningIn(): boolean {
-		return this.leanTarget !== null;
-	}
-
 	addCameraKick(pitchKick: number, yawKick: number): void {
 		this.recoilPitch += pitchKick;
 		this.recoilYaw += yawKick;
@@ -102,7 +128,7 @@ export class PlayerController {
 
 	teleport(x: number, z: number, yaw: number, pitch = -0.02): void {
 		this.clearExitLeanTimer();
-		this.leanTarget = null;
+		this.leanState = null;
 		this.savedPose = null;
 		this.pos.set(x, PLAYER_EYE_HEIGHT, z);
 		this.yaw = yaw;
@@ -112,7 +138,7 @@ export class PlayerController {
 
 	setExactCamera(pos: THREE.Vector3, lookAt: THREE.Vector3): void {
 		this.clearExitLeanTimer();
-		this.leanTarget = null;
+		this.leanState = null;
 		this.savedPose = null;
 		this.pos.copy(pos);
 		this.camera.position.copy(pos);
@@ -125,20 +151,25 @@ export class PlayerController {
 	leanToTerminal(termPos: THREE.Vector3, facingYaw: number): void {
 		this.clearExitLeanTimer();
 		if (!this.savedPose) {
-			this.savedPose = {
-				pos: this.pos.clone(),
-				yaw: this.yaw,
-				pitch: this.pitch,
-			};
+			this.savedPose = { pos: this.pos.clone(), yaw: this.yaw, pitch: this.pitch };
 		}
+		this.bobOffsetX = 0; this.bobOffsetY = 0; this.landDip = 0; this.landDipVel = 0; this.takeoffDip = 0; this.strafeRoll = 0;
+		this.velocity.set(0, 0, 0);
 		const dist = 0.62;
 		const dx = -Math.sin(facingYaw) * dist;
 		const dz = -Math.cos(facingYaw) * dist;
 		const targetPos = new THREE.Vector3(termPos.x + dx, termPos.y + 0.25, termPos.z + dz);
-		this.leanTarget = {
-			pos: targetPos,
-			yaw: facingYaw,
-			pitch: -0.04,
+		this.leanState = {
+			fromPos: this.pos.clone(),
+			fromYaw: this.yaw,
+			fromPitch: this.pitch,
+			toPos: targetPos,
+			toYaw: facingYaw,
+			toPitch: -0.04,
+			t: 0,
+			duration: 0.38,
+			returning: false,
+			sitDip: false,
 		};
 		if (document.pointerLockElement === this.domElement) {
 			document.exitPointerLock?.();
@@ -149,19 +180,24 @@ export class PlayerController {
 	sitInBossChair(chairPos: THREE.Vector3, lookAtTarget: THREE.Vector3): void {
 		this.clearExitLeanTimer();
 		if (!this.savedPose) {
-			this.savedPose = {
-				pos: this.pos.clone(),
-				yaw: this.yaw,
-				pitch: this.pitch,
-			};
+			this.savedPose = { pos: this.pos.clone(), yaw: this.yaw, pitch: this.pitch };
 		}
+		this.bobOffsetX = 0; this.bobOffsetY = 0; this.landDip = 0; this.landDipVel = 0; this.takeoffDip = 0; this.strafeRoll = 0;
+		this.velocity.set(0, 0, 0);
 		const targetPos = new THREE.Vector3(chairPos.x - 0.08, 1.24, chairPos.z + 0.05);
 		const m = new THREE.Matrix4().lookAt(targetPos, lookAtTarget, new THREE.Vector3(0, 1, 0));
 		const euler = new THREE.Euler().setFromRotationMatrix(m, "YXZ");
-		this.leanTarget = {
-			pos: targetPos,
-			yaw: euler.y,
-			pitch: euler.x,
+		this.leanState = {
+			fromPos: this.pos.clone(),
+			fromYaw: this.yaw,
+			fromPitch: this.pitch,
+			toPos: targetPos,
+			toYaw: euler.y,
+			toPitch: euler.x,
+			t: 0,
+			duration: 0.56,
+			returning: false,
+			sitDip: true,
 		};
 		if (document.pointerLockElement === this.domElement) {
 			document.exitPointerLock?.();
@@ -171,15 +207,22 @@ export class PlayerController {
 	exitLean(): void {
 		this.clearExitLeanTimer();
 		if (this.savedPose) {
-			this.leanTarget = this.savedPose;
+			const ret = this.savedPose;
 			this.savedPose = null;
-			// Schedule snap-free clear once close
-			this.exitLeanTimer = setTimeout(() => {
-				this.exitLeanTimer = null;
-				if (!this.savedPose) this.leanTarget = null;
-			}, 450);
+			this.leanState = {
+				fromPos: this.pos.clone(),
+				fromYaw: this.yaw,
+				fromPitch: this.pitch,
+				toPos: ret.pos.clone(),
+				toYaw: ret.yaw,
+				toPitch: ret.pitch,
+				t: 0,
+				duration: 0.40,
+				returning: true,
+				sitDip: false,
+			};
 		} else {
-			this.leanTarget = null;
+			this.leanState = null;
 		}
 	}
 
@@ -215,7 +258,7 @@ export class PlayerController {
 	};
 
 	private onMouseMove = (e: MouseEvent) => {
-		if (!this.enabled || this.leanTarget) return;
+		if (!this.enabled || this.leanState) return;
 		const sens = 0.0022;
 		if (this.pointerLocked) {
 			this.yaw -= e.movementX * sens;
@@ -234,7 +277,7 @@ export class PlayerController {
 		this.audio.unlock();
 		(document.activeElement as HTMLElement | null)?.blur?.();
 		this.domElement.focus({ preventScroll: true });
-		if (!this.enabled || e.button !== 0 || this.leanTarget) return;
+		if (!this.enabled || e.button !== 0 || this.leanState) return;
 		if (!this.pointerLocked) {
 			this.requestPointerLock();
 			this.dragging = true;
@@ -276,16 +319,23 @@ export class PlayerController {
 	}
 
 	update(dt: number, layout: FloorLayout): void {
-		if (this.leanTarget) {
-			const k = Math.min(1, dt * 8.5);
-			this.pos.lerp(this.leanTarget.pos, k);
-			// Shortest angle lerp for yaw
-			let dy = this.leanTarget.yaw - this.yaw;
+		if (this.leanState) {
+			const ls = this.leanState;
+			ls.t = Math.min(1, ls.t + dt / Math.max(0.05, ls.duration));
+			const u = ls.t;
+			const s = u * u * u * (u * (u * 6 - 15) + 10); // smootherstep
+			this.pos.lerpVectors(ls.fromPos, ls.toPos, s);
+			if (ls.sitDip) this.pos.y -= 0.045 * Math.sin(u * Math.PI);
+			let dy = ls.toYaw - ls.fromYaw;
 			while (dy > Math.PI) dy -= Math.PI * 2;
 			while (dy < -Math.PI) dy += Math.PI * 2;
-			this.yaw += dy * k;
-			this.pitch += (this.leanTarget.pitch - this.pitch) * k;
+			this.yaw = ls.fromYaw + dy * s;
+			this.pitch = ls.fromPitch + (ls.toPitch - ls.fromPitch) * s;
+			this.strafeRoll *= Math.exp(-dt * 12);
 			this.applyCamera();
+			if (ls.t >= 1 && ls.returning) {
+				this.leanState = null;
+			}
 			return;
 		}
 
@@ -307,6 +357,7 @@ export class PlayerController {
 		}
 
 		const sprinting = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+		this.sprintingNow = sprinting;
 		const speed = sprinting ? 7.2 : 3.4;
 		const forwardX = -Math.sin(this.yaw);
 		const forwardZ = -Math.cos(this.yaw);
@@ -338,13 +389,15 @@ export class PlayerController {
 			this.recoilYaw = 0;
 		}
 
-		// Jump physics (Spacebar; clamped below corridor ceiling)
+		// Jump physics (Spacebar; clamped below corridor ceiling) with spring landing dip & distinct foley
 		if (this.enabled && this.grounded && this.keys.has("Space")) {
 			this.verticalVel = 4.6;
 			this.grounded = false;
-			this.audio.playFootstep(floorSurfaceAt(layout, this.pos.x, this.pos.z), true);
+			this.takeoffDip = -0.025;
+			this.audio.playJump(floorSurfaceAt(layout, this.pos.x, this.pos.z));
 		}
 		if (!this.grounded) {
+			const prevVy = this.verticalVel;
 			this.verticalVel -= 14.5 * dt;
 			this.verticalOffset += this.verticalVel * dt;
 			if (this.verticalOffset > 0.82) {
@@ -353,28 +406,47 @@ export class PlayerController {
 			}
 			if (this.verticalOffset <= 0) {
 				this.verticalOffset = 0;
+				const impact = Math.abs(prevVy);
 				this.verticalVel = 0;
 				this.grounded = true;
-				this.audio.playFootstep(floorSurfaceAt(layout, this.pos.x, this.pos.z), true);
+				this.landDipVel -= THREE.MathUtils.clamp(impact * 0.24, 0.35, 1.15);
+				this.audio.playLand(floorSurfaceAt(layout, this.pos.x, this.pos.z), impact);
 			}
 		}
 
-		// Subtle realistic head-bob & surface-aware footsteps (suppressed while airborne)
+		// Critically-damped landing dip spring
+		this.landDipVel += (-135 * this.landDip - 18.5 * this.landDipVel) * dt;
+		this.landDip = THREE.MathUtils.clamp(this.landDip + this.landDipVel * dt, -0.14, 0.03);
+		this.takeoffDip *= Math.exp(-dt * 10);
+
+		// Sinusoidal figure-8 head-bob + gentle strafe roll + surface-aware footsteps
 		const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+		const speedNorm = Math.min(1, hSpeed / 3.4);
 		if (this.grounded && hSpeed > 0.35) {
 			const rate = sprinting ? 12.2 : 8.4;
 			this.headBobPhase += dt * rate;
-			const bobY = Math.sin(this.headBobPhase) * 0.022 * Math.min(1, hSpeed / 3.2);
-			this.pos.y = PLAYER_EYE_HEIGHT + bobY;
+			const targetY = Math.sin(this.headBobPhase) * (sprinting ? 0.036 : 0.024) * speedNorm;
+			const targetX = Math.cos(this.headBobPhase * 0.5) * (sprinting ? 0.017 : 0.011) * speedNorm;
+			const kBob = 1 - Math.exp(-dt * 14);
+			this.bobOffsetY += (targetY - this.bobOffsetY) * kBob;
+			this.bobOffsetX += (targetX - this.bobOffsetX) * kBob;
 			this.stepCooldown -= dt;
 			if (this.stepCooldown <= 0) {
 				this.audio.playFootstep(floorSurfaceAt(layout, this.pos.x, this.pos.z), sprinting);
 				this.stepCooldown = sprinting ? 0.28 : 0.45;
 			}
 		} else {
-			this.pos.y = PLAYER_EYE_HEIGHT + this.verticalOffset;
+			const kDecay = Math.exp(-dt * 12);
+			this.bobOffsetY *= kDecay;
+			this.bobOffsetX *= kDecay;
 			if (this.grounded) this.stepCooldown = 0.1;
 		}
+		this.pos.y = PLAYER_EYE_HEIGHT + this.verticalOffset;
+
+		const localRightVel = this.velocity.x * rightX + this.velocity.z * rightZ;
+		const rollTarget = -THREE.MathUtils.clamp(localRightVel / (sprinting ? 7.2 : 3.4), -1, 1) * 0.011
+			+ (sprinting && this.grounded ? Math.cos(this.headBobPhase * 0.5) * 0.0022 * speedNorm : 0);
+		this.strafeRoll += (rollTarget - this.strafeRoll) * (1 - Math.exp(-dt * 10));
 
 		this.applyCamera();
 
@@ -389,11 +461,17 @@ export class PlayerController {
 	}
 
 	private applyCamera(): void {
-		this.camera.position.copy(this.pos);
+		const rightX = Math.cos(this.yaw);
+		const rightZ = -Math.sin(this.yaw);
+		this.camera.position.set(
+			this.pos.x + rightX * this.bobOffsetX,
+			this.pos.y + this.bobOffsetY + this.landDip + this.takeoffDip,
+			this.pos.z + rightZ * this.bobOffsetX,
+		);
 		const euler = new THREE.Euler(
 			Math.max(-1.3, Math.min(1.2, this.pitch + this.recoilPitch)),
 			this.yaw + this.recoilYaw,
-			0,
+			this.strafeRoll,
 			"YXZ",
 		);
 		this.camera.quaternion.setFromEuler(euler);
@@ -447,16 +525,16 @@ export class PlayerController {
 			}
 		}
 
-		// Check weapon pickup slots inside Weapons Room
+		// Check weapon pickup slots inside Weapons Room (strongly prefer crosshair alignment)
 		for (const p of layout.weaponsRoom.pickups) {
 			const tx = p.pos.x - this.pos.x;
-			const ty = p.pos.y + 0.1 - this.pos.y;
+			const ty = p.pos.y + 0.16 - this.pos.y;
 			const tz = p.pos.z - this.pos.z;
 			const dist = Math.hypot(tx, ty, tz);
-			if (dist > 2.8) continue;
+			if (dist > 3.2) continue;
 			const dot = fwd.dot(new THREE.Vector3(tx, ty, tz).normalize());
-			if (dot < 0.82) continue;
-			const score = dist * (1.2 - dot);
+			if (dot < 0.88) continue;
+			const score = (1 - dot) * 4.5 + dist * 0.15;
 			if (score < bestScore) {
 				bestScore = score;
 				best = {

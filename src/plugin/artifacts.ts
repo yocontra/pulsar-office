@@ -4,6 +4,8 @@ import { dirname, extname, join, normalize, relative, resolve, sep } from "node:
 import { Readable } from "node:stream";
 import type {
 	AgentWorkBoard,
+	ConferenceScreenContent,
+	ConferenceScreenTask,
 	WorkCategory,
 	WorkChart,
 	WorkMediaItem,
@@ -19,6 +21,7 @@ const MEDIA_EXT: Record<string, { kind: WorkMediaItem["kind"]; mime: string }> =
 	".mp4": { kind: "video", mime: "video/mp4" },
 	".webm": { kind: "video", mime: "video/webm" },
 	".glb": { kind: "model", mime: "model/gltf-binary" },
+	".gltf": { kind: "model", mime: "model/gltf+json" },
 };
 
 const SKIP_DIRS = new Set([
@@ -791,4 +794,75 @@ export async function serveConfinedMedia(
 			"Content-Length": String(st.size),
 		},
 	});
+}
+
+const CONF_TASK_STATUSES = new Set<ConferenceScreenTask["status"]>(["done", "active", "blocked", "todo"]);
+
+export function sanitizeConferenceScreen(raw: unknown): ConferenceScreenContent | null {
+	if (!raw || typeof raw !== "object") return null;
+	const o = raw as Record<string, unknown>;
+	const roomKey = typeof o.roomKey === "string" ? o.roomKey.trim().slice(0, 64) : "";
+	const title = typeof o.title === "string" ? o.title.trim().slice(0, 80) : "";
+	if (!roomKey || !title) return null;
+	const tasks: ConferenceScreenTask[] = [];
+	if (Array.isArray(o.tasks)) {
+		for (const it of o.tasks.slice(0, 12)) {
+			if (!it || typeof it !== "object") continue;
+			const t = it as Record<string, unknown>;
+			if (typeof t.title !== "string" || !t.title.trim()) continue;
+			const st =
+				typeof t.status === "string" && CONF_TASK_STATUSES.has(t.status as ConferenceScreenTask["status"])
+					? (t.status as ConferenceScreenTask["status"])
+					: "todo";
+			tasks.push({
+				id: typeof t.id === "string" ? t.id.slice(0, 32) : `t-${tasks.length}`,
+				title: t.title.trim().slice(0, 80),
+				status: st,
+				...(typeof t.owner === "string" && t.owner.trim() ? { owner: t.owner.trim().slice(0, 32) } : {}),
+			});
+		}
+	}
+	const metrics: WorkMetric[] = [];
+	if (Array.isArray(o.metrics)) {
+		for (const it of o.metrics.slice(0, 6)) {
+			if (!it || typeof it !== "object") continue;
+			const m = it as Record<string, unknown>;
+			if (typeof m.label !== "string" || typeof m.value !== "string") continue;
+			metrics.push({
+				label: m.label.slice(0, 32),
+				value: m.value.slice(0, 32),
+				...(typeof m.delta === "string" ? { delta: m.delta.slice(0, 20) } : {}),
+				...(m.status === "good" || m.status === "warn" || m.status === "bad" ? { status: m.status } : {}),
+			});
+		}
+	}
+	const pctRaw = typeof o.progressPct === "number" && Number.isFinite(o.progressPct) ? o.progressPct : undefined;
+	return {
+		roomKey,
+		title,
+		...(typeof o.subtitle === "string" && o.subtitle.trim() ? { subtitle: o.subtitle.trim().slice(0, 120) } : {}),
+		...(pctRaw !== undefined ? { progressPct: Math.max(0, Math.min(100, Math.round(pctRaw))) } : {}),
+		...(typeof o.statusText === "string" && o.statusText.trim() ? { statusText: o.statusText.trim().slice(0, 32) } : {}),
+		...(tasks.length > 0 ? { tasks } : {}),
+		...(metrics.length > 0 ? { metrics } : {}),
+		...(typeof o.notes === "string" && o.notes.trim() ? { notes: o.notes.trim().slice(0, 160) } : {}),
+		...(typeof o.updatedBy === "string" && o.updatedBy.trim() ? { updatedBy: o.updatedBy.trim().slice(0, 48) } : {}),
+		updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : Date.now(),
+	};
+}
+
+export async function scanConferenceScreenFile(
+	cwd: string,
+	roomKey: string,
+): Promise<ConferenceScreenContent | null> {
+	for (const rel of [".office/conference.json", ".pulsar-office/conference.json"]) {
+		const p = join(cwd, rel);
+		if (!existsSync(p)) continue;
+		try {
+			const raw = JSON.parse(await readFile(p, "utf8"));
+			const parsed = sanitizeConferenceScreen({ ...(raw as Record<string, unknown>), roomKey: (raw as { roomKey?: string })?.roomKey || roomKey });
+			if (parsed) return parsed;
+		} catch {}
+	}
+	return null;
 }

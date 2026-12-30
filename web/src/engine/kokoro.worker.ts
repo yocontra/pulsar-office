@@ -48,40 +48,36 @@ async function initModel(ortBaseUrl: string): Promise<void> {
 		}
 	};
 
-	const tryLoad = async (device: "webgpu" | "wasm", dtype: "fp32" | "fp16" | "q8" | "q4f16") => {
-		activeBackend = device;
+	const tryLoad = async (dtype: "q8" | "fp32") => {
+		// Always run on multi-threaded SIMD WASM — onnxruntime-web WebGPU ConvTranspose/ISTFT
+		// triggers metallic/robotic phase distortion on Apple Silicon and desktop GPUs.
+		activeBackend = "wasm";
 		self.postMessage({
 			type: "status",
 			state: "loading",
-			backend: device,
+			backend: "wasm",
 			pct: 0,
-			label: `Starting Kokoro-82M (${device.toUpperCase()} ${dtype})...`,
+			label: `Starting Kokoro-82M (WASM ${dtype})...`,
 		});
 		return await KokoroTTS.from_pretrained(MODEL_ID, {
 			dtype,
-			device,
+			device: "wasm",
 			progress_callback: onProgress as never,
 		});
 	};
 
 	try {
-		const gpu = await hasWebGpu();
-		if (gpu.ok) {
-			// Skip fp16 on WebGPU (corrupts ISTFT vocoder on Apple Silicon and causes choppy/low-bitrate audio).
-			try {
-				tts = await tryLoad("webgpu", "fp32");
-			} catch {
-				tts = await tryLoad("wasm", "q8");
-			}
-		} else {
-			tts = await tryLoad("wasm", "q8");
+		try {
+			tts = await tryLoad("q8");
+		} catch {
+			tts = await tryLoad("fp32");
 		}
 		self.postMessage({
 			type: "status",
 			state: "ready",
 			backend: activeBackend,
 			pct: 100,
-			label: `Kokoro-82M ready (${activeBackend.toUpperCase()})`,
+			label: "Kokoro-82M ready (WASM)",
 		});
 	} catch (err) {
 		tts = null;
@@ -115,17 +111,33 @@ self.onmessage = async (ev: MessageEvent<WorkerIn>) => {
 				voice: msg.voice as never,
 				speed: msg.speed ?? 1.0,
 			});
-			const pcm = new Float32Array(out.audio.length);
-			for (let i = 0; i < out.audio.length; i++) {
-				const s = out.audio[i]!;
-				pcm[i] = Number.isFinite(s) ? Math.max(-0.98, Math.min(0.98, s)) : 0;
+			const raw = out.audio;
+			const sr = out.sampling_rate;
+			const padSamples = Math.floor(sr * 0.015);
+			let start = 0;
+			let end = raw.length - 1;
+			while (start < raw.length && Math.abs(raw[start] ?? 0) < 0.004) start++;
+			while (end > start && Math.abs(raw[end] ?? 0) < 0.004) end--;
+			start = Math.max(0, start - padSamples);
+			end = Math.min(raw.length - 1, end + padSamples);
+			const outLen = Math.max(1, end - start + 1);
+			const pcm = new Float32Array(outLen);
+			const fade = Math.min(Math.floor(sr * 0.006), Math.floor(outLen * 0.5));
+			for (let i = 0; i < outLen; i++) {
+				const s = raw[start + i]!;
+				let v = Number.isFinite(s) ? Math.max(-0.98, Math.min(0.98, s)) : 0;
+				if (fade > 0) {
+					if (i < fade) v *= 0.5 * (1 - Math.cos((Math.PI * i) / fade));
+					else if (i >= outLen - fade) v *= 0.5 * (1 - Math.cos((Math.PI * (outLen - 1 - i)) / fade));
+				}
+				pcm[i] = v;
 			}
 			(self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(
 				{
 					type: "audio",
 					id: msg.id,
 					pcm,
-					sampleRate: out.sampling_rate,
+					sampleRate: sr,
 				},
 				[pcm.buffer],
 			);

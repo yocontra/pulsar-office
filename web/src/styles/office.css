@@ -144,12 +144,80 @@ select {
 	background: rgba(255, 46, 66, 0.65);
 }
 
+.hud-reticle[data-target="agent"] {
+	border-radius: 3px;
+	transform: scale(1.45) rotate(45deg);
+}
+
+.hud-reticle[data-target="empty-desk"],
+.hud-reticle[data-target="manager-pc"] {
+	border-radius: 2px;
+	transform: scale(1.55);
+}
+
+.hud-reticle[data-target="weapon-pickup"] {
+	border-color: #ff8547;
+	transform: scale(1.65) rotate(45deg);
+}
+
 .hud-reticle.is-weapon {
 	width: 12px;
 	height: 12px;
 	margin: -6px 0 0 -6px;
 	border-color: rgba(255, 224, 138, 0.88);
 	background: transparent;
+}
+
+.hud-hitmarker.is-heavy::before,
+.hud-hitmarker.is-heavy::after {
+	background: #ffbe5c;
+	width: 26px;
+	margin-left: -13px;
+}
+
+.hud-hitmarker.is-ko::before,
+.hud-hitmarker.is-ko::after {
+	background: #ff1e32;
+	width: 30px;
+	height: 3.5px;
+	margin: -1.75px 0 0 -15px;
+}
+
+.hud-mode-pill.is-peer {
+	border-color: rgba(92, 225, 230, 0.72);
+	color: #5ce1e6;
+}
+
+.hud-vol-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 38px;
+	padding-right: 10px;
+	background: var(--lumon-surface);
+	border: 1px solid var(--lumon-border);
+	backdrop-filter: blur(10px);
+}
+
+.hud-vol-slider {
+	width: 64px;
+	accent-color: var(--lumon-accent);
+	cursor: pointer;
+}
+
+.hud-layer.is-cinema .hud-top-left,
+.hud-layer.is-cinema .hud-alerts-rail,
+.hud-layer.is-cinema .hud-hint-bar,
+.hud-layer.is-cinema .hud-prompt,
+.hud-layer.is-cinema .hud-weapons-bar {
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 220ms ease;
+}
+
+.hud-layer.is-locked .hud-hint-bar {
+	opacity: 0.18;
+	transition: opacity 320ms ease;
 }
 
 .hud-hitmarker {
@@ -353,17 +421,21 @@ select {
 /* Subtitles (live STT & spatial agent TTS) */
 .hud-subtitle {
 	position: absolute;
-	left: 50%;
-	bottom: 48px;
-	transform: translateX(-50%);
-	max-width: min(720px, 90vw);
-	padding: 8px 16px;
+	left: 16px;
+	bottom: 58px;
+	max-width: min(680px, calc(100vw - 480px));
+	padding: 8px 14px;
 	background: rgba(4, 14, 12, 0.86);
 	border: 1px solid var(--lumon-border);
 	font-size: 13px;
 	letter-spacing: 0.02em;
-	text-align: center;
+	text-align: left;
 	backdrop-filter: blur(8px);
+}
+
+.conference-overlay input[type="range"] {
+	accent-color: var(--lumon-accent);
+	cursor: pointer;
 }
 
 .hud-subtitle strong {
@@ -382,10 +454,11 @@ select {
 	font-family: var(--font-mono);
 	font-size: 10px;
 	letter-spacing: 0.08em;
-	color: rgba(200, 232, 222, 0.65);
-	background: rgba(6, 18, 15, 0.55);
-	padding: 5px 10px;
-	border: 1px solid rgba(96, 206, 173, 0.18);
+	color: rgba(226, 246, 239, 0.9);
+	background: rgba(6, 18, 15, 0.82);
+	padding: 6px 12px;
+	border: 1px solid rgba(96, 206, 173, 0.28);
+	transition: opacity 240ms ease;
 }
 
 .hud-alerts-rail {
@@ -519,6 +592,13 @@ select {
 	white-space: pre-wrap;
 }
 
+.lumon-panel-foot {
+	padding: 12px 18px;
+	background: #081c18;
+	border-top: 1px solid var(--lumon-border);
+	flex-shrink: 0;
+}
+
 .lumon-input-row {
 	display: flex;
 	gap: 8px;
@@ -614,7 +694,7 @@ select {
 
 .hud-weapons-bar {
 	position: absolute;
-	bottom: 16px;
+	bottom: 52px;
 	right: 16px;
 	display: flex;
 	align-items: center;
@@ -647,14 +727,26 @@ select {
 	left: 50%;
 	transform: translateX(-50%);
 	padding: 8px 18px;
-	background: rgba(92, 16, 22, 0.94);
-	border: 1px solid #ff4d5c;
-	color: #ffe8ea;
+	background: rgba(10, 34, 28, 0.94);
+	border: 1px solid rgba(94, 242, 194, 0.65);
+	color: #e4faf2;
 	font-family: var(--font-mono);
 	font-size: 11px;
 	font-weight: 700;
 	letter-spacing: 0.12em;
 	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+}
+
+.hud-status-toast.is-success {
+	background: rgba(10, 52, 34, 0.95);
+	border-color: #4ade80;
+	color: #dcfce7;
+}
+
+.hud-status-toast.is-alert {
+	background: rgba(92, 16, 22, 0.94);
+	border-color: #ff4d5c;
+	color: #ffe8ea;
 }
 
 /* Manager's Computer embedded Pulsar Web UI modal */
@@ -921,8 +1013,7 @@ select {
 	cursor: pointer;
 }
 
-.quickjump-item.is-selected,
-.quickjump-item:hover {
+.quickjump-item.is-selected {
 	border-color: var(--lumon-accent);
 	background: rgba(16, 54, 44, 0.94);
 }

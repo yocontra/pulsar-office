@@ -1,39 +1,51 @@
 import type { VoiceOption } from "./types.ts";
 
 export const KOKORO_VOICES: VoiceOption[] = [
-	// American Female (11)
+	// Interleaved US/UK voices so early agents sound maximally distinct in accent & timbre
+	// Female (15)
 	{ id: "af_heart", label: "Heart (US)", provider: "kokoro", gender: "female" },
+	{ id: "bf_emma", label: "Emma (UK)", provider: "kokoro", gender: "female" },
 	{ id: "af_bella", label: "Bella (US)", provider: "kokoro", gender: "female" },
-	{ id: "af_nicole", label: "Nicole (US)", provider: "kokoro", gender: "female" },
+	{ id: "bf_isabella", label: "Isabella (UK)", provider: "kokoro", gender: "female" },
+	{ id: "af_nova", label: "Nova (US)", provider: "kokoro", gender: "female" },
+	{ id: "bf_alice", label: "Alice (UK)", provider: "kokoro", gender: "female" },
 	{ id: "af_sarah", label: "Sarah (US)", provider: "kokoro", gender: "female" },
+	{ id: "bf_lily", label: "Lily (UK)", provider: "kokoro", gender: "female" },
+	{ id: "af_nicole", label: "Nicole (US)", provider: "kokoro", gender: "female" },
 	{ id: "af_sky", label: "Sky (US)", provider: "kokoro", gender: "female" },
 	{ id: "af_alloy", label: "Alloy (US)", provider: "kokoro", gender: "female" },
 	{ id: "af_aoede", label: "Aoede (US)", provider: "kokoro", gender: "female" },
 	{ id: "af_jessica", label: "Jessica (US)", provider: "kokoro", gender: "female" },
 	{ id: "af_kore", label: "Kore (US)", provider: "kokoro", gender: "female" },
-	{ id: "af_nova", label: "Nova (US)", provider: "kokoro", gender: "female" },
 	{ id: "af_river", label: "River (US)", provider: "kokoro", gender: "female" },
-	// British Female (4)
-	{ id: "bf_emma", label: "Emma (UK)", provider: "kokoro", gender: "female" },
-	{ id: "bf_isabella", label: "Isabella (UK)", provider: "kokoro", gender: "female" },
-	{ id: "bf_alice", label: "Alice (UK)", provider: "kokoro", gender: "female" },
-	{ id: "bf_lily", label: "Lily (UK)", provider: "kokoro", gender: "female" },
-	// American Male (9)
+	// Male (13)
 	{ id: "am_michael", label: "Michael (US)", provider: "kokoro", gender: "male" },
+	{ id: "bm_george", label: "George (UK)", provider: "kokoro", gender: "male" },
+	{ id: "am_fenrir", label: "Fenrir (US)", provider: "kokoro", gender: "male" },
+	{ id: "bm_lewis", label: "Lewis (UK)", provider: "kokoro", gender: "male" },
+	{ id: "am_onyx", label: "Onyx (US)", provider: "kokoro", gender: "male" },
+	{ id: "bm_daniel", label: "Daniel (UK)", provider: "kokoro", gender: "male" },
+	{ id: "am_puck", label: "Puck (US)", provider: "kokoro", gender: "male" },
+	{ id: "bm_fable", label: "Fable (UK)", provider: "kokoro", gender: "male" },
 	{ id: "am_adam", label: "Adam (US)", provider: "kokoro", gender: "male" },
 	{ id: "am_echo", label: "Echo (US)", provider: "kokoro", gender: "male" },
 	{ id: "am_eric", label: "Eric (US)", provider: "kokoro", gender: "male" },
-	{ id: "am_fenrir", label: "Fenrir (US)", provider: "kokoro", gender: "male" },
 	{ id: "am_liam", label: "Liam (US)", provider: "kokoro", gender: "male" },
-	{ id: "am_onyx", label: "Onyx (US)", provider: "kokoro", gender: "male" },
-	{ id: "am_puck", label: "Puck (US)", provider: "kokoro", gender: "male" },
 	{ id: "am_santa", label: "Santa (US)", provider: "kokoro", gender: "male" },
-	// British Male (4)
-	{ id: "bm_george", label: "George (UK)", provider: "kokoro", gender: "male" },
-	{ id: "bm_lewis", label: "Lewis (UK)", provider: "kokoro", gender: "male" },
-	{ id: "bm_daniel", label: "Daniel (UK)", provider: "kokoro", gender: "male" },
-	{ id: "bm_fable", label: "Fable (UK)", provider: "kokoro", gender: "male" },
 ];
+
+export function pickUniqueKokoroVoice(
+	seed: number,
+	gender: "male" | "female",
+	usedVoices: Set<string>,
+): { voiceId: string; voiceRate: number } {
+	const pool = KOKORO_VOICES.filter((v) => v.gender === gender);
+	const available = pool.filter((v) => !usedVoices.has(v.id));
+	const chosen = (available.length > 0 ? available[Math.abs(seed) % available.length] : pool[Math.abs(seed) % pool.length])!;
+	usedVoices.add(chosen.id);
+	const voiceRate = Number((0.93 + (Math.abs(seed >> 4) % 17) * 0.01).toFixed(2));
+	return { voiceId: chosen.id, voiceRate };
+}
 
 export type KokoroVoiceId = (typeof KOKORO_VOICES)[number]["id"];
 

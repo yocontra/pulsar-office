@@ -22,6 +22,7 @@ export interface OfficeAssets {
 		weaponBat: GLTF | null;
 		weaponSaw: GLTF | null;
 		weaponGun: GLTF | null;
+		fpArms: GLTF | null;
 		refiners: Array<GLTF | null>;
 	};
 	textures: {
@@ -70,8 +71,8 @@ export async function loadOfficeAssets(
 	const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
 	let completed = 0;
-	// 1 HDRI + 12 GLBs + 5 PBR texture sets + 4 paintings
-	const total = 22;
+	// 1 HDRI + 17 GLBs + 5 PBR texture sets + 4 paintings
+	const total = 27;
 	const tick = (label: string) => {
 		completed++;
 		onProgress?.(Math.min(100, Math.round((completed / total) * 100)), label);
@@ -147,10 +148,15 @@ export async function loadOfficeAssets(
 		weaponBat,
 		weaponSaw,
 		weaponGun,
+		fpArms,
 		refiner0,
 		refiner1,
 		refiner2,
 		refiner3,
+		refiner4,
+		refiner5,
+		refiner6,
+		refiner7,
 		carpet,
 		plaster,
 		walnut,
@@ -170,10 +176,15 @@ export async function loadOfficeAssets(
 		loadGlb("models/weapon-bat.glb"),
 		loadGlb("models/weapon-saw.glb"),
 		loadGlb("models/weapon-gun.glb"),
+		loadGlb("models/fp-arms.glb"),
 		loadGlb("models/refiner-0.glb"),
 		loadGlb("models/refiner-1.glb"),
 		loadGlb("models/refiner-2.glb"),
 		loadGlb("models/refiner-3.glb"),
+		loadGlb("models/refiner-4.glb"),
+		loadGlb("models/refiner-5.glb"),
+		loadGlb("models/refiner-6.glb"),
+		loadGlb("models/refiner-7.glb"),
 		loadSet("carpet", false),
 		loadSet("plaster", true),
 		loadSet("walnut", true),
@@ -211,7 +222,8 @@ export async function loadOfficeAssets(
 			weaponBat,
 			weaponSaw,
 			weaponGun,
-			refiners: [refiner0, refiner1, refiner2, refiner3],
+			fpArms,
+			refiners: [refiner0, refiner1, refiner2, refiner3, refiner4, refiner5, refiner6, refiner7],
 		},
 		textures: {
 			carpet,

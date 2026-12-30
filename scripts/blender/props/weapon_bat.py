@@ -117,9 +117,9 @@ def spiral_wrap(name, r_base, rib_h, y0, y1, turns, material, seg=WRAP_SEG):
 
 
 def build():
-    walnut = mesh.mat("BatWalnut", mesh.srgb(0x7A4A27), rough=0.42)
-    leather = mesh.mat("BatLeather", mesh.srgb(0x1A1C1E), rough=0.88)
-    brass = mesh.mat("BatBrass", mesh.srgb(0xC8A452), rough=0.26, metal=1.0)
+    walnut = mesh.pbr_mat("BatWalnut", "walnut", tint=mesh.srgb(0x58331C), rough=0.34, coat=0.28, normal_strength=0.45, max_size=256)
+    leather = mesh.pbr_mat("BatLeather", "fabric", tint=mesh.srgb(0x1B1E20), rough=0.68, normal_strength=0.42, max_size=256)
+    brass = mesh.pbr_mat("BatBrass", "metal", tint=mesh.srgb(0xC8A452), rough=0.24, metal=1.0, normal_strength=0.24, max_size=256)
 
     body = mesh.lathe("BatBody", wood_profile(), walnut, segments=WOOD_SEG, sharp=50.0)
     mesh.finish(body, bevel=0, sharp=50.0)

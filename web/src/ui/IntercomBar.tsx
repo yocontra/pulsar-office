@@ -43,14 +43,14 @@ export function IntercomBar({ agents, messages, projects, onSend, onJumpAgent, o
 			>
 				<div className="lumon-panel-head">
 					<span className="lumon-panel-title">Floor Intercom · Pneumatic Tube Comms</span>
-					<div style={{ display: "flex", gap: 6 }}>
-						<button type="button" className={`hud-key-btn ${tab === "compose" ? "is-active-tab" : ""}`} onClick={() => setTab("compose")}>
+					<div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+						<button type="button" style={{ whiteSpace: "nowrap" }} className={`hud-key-btn ${tab === "compose" ? "is-active-tab" : ""}`} onClick={() => setTab("compose")}>
 							BROADCAST
 						</button>
-						<button type="button" className={`hud-key-btn ${tab === "log" ? "is-active-tab" : ""}`} onClick={() => setTab("log")}>
+						<button type="button" style={{ whiteSpace: "nowrap" }} className={`hud-key-btn ${tab === "log" ? "is-active-tab" : ""}`} onClick={() => setTab("log")}>
 							TUBE LOG ({messages.length})
 						</button>
-						<button type="button" className="lumon-btn is-ghost" onClick={onClose}>ESC</button>
+						<button type="button" className="lumon-btn is-ghost" style={{ whiteSpace: "nowrap" }} onClick={onClose}>ESC</button>
 					</div>
 				</div>
 

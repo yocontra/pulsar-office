@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
 
@@ -6,8 +7,7 @@ const WEAPON_KINDS: WeaponKind[] = ["bat", "saw", "gun"];
 
 /**
  * Offset from each Blender GLB origin to the frame the procedural meshes use, so the rack
- * and first-person pose tables below serve both. The bat GLB has its origin at the centre
- * of the grip; the procedural bat origin is 0.21 m above that, at the top of the grip.
+ * and first-person pose tables below serve both.
  */
 const GLB_FRAME_OFFSET: Record<WeaponKind, [number, number, number]> = {
 	bat: [0, -0.21, 0],
@@ -15,16 +15,60 @@ const GLB_FRAME_OFFSET: Record<WeaponKind, [number, number, number]> = {
 	gun: [0, 0, 0],
 };
 
-/** First-person rest & ADS poses per weapon (camera space). */
+/** First-person rest & ADS poses per weapon (viewCamera space). */
 const VIEW_POSE: Record<WeaponKind, { pos: [number, number, number]; rot: [number, number, number]; scale: number }> = {
-	bat: { pos: [0.30, -0.26, -0.48], rot: [0.28, -0.24, 0.16], scale: 0.92 },
-	saw: { pos: [0.27, -0.2, -0.64], rot: [0.05, Math.PI * 0.48, -0.06], scale: 0.9 },
-	gun: { pos: [0.24, -0.21, -0.42], rot: [0.02, 0.04, 0], scale: 1.05 },
+	bat: { pos: [0.30, -0.32, -0.56], rot: [0.36, -0.54, 0.52], scale: 0.78 },
+	saw: { pos: [0.24, -0.17, -0.54], rot: [0.06, Math.PI * 0.45, -0.06], scale: 0.94 },
+	gun: { pos: [0.18, -0.185, -0.40], rot: [0.02, 0.04, 0.01], scale: 1.02 },
 };
 const ADS_POSE: Record<WeaponKind, { pos: [number, number, number]; rot: [number, number, number] }> = {
-	bat: { pos: [0.38, -0.18, -0.40], rot: [0.45, -0.35, 0.35] },
-	saw: { pos: [0.22, -0.16, -0.50], rot: [0.04, Math.PI * 0.48, -0.02] },
-	gun: { pos: [0.04, -0.135, -0.35], rot: [0.0, 0.0, 0.0] },
+	bat: { pos: [0.34, -0.22, -0.48], rot: [0.58, -0.52, 0.62] },
+	saw: { pos: [0.18, -0.14, -0.46], rot: [0.04, Math.PI * 0.48, -0.02] },
+	gun: { pos: [0.0, -0.088, -0.34], rot: [0.0, 0.0, 0.0] },
+};
+
+interface ArmRigPose {
+	lPos: [number, number, number];
+	lRot: [number, number, number];
+	rPos: [number, number, number];
+	rRot: [number, number, number];
+	visible: boolean;
+}
+
+const ARM_POSE_UNARMED: ArmRigPose = {
+	lPos: [-0.28, -0.45, -0.14],
+	lRot: [0.16, -0.24, -0.10],
+	rPos: [0.28, -0.45, -0.14],
+	rRot: [0.16, 0.24, 0.10],
+	visible: true,
+};
+const ARM_POSE_BAT: ArmRigPose = {
+	lPos: [0.09, -0.43, -0.29],
+	lRot: [0.34, -0.50, 0.36],
+	rPos: [0.29, -0.39, -0.26],
+	rRot: [0.30, -0.18, 0.16],
+	visible: true,
+};
+const ARM_POSE_SAW: ArmRigPose = {
+	lPos: [-0.42, -0.78, -0.08],
+	lRot: [0.2, -0.3, -0.1],
+	rPos: [0.27, -0.28, -0.25],
+	rRot: [0.14, 0.12, -0.05],
+	visible: true,
+};
+const ARM_POSE_GUN: ArmRigPose = {
+	lPos: [-0.40, -0.76, -0.08],
+	lRot: [0.16, -0.36, -0.10],
+	rPos: [0.19, -0.27, -0.12],
+	rRot: [0.12, 0.08, 0.03],
+	visible: true,
+};
+const ARM_POSE_GUN_ADS: ArmRigPose = {
+	lPos: [-0.36, -0.74, -0.08],
+	lRot: [0.10, -0.24, -0.06],
+	rPos: [0.04, -0.24, -0.06],
+	rRot: [0.08, 0.10, 0.02],
+	visible: true,
 };
 
 /** Build a turned walnut baseball bat with ribbed leather grip and brass end cap. */
@@ -32,43 +76,16 @@ export function createBatMesh(): THREE.Group {
 	const g = new THREE.Group();
 	g.name = "WeaponBat";
 
-	const woodMat = new THREE.MeshStandardMaterial({
-		color: 0x7a4a27,
-		roughness: 0.42,
-		metalness: 0.04,
-	});
-	const gripMat = new THREE.MeshStandardMaterial({
-		color: 0x1a1c1e,
-		roughness: 0.88,
-		metalness: 0.05,
-	});
-	const brassMat = new THREE.MeshStandardMaterial({
-		color: 0xc8a452,
-		roughness: 0.24,
-		metalness: 0.9,
-	});
+	const woodMat = new THREE.MeshStandardMaterial({ color: 0x58331c, roughness: 0.36, metalness: 0.04 });
+	const gripMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.78, metalness: 0.05 });
+	const brassMat = new THREE.MeshStandardMaterial({ color: 0xc8a452, roughness: 0.24, metalness: 0.9 });
 
-	// Knob
 	const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.022, 0.024, 16), brassMat);
 	knob.position.y = -0.34;
-	knob.castShadow = true;
 	g.add(knob);
-
-	// Wrapped grip handle
 	const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.016, 0.24, 16), gripMat);
 	grip.position.y = -0.21;
-	grip.castShadow = true;
 	g.add(grip);
-
-	// Grip tape rings
-	for (let i = 0; i < 6; i++) {
-		const ring = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0022, 6, 16), gripMat);
-		ring.rotation.x = Math.PI / 2;
-		ring.position.y = -0.30 + i * 0.036;
-		g.add(ring);
-	}
-
-	// Tapered barrel profile via LatheGeometry
 	const profile = [
 		new THREE.Vector2(0.016, -0.09),
 		new THREE.Vector2(0.019, 0.02),
@@ -78,16 +95,10 @@ export function createBatMesh(): THREE.Group {
 		new THREE.Vector2(0.026, 0.415),
 		new THREE.Vector2(0.0, 0.422),
 	];
-	const barrel = new THREE.Mesh(new THREE.LatheGeometry(profile, 22), woodMat);
-	barrel.castShadow = true;
-	barrel.receiveShadow = true;
-	g.add(barrel);
-
-	// Lumon brass collar band
+	g.add(new THREE.Mesh(new THREE.LatheGeometry(profile, 22), woodMat));
 	const band = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.023, 0.018, 18), brassMat);
 	band.position.y = 0.08;
 	g.add(band);
-
 	return g;
 }
 
@@ -95,24 +106,9 @@ export function createBatMesh(): THREE.Group {
 export function createSawMesh(): THREE.Group {
 	const g = new THREE.Group();
 	g.name = "WeaponSaw";
-
-	const steelMat = new THREE.MeshStandardMaterial({
-		color: 0xd0d6d8,
-		roughness: 0.22,
-		metalness: 0.94,
-	});
-	const walnutMat = new THREE.MeshStandardMaterial({
-		color: 0x5c361d,
-		roughness: 0.5,
-		metalness: 0.04,
-	});
-	const brassMat = new THREE.MeshStandardMaterial({
-		color: 0xc9a65a,
-		roughness: 0.25,
-		metalness: 0.92,
-	});
-
-	// Blade shape with crisp serrated teeth along bottom edge
+	const steelMat = new THREE.MeshStandardMaterial({ color: 0xd0d6d8, roughness: 0.22, metalness: 0.94 });
+	const walnutMat = new THREE.MeshStandardMaterial({ color: 0x52301a, roughness: 0.46, metalness: 0.04 });
+	const brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a65a, roughness: 0.25, metalness: 0.92 });
 	const bladeShape = new THREE.Shape();
 	bladeShape.moveTo(-0.08, 0.045);
 	bladeShape.lineTo(0.44, 0.028);
@@ -127,88 +123,33 @@ export function createSawMesh(): THREE.Group {
 	}
 	bladeShape.lineTo(-0.08, -0.055);
 	bladeShape.closePath();
-
-	const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, {
-		depth: 0.006,
-		bevelEnabled: false,
-	});
+	const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.006, bevelEnabled: false });
 	bladeGeo.center();
 	const blade = new THREE.Mesh(bladeGeo, steelMat);
 	blade.position.set(0.11, 0, 0);
-	blade.castShadow = true;
 	g.add(blade);
-
-	// Spine stiffener rib
 	const spine = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.014, 0.016), brassMat);
 	spine.position.set(0.11, 0.042, 0);
 	g.add(spine);
-
-	// Carved walnut D-handle
-	const handleTop = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.028, 0.032), walnutMat);
-	handleTop.position.set(-0.20, 0.048, 0);
-	g.add(handleTop);
-	const handleBot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.026, 0.032), walnutMat);
-	handleBot.position.set(-0.20, -0.052, 0);
-	g.add(handleBot);
-	const handleBack = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.128, 0.034), walnutMat);
-	handleBack.position.set(-0.255, -0.002, 0);
-	handleBack.castShadow = true;
-	g.add(handleBack);
-	const handlePlate = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.116, 0.03), walnutMat);
-	handlePlate.position.set(-0.145, -0.002, 0);
-	handlePlate.castShadow = true;
-	g.add(handlePlate);
-
-	// Brass rivets
-	for (const ry of [-0.032, 0.0, 0.032]) {
-		const rivet = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.036, 12), brassMat);
-		rivet.rotation.x = Math.PI / 2;
-		rivet.position.set(-0.145, ry, 0);
-		g.add(rivet);
-	}
-
+	const handle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.032), walnutMat);
+	handle.position.set(-0.20, 0, 0);
+	g.add(handle);
 	return g;
 }
 
-/** Build a matte-slate retro-futuristic Lumon sidearm with walnut grips and brass barrel collar. */
+/** Build a matte-slate retro-futuristic sidearm with walnut grips and brass barrel collar. */
 export function createGunMesh(): THREE.Group {
 	const g = new THREE.Group();
 	g.name = "WeaponGun";
+	const slateMat = new THREE.MeshStandardMaterial({ color: 0x262c30, roughness: 0.34, metalness: 0.86 });
+	const chromeMat = new THREE.MeshStandardMaterial({ color: 0xbfc7ca, roughness: 0.22, metalness: 0.94 });
+	const brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a65a, roughness: 0.26, metalness: 0.92 });
+	const walnutMat = new THREE.MeshStandardMaterial({ color: 0x4f2d18, roughness: 0.50, metalness: 0.04 });
+	const sightMat = new THREE.MeshStandardMaterial({ color: 0x5ef2c2, emissive: 0x5ef2c2, emissiveIntensity: 2.2, roughness: 0.2 });
 
-	const slateMat = new THREE.MeshStandardMaterial({
-		color: 0x262c30,
-		roughness: 0.34,
-		metalness: 0.86,
-	});
-	const chromeMat = new THREE.MeshStandardMaterial({
-		color: 0xbfc7ca,
-		roughness: 0.22,
-		metalness: 0.94,
-	});
-	const brassMat = new THREE.MeshStandardMaterial({
-		color: 0xc9a65a,
-		roughness: 0.26,
-		metalness: 0.92,
-	});
-	const walnutMat = new THREE.MeshStandardMaterial({
-		color: 0x5c361d,
-		roughness: 0.56,
-		metalness: 0.04,
-	});
-	const sightMat = new THREE.MeshStandardMaterial({
-		color: 0x5ef2c2,
-		emissive: 0x5ef2c2,
-		emissiveIntensity: 2.2,
-		roughness: 0.2,
-	});
-
-	// Receiver / slide
 	const slide = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.052, 0.25), slateMat);
 	slide.position.set(0, 0.04, -0.04);
-	slide.castShadow = true;
 	g.add(slide);
-
-	// Brushed barrel shroud & brass muzzle collar
 	const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.11, 16), chromeMat);
 	barrel.rotation.x = Math.PI / 2;
 	barrel.position.set(0, 0.046, -0.195);
@@ -217,27 +158,9 @@ export function createGunMesh(): THREE.Group {
 	collar.rotation.x = Math.PI / 2;
 	collar.position.set(0, 0.046, -0.165);
 	g.add(collar);
-
-	// Frame & trigger guard
-	const frame = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.028, 0.19), chromeMat);
-	frame.position.set(0, 0.008, -0.015);
-	g.add(frame);
-	const guardBot = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.008, 0.068), slateMat);
-	guardBot.position.set(0, -0.032, -0.022);
-	g.add(guardBot);
-	const guardFront = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.04, 0.008), slateMat);
-	guardFront.position.set(0, -0.014, -0.054);
-	g.add(guardFront);
-	const trigger = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.028, 0.01), brassMat);
-	trigger.position.set(0, -0.014, -0.012);
-	trigger.rotation.x = 0.25;
-	g.add(trigger);
-
-	// Angled grip with walnut side scales
 	const gripCore = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.145, 0.056), slateMat);
 	gripCore.position.set(0, -0.062, 0.058);
 	gripCore.rotation.x = 0.24;
-	gripCore.castShadow = true;
 	g.add(gripCore);
 	for (const sx of [-0.0185, 0.0185]) {
 		const panel = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.116, 0.042), walnutMat);
@@ -245,18 +168,9 @@ export function createGunMesh(): THREE.Group {
 		panel.rotation.x = 0.24;
 		g.add(panel);
 	}
-
-	// Tritium green Lumon front & rear sights
 	const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.008, 0.008), sightMat);
 	frontSight.position.set(0, 0.07, -0.155);
 	g.add(frontSight);
-	const rearSightL = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.007, 0.008), sightMat);
-	rearSightL.position.set(-0.012, 0.07, 0.076);
-	g.add(rearSightL);
-	const rearSightR = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.007, 0.008), sightMat);
-	rearSightR.position.set(0.012, 0.07, 0.076);
-	g.add(rearSightR);
-
 	return g;
 }
 
@@ -266,10 +180,6 @@ function createProceduralWeaponMesh(kind: WeaponKind): THREE.Group {
 	return createGunMesh();
 }
 
-/**
- * Weapon prop in the shared weapon frame (bat along +Y, saw blade along +X with teeth on -Y,
- * gun muzzle toward -Z). Uses the Blender GLB when it loaded and the procedural mesh otherwise.
- */
 export function createWeaponMesh(kind: WeaponKind, assets?: OfficeAssets | null): THREE.Group {
 	const gltf =
 		kind === "bat" ? assets?.models.weaponBat : kind === "saw" ? assets?.models.weaponSaw : assets?.models.weaponGun;
@@ -288,6 +198,8 @@ interface BurstParticle {
 	rotVel: THREE.Vector3;
 	life: number;
 	maxLife: number;
+	kind: "spark" | "paper" | "shell" | "smoke";
+	bounced?: boolean;
 }
 
 interface ShotTracer {
@@ -296,11 +208,22 @@ interface ShotTracer {
 	maxLife: number;
 }
 
+/**
+ * First-person articulated executive arms + weapons rendered inside a dedicated depth-cleared
+ * overlay scene so hands and weapons NEVER clip into walls or desks.
+ */
 export class WeaponSystem {
 	private readonly scene: THREE.Scene;
 	private readonly camera: THREE.PerspectiveCamera;
+	private readonly viewScene = new THREE.Scene();
+	private readonly viewCamera = new THREE.PerspectiveCamera(62, 16 / 9, 0.03, 4.5);
 	private readonly viewRoot = new THREE.Group();
+	private readonly armsGroup = new THREE.Group();
+	private leftArmPivot: THREE.Object3D | null = null;
+	private rightArmPivot: THREE.Object3D | null = null;
 	private readonly models: Record<WeaponKind, THREE.Group>;
+	private readonly swingTrail: THREE.Mesh;
+	private readonly swingTrailMat: THREE.ShaderMaterial;
 	private readonly muzzleLight: THREE.PointLight;
 	private readonly muzzleStar: THREE.Mesh;
 	private readonly fxGroup = new THREE.Group();
@@ -311,20 +234,29 @@ export class WeaponSystem {
 	private equipProgress = 1;
 	private attackTimer = 0;
 	private attackDuration = 0.42;
+	private lastAttackHeavy = false;
+	private comboFlip = 1;
 	private cooldown = 0;
+	private charging = false;
+	private chargeTime = 0;
+	private interactTimer = 0;
+	private spread = 0;
 	private muzzleFlash = 0;
 	readonly magSize = 12;
 	private ammo = 12;
 	private reloading = false;
 	private reloadTimer = 0;
-	private readonly reloadDuration = 1.25;
+	private readonly reloadDuration = 1.20;
 	private particles: BurstParticle[] = [];
 	private tracers: ShotTracer[] = [];
 	private disposables: Array<{ dispose: () => void }> = [];
+	private onShellBounce?: (pos: THREE.Vector3) => void;
 
 	private readonly paperGeo = new THREE.PlaneGeometry(0.16, 0.21);
 	private readonly sparkGeo = new THREE.BoxGeometry(0.032, 0.032, 0.032);
-	private readonly shellGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.024, 6);
+	private readonly shellGeo = new THREE.CylinderGeometry(0.0065, 0.0065, 0.025, 8);
+	private readonly smokeGeo = new THREE.PlaneGeometry(0.16, 0.16);
+	private readonly smokeTex: THREE.CanvasTexture;
 	private readonly paperMat = new THREE.MeshStandardMaterial({
 		color: 0xf4ecd6,
 		roughness: 0.85,
@@ -345,8 +277,9 @@ export class WeaponSystem {
 	private readonly shellMat = new THREE.MeshStandardMaterial({
 		color: 0xd9a84e,
 		metalness: 0.92,
-		roughness: 0.26,
+		roughness: 0.22,
 	});
+	private readonly smokeMat: THREE.MeshBasicMaterial;
 	private readonly muzzleMat = new THREE.MeshBasicMaterial({
 		color: 0xffe49e,
 		transparent: true,
@@ -358,12 +291,44 @@ export class WeaponSystem {
 	constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
 		this.scene = scene;
 		this.camera = camera;
-		this.viewRoot.name = "FirstPersonWeapon";
-		this.camera.add(this.viewRoot);
+		this.viewRoot.name = "FirstPersonViewRoot";
+		this.viewScene.add(this.viewRoot);
+		this.viewRoot.add(this.armsGroup);
+
+		// Soft radial Gaussian smoke texture (replaces hard-edged sphere circles!)
+		const sc = document.createElement("canvas");
+		sc.width = 64;
+		sc.height = 64;
+		const sctx = sc.getContext("2d")!;
+		const sg = sctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+		sg.addColorStop(0, "rgba(218, 224, 222, 0.42)");
+		sg.addColorStop(0.55, "rgba(205, 212, 210, 0.16)");
+		sg.addColorStop(1, "rgba(205, 212, 210, 0.0)");
+		sctx.fillStyle = sg;
+		sctx.fillRect(0, 0, 64, 64);
+		this.smokeTex = new THREE.CanvasTexture(sc);
+		this.smokeMat = new THREE.MeshBasicMaterial({
+			map: this.smokeTex,
+			transparent: true,
+			opacity: 0.65,
+			depthWrite: false,
+			side: THREE.DoubleSide,
+		});
+
+		// Matched crisp office lighting + frontal fill so ADS gun steel/walnut bevels never crush pure black
+		const hemi = new THREE.HemisphereLight(0xf4faf7, 0x38584a, 1.15);
+		const key = new THREE.DirectionalLight(0xfffcf4, 1.75);
+		key.position.set(1.2, 2.6, 1.8);
+		const frontFill = new THREE.PointLight(0xeef7f4, 2.8, 3.0, 1.2);
+		frontFill.position.set(-0.08, 0.16, 0.28);
+		const rim = new THREE.DirectionalLight(0xbce8dc, 0.72);
+		rim.position.set(-1.6, 1.2, -0.8);
+		this.viewScene.add(hemi, key, frontFill, rim);
+
 		this.fxGroup.name = "SeveranceFX";
 		this.scene.add(this.fxGroup);
 
-		// Procedural meshes first: the GLBs arrive later through useAssets().
+		// Procedural weapons first until GLBs finish loading
 		this.models = {
 			bat: createProceduralWeaponMesh("bat"),
 			saw: createProceduralWeaponMesh("saw"),
@@ -371,14 +336,53 @@ export class WeaponSystem {
 		};
 		for (const k of WEAPON_KINDS) this.mountViewModel(k, this.models[k]);
 
+		// Soft feathered crescent smear shader (replaces harsh opaque ring slice!)
+		const trailGeo = new THREE.RingGeometry(0.24, 0.42, 24, 1, -0.85, 1.7);
+		this.swingTrailMat = new THREE.ShaderMaterial({
+			transparent: true,
+			depthWrite: false,
+			side: THREE.DoubleSide,
+			blending: THREE.AdditiveBlending,
+			uniforms: {
+				uColor: { value: new THREE.Color(0xe6f8f2) },
+				uOpacity: { value: 0 },
+			},
+			vertexShader: /* glsl */ `
+				varying vec2 vPos;
+				void main() {
+					vPos = position.xy;
+					gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+				}
+			`,
+			fragmentShader: /* glsl */ `
+				uniform vec3 uColor;
+				uniform float uOpacity;
+				varying vec2 vPos;
+				void main() {
+					float r = length(vPos);
+					float radial = smoothstep(0.24, 0.33, r) * smoothstep(0.42, 0.33, r);
+					float ang = atan(vPos.y, vPos.x);
+					float arc = smoothstep(-0.85, -0.15, ang) * smoothstep(0.85, 0.15, ang);
+					float a = radial * arc * uOpacity;
+					if (a < 0.005) discard;
+					gl_FragColor = vec4(uColor, a);
+				}
+			`,
+		});
+		this.swingTrail = new THREE.Mesh(trailGeo, this.swingTrailMat);
+		this.swingTrail.position.set(0.02, -0.06, -0.54);
+		this.swingTrail.rotation.set(0.22, -0.35, -0.45);
+		this.swingTrail.visible = false;
+		this.viewRoot.add(this.swingTrail);
+
 		this.muzzleLight = new THREE.PointLight(0xffd28a, 0, 5.5, 1.8);
-		this.muzzleLight.position.set(0.24, -0.14, -0.72);
+		this.muzzleLight.position.set(0.22, -0.11, -0.68);
 		this.viewRoot.add(this.muzzleLight);
 
-		const muzzleGeo = new THREE.OctahedronGeometry(0.065, 0);
+		const muzzleGeo = new THREE.OctahedronGeometry(0.06, 0);
 		this.muzzleStar = new THREE.Mesh(muzzleGeo, this.muzzleMat);
-		this.muzzleStar.position.set(0.24, -0.15, -0.68);
-		this.muzzleStar.scale.set(1.2, 1.2, 2.2);
+		this.muzzleStar.position.set(0.22, -0.11, -0.66);
+		this.muzzleStar.scale.set(1.1, 1.1, 2.0);
 		this.muzzleStar.visible = false;
 		this.viewRoot.add(this.muzzleStar);
 
@@ -386,13 +390,22 @@ export class WeaponSystem {
 			this.paperGeo,
 			this.sparkGeo,
 			this.shellGeo,
+			this.smokeGeo,
+			this.smokeTex,
+			trailGeo,
 			muzzleGeo,
 			this.paperMat,
 			this.sparkCrimsonMat,
 			this.sparkGoldMat,
 			this.shellMat,
+			this.smokeMat,
 			this.muzzleMat,
+			this.swingTrailMat,
 		);
+	}
+
+	setShellBounceHandler(fn: (pos: THREE.Vector3) => void): void {
+		this.onShellBounce = fn;
 	}
 
 	private mountViewModel(kind: WeaponKind, model: THREE.Group): void {
@@ -401,7 +414,6 @@ export class WeaponSystem {
 		model.rotation.set(...pose.rot);
 		model.scale.setScalar(pose.scale);
 		model.visible = this.equipped === kind;
-		// A viewmodel sits a few centimetres from the eye; its shadow on the room reads as a glitch.
 		model.traverse((obj) => {
 			obj.castShadow = false;
 			obj.frustumCulled = false;
@@ -410,14 +422,107 @@ export class WeaponSystem {
 		this.viewRoot.add(model);
 	}
 
-	/** Swap in the Blender weapon GLBs once assets have loaded (procedural meshes stay if one is missing). */
+	/** Swap in Blender weapon GLBs, articulated first-person executive arms, and HDR environment. */
 	useAssets(assets: OfficeAssets): void {
+		if (assets.envMap) {
+			this.viewScene.environment = assets.envMap;
+			this.viewScene.environmentIntensity = 0.95;
+		}
 		for (const k of WEAPON_KINDS) {
 			const hasGlb = k === "bat" ? assets.models.weaponBat : k === "saw" ? assets.models.weaponSaw : assets.models.weaponGun;
 			if (!hasGlb) continue;
 			this.viewRoot.remove(this.models[k]);
 			this.mountViewModel(k, createWeaponMesh(k, assets));
 		}
+		if (assets.models.fpArms) {
+			while (this.armsGroup.children.length > 0) this.armsGroup.remove(this.armsGroup.children[0]!);
+			const rig = assets.models.fpArms.scene.clone(true);
+			rig.updateMatrixWorld(true);
+			const batchArm = (armName: string): THREE.Group | null => {
+				const src = rig.getObjectByName(armName);
+				if (!src) return null;
+				const invArm = src.matrixWorld.clone().invert();
+				const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+				src.traverse((obj) => {
+					const m = obj as THREE.Mesh;
+					if (!m.isMesh || !m.geometry) return;
+					const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+					if (!mat) return;
+					const g = m.geometry.clone();
+					const rel = invArm.clone().multiply(m.matrixWorld);
+					g.applyMatrix4(rel);
+					const normG = g.index ? g.toNonIndexed() : g;
+					if (!normG.getAttribute("normal")) normG.computeVertexNormals();
+					// Ensure matching attribute set across parts before merging
+					for (const attr of Object.keys(normG.attributes)) {
+						if (attr !== "position" && attr !== "normal" && attr !== "uv") {
+							normG.deleteAttribute(attr);
+						}
+					}
+					if (!normG.getAttribute("uv")) {
+						const count = normG.getAttribute("position").count;
+						normG.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+					}
+					const list = byMat.get(mat) ?? [];
+					list.push(normG);
+					byMat.set(mat, list);
+				});
+				const out = new THREE.Group();
+				out.name = `${armName}_Batched`;
+				out.position.copy(src.position);
+				out.quaternion.copy(src.quaternion);
+				out.scale.copy(src.scale);
+				for (const [mat, geos] of byMat) {
+					const merged = geos.length === 1 ? geos[0]! : mergeGeometries(geos, false);
+					if (geos.length > 1) geos.forEach((g) => g.dispose());
+					if (!merged) continue;
+					this.disposables.push(merged);
+					const mesh = new THREE.Mesh(merged, mat);
+					mesh.castShadow = false;
+					mesh.receiveShadow = false;
+					mesh.frustumCulled = false;
+					out.add(mesh);
+				}
+				return out;
+			};
+			this.leftArmPivot = batchArm("LeftArm");
+			this.rightArmPivot = batchArm("RightArm");
+			if (this.leftArmPivot) this.armsGroup.add(this.leftArmPivot);
+			if (this.rightArmPivot) this.armsGroup.add(this.rightArmPivot);
+		}
+	}
+
+	triggerInteractGesture(): void {
+		if (!this.equipped) this.interactTimer = 0.48;
+	}
+
+	startCharge(): void {
+		if (this.equipped === "bat" && this.cooldown <= 0) {
+			this.charging = true;
+			this.chargeTime = 0;
+		}
+	}
+
+	isCharging(): boolean {
+		return this.charging && this.equipped === "bat";
+	}
+
+	getChargeRatio(): number {
+		return Math.min(1, this.chargeTime / 0.65);
+	}
+
+	/** Release charged bat swing; returns whether swing fired and whether it was heavy. */
+	releaseCharge(): { fired: boolean; heavy: boolean } {
+		if (!this.charging) return { fired: false, heavy: false };
+		const heavy = this.chargeTime >= 0.24;
+		this.charging = false;
+		this.chargeTime = 0;
+		const fired = this.triggerAttack(heavy);
+		return { fired, heavy };
+	}
+
+	getSpread(): number {
+		return this.spread;
 	}
 
 	pickup(kind: WeaponKind): void {
@@ -434,6 +539,8 @@ export class WeaponSystem {
 		}
 		this.equipped = kind;
 		this.aiming = false;
+		this.charging = false;
+		this.chargeTime = 0;
 		this.attackTimer = 0;
 		for (const k of WEAPON_KINDS) {
 			this.models[k].visible = k === kind;
@@ -449,7 +556,8 @@ export class WeaponSystem {
 	}
 
 	getMuzzleWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
-		this.muzzleStar.getWorldPosition(out);
+		out.copy(this.muzzleStar.position);
+		out.applyQuaternion(this.camera.quaternion).add(this.camera.position);
 		return out;
 	}
 
@@ -458,36 +566,57 @@ export class WeaponSystem {
 		const mat = new THREE.LineBasicMaterial({ color: 0xffe49e, transparent: true, opacity: 0.9 });
 		const line = new THREE.Line(geo, mat);
 		this.fxGroup.add(line);
-		this.tracers.push({ line, life: 0, maxLife: 0.095 });
+		this.tracers.push({ line, life: 0, maxLife: 0.085 });
 	}
 
-	spawnImpactSparks(worldPos: THREE.Vector3): void {
-		for (let i = 0; i < 10; i++) {
+	spawnImpactSparks(worldPos: THREE.Vector3, heavy = false): void {
+		const n = heavy ? 16 : 10;
+		for (let i = 0; i < n; i++) {
 			const mesh = new THREE.Mesh(this.sparkGeo, i % 2 === 0 ? this.sparkGoldMat : this.sparkCrimsonMat);
 			mesh.position.copy(worldPos);
-			mesh.scale.setScalar(0.65);
+			mesh.scale.setScalar(heavy ? 0.85 : 0.6);
 			const vel = new THREE.Vector3(
-				(Math.random() - 0.5) * 4.2,
-				0.8 + Math.random() * 2.4,
-				(Math.random() - 0.5) * 4.2,
+				(Math.random() - 0.5) * (heavy ? 6.2 : 4.2),
+				0.9 + Math.random() * 2.8,
+				(Math.random() - 0.5) * (heavy ? 6.2 : 4.2),
 			);
-			const rotVel = new THREE.Vector3(Math.random() * 10, Math.random() * 10, Math.random() * 10);
+			const rotVel = new THREE.Vector3(Math.random() * 12, Math.random() * 12, Math.random() * 12);
 			this.fxGroup.add(mesh);
-			this.particles.push({ mesh, vel, rotVel, life: 0, maxLife: 0.34 + Math.random() * 0.16 });
+			this.particles.push({ mesh, vel, rotVel, life: 0, maxLife: 0.34 + Math.random() * 0.16, kind: "spark" });
+		}
+	}
+
+	private spawnMuzzleSmoke(): void {
+		const start = this.getMuzzleWorldPos();
+		for (let i = 0; i < 3; i++) {
+			const mesh = new THREE.Mesh(this.smokeGeo, this.smokeMat);
+			mesh.position.copy(start);
+			mesh.scale.setScalar(0.55 + Math.random() * 0.35);
+			const vel = new THREE.Vector3(
+				(Math.random() - 0.5) * 0.25,
+				0.45 + Math.random() * 0.35,
+				(Math.random() - 0.5) * 0.25,
+			);
+			this.fxGroup.add(mesh);
+			this.particles.push({ mesh, vel, rotVel: new THREE.Vector3(0.4, 0.4, 0.4), life: 0, maxLife: 0.55 + i * 0.1, kind: "smoke" });
 		}
 	}
 
 	private ejectBrassShell(): void {
-		const start = new THREE.Vector3(0.18, -0.14, -0.36);
-		this.camera.localToWorld(start);
+		const start = new THREE.Vector3(0.18, -0.11, -0.34);
+		start.applyQuaternion(this.camera.quaternion).add(this.camera.position);
 		const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
 		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
 		const mesh = new THREE.Mesh(this.shellGeo, this.shellMat);
 		mesh.position.copy(start);
-		const vel = right.multiplyScalar(1.5 + Math.random() * 0.6).addScaledVector(up, 1.4 + Math.random() * 0.4);
-		const rotVel = new THREE.Vector3(14, 9, 18);
+		const vel = right
+			.multiplyScalar(1.8 + Math.random() * 0.6)
+			.addScaledVector(up, 1.5 + Math.random() * 0.4)
+			.addScaledVector(fwd, -0.35);
+		const rotVel = new THREE.Vector3(22, 11, 24);
 		this.fxGroup.add(mesh);
-		this.particles.push({ mesh, vel, rotVel, life: 0, maxLife: 0.65 });
+		this.particles.push({ mesh, vel, rotVel, life: 0, maxLife: 1.4, kind: "shell", bounced: false });
 	}
 
 	has(kind: WeaponKind): boolean {
@@ -514,7 +643,7 @@ export class WeaponSystem {
 		return true;
 	}
 
-	triggerAttack(): boolean {
+	triggerAttack(heavy = false): boolean {
 		if (!this.equipped || this.cooldown > 0) return false;
 		if (this.equipped === "gun") {
 			if (this.reloading) return false;
@@ -526,17 +655,22 @@ export class WeaponSystem {
 			this.attackDuration = 0.14;
 			this.attackTimer = this.attackDuration;
 			this.cooldown = 0.14;
-			this.muzzleFlash = 0.085;
+			this.muzzleFlash = 0.08;
+			this.spread = Math.min(1.0, this.spread + 0.45);
 			this.ejectBrassShell();
+			this.spawnMuzzleSmoke();
 			if (this.ammo === 0) {
 				this.reloading = true;
 				this.reloadTimer = this.reloadDuration;
 			}
 			return true;
 		}
-		this.attackDuration = this.equipped === "saw" ? 0.22 : 0.36;
+		this.lastAttackHeavy = heavy;
+		this.comboFlip = -this.comboFlip;
+		this.attackDuration = this.equipped === "saw" ? 0.24 : heavy ? 0.46 : 0.34;
 		this.attackTimer = this.attackDuration;
 		this.cooldown = this.attackDuration + 0.02;
+		this.spread = Math.min(1.0, this.spread + (heavy ? 0.7 : 0.35));
 		return true;
 	}
 
@@ -549,47 +683,39 @@ export class WeaponSystem {
 			const vel = new THREE.Vector3(Math.cos(angle) * speed, 1.4 + Math.random() * 1.8, Math.sin(angle) * speed);
 			const rotVel = new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
 			this.fxGroup.add(mesh);
-			this.particles.push({ mesh, vel, rotVel, life: 0, maxLife: 1.2 + Math.random() * 0.45 });
+			this.particles.push({ mesh, vel, rotVel, life: 0, maxLife: 1.2 + Math.random() * 0.45, kind: "paper" });
 		}
 	}
 
-	/** Stylized non-gore severance effect: crimson/gold sparks + drifting Lumon memo papers. */
 	spawnSeveranceBurst(worldPos: THREE.Vector3): void {
-		const count = 20;
+		const count = 24;
 		for (let i = 0; i < count; i++) {
-			const isPaper = i < 8;
-			const mat = isPaper
-				? this.paperMat
-				: i % 2 === 0
-					? this.sparkCrimsonMat
-					: this.sparkGoldMat;
+			const isPaper = i < 10;
+			const mat = isPaper ? this.paperMat : i % 2 === 0 ? this.sparkCrimsonMat : this.sparkGoldMat;
 			const mesh = new THREE.Mesh(isPaper ? this.paperGeo : this.sparkGeo, mat);
 			mesh.position.copy(worldPos);
 			const angle = (i / count) * Math.PI * 2 + Math.random() * 0.4;
-			const speed = isPaper ? 1.1 + Math.random() * 1.4 : 2.2 + Math.random() * 2.8;
-			const vel = new THREE.Vector3(
-				Math.cos(angle) * speed,
-				(isPaper ? 1.8 : 1.0) + Math.random() * 2.0,
-				Math.sin(angle) * speed,
-			);
-			const rotVel = new THREE.Vector3(
-				(Math.random() - 0.5) * 8,
-				(Math.random() - 0.5) * 8,
-				(Math.random() - 0.5) * 8,
-			);
+			const speed = isPaper ? 1.1 + Math.random() * 1.6 : 2.2 + Math.random() * 3.0;
+			const vel = new THREE.Vector3(Math.cos(angle) * speed, (isPaper ? 2.0 : 1.2) + Math.random() * 2.2, Math.sin(angle) * speed);
+			const rotVel = new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
 			this.fxGroup.add(mesh);
 			this.particles.push({
 				mesh,
 				vel,
 				rotVel,
 				life: 0,
-				maxLife: isPaper ? 1.35 + Math.random() * 0.4 : 0.65 + Math.random() * 0.35,
+				maxLife: isPaper ? 1.4 + Math.random() * 0.4 : 0.72 + Math.random() * 0.35,
+				kind: isPaper ? "paper" : "spark",
 			});
 		}
 	}
 
-	update(dt: number, elapsed: number, moveSpeed: number): void {
+	update(dt: number, elapsed: number, moveSpeed: number, bobPhase?: number): void {
 		if (this.cooldown > 0) this.cooldown = Math.max(0, this.cooldown - dt);
+		if (this.charging) this.chargeTime = Math.min(1.0, this.chargeTime + dt);
+		if (this.interactTimer > 0) this.interactTimer = Math.max(0, this.interactTimer - dt);
+		this.spread = Math.max(0, this.spread - dt * 2.8);
+
 		if (this.reloading) {
 			this.reloadTimer -= dt;
 			if (this.reloadTimer <= 0) {
@@ -603,13 +729,13 @@ export class WeaponSystem {
 		}
 		const drawDrop = (1 - this.equipProgress * this.equipProgress) * -0.24;
 		const targetAds = this.aiming && this.equipped ? 1 : 0;
-		this.adsBlend += (targetAds - this.adsBlend) * Math.min(1, dt * 13);
+		this.adsBlend += (targetAds - this.adsBlend) * Math.min(1, dt * 14);
 
-		// Idle breathing sway + walk bob (dampened while aiming down sights)
-		const bobScale = 1 - this.adsBlend * 0.72;
+		const bobScale = 1 - this.adsBlend * 0.78;
 		const bobAmt = Math.min(1, moveSpeed / 3.2) * bobScale;
-		const swayX = (Math.sin(elapsed * 1.4) * 0.005 + Math.sin(elapsed * 8.2) * 0.012 * bobAmt) * bobScale;
-		const swayY = (Math.cos(elapsed * 2.8) * 0.004 + Math.abs(Math.cos(elapsed * 8.2)) * 0.012 * bobAmt) * bobScale;
+		const walkT = bobPhase ?? elapsed * 8.2;
+		const swayX = (Math.sin(elapsed * 1.4) * 0.004 + Math.cos(walkT * 0.5) * 0.011 * bobAmt) * bobScale;
+		const swayY = (Math.cos(elapsed * 2.8) * 0.003 + Math.sin(walkT) * 0.010 * bobAmt) * bobScale;
 
 		let p = 0;
 		if (this.attackTimer > 0) {
@@ -617,83 +743,158 @@ export class WeaponSystem {
 			p = 1 - this.attackTimer / this.attackDuration;
 		}
 		const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+		const charge = this.charging ? this.getChargeRatio() : 0;
+
+		let wpOffX = 0, wpOffY = 0, wpOffZ = 0, wpRx = 0, wpRy = 0, wpRz = 0;
 
 		if (this.equipped === "bat") {
 			const base = VIEW_POSE.bat;
 			const ads = ADS_POSE.bat;
-			// Multi-phase bat: windup back-right (0..0.22) -> fast whip across (0.22..0.52) -> recovery (0.52..1)
-			let ox = 0, oy = 0, oz = 0, rx = 0, ry = 0, rz = 0;
+			const hMult = this.lastAttackHeavy ? 1.32 : 1.0;
 			if (p > 0 && p < 0.22) {
 				const k = p / 0.22;
-				ox = k * 0.14; oy = k * 0.08; rx = -k * 0.28; ry = -k * 0.35; rz = -k * 0.45;
+				wpOffX = k * 0.16 * hMult; wpOffY = k * 0.09 * hMult;
+				wpRx = -k * 0.32 * hMult; wpRy = -k * 0.40 * hMult; wpRz = -k * 0.50 * hMult;
 			} else if (p >= 0.22 && p < 0.52) {
 				const k = (p - 0.22) / 0.30;
 				const s = Math.sin(k * Math.PI * 0.5);
-				ox = lerp(0.14, -0.34, s); oy = lerp(0.08, -0.02, s); oz = -s * 0.16;
-				rx = lerp(-0.28, 0.72, s); ry = lerp(-0.35, 1.15, s); rz = lerp(-0.45, 1.25, s);
+				wpOffX = lerp(0.16 * hMult, -0.38 * hMult, s);
+				wpOffY = lerp(0.09 * hMult, -0.02, s);
+				wpOffZ = -s * 0.18;
+				wpRx = lerp(-0.32 * hMult, 0.78 * hMult, s);
+				wpRy = lerp(-0.40 * hMult, 1.24 * hMult, s);
+				wpRz = lerp(-0.50 * hMult, 1.36 * hMult, s);
 			} else if (p >= 0.52) {
 				const k = 1 - (p - 0.52) / 0.48;
 				const ease = k * k;
-				ox = -0.34 * ease; oy = -0.02 * ease; oz = -0.16 * ease;
-				rx = 0.72 * ease; ry = 1.15 * ease; rz = 1.25 * ease;
+				wpOffX = -0.38 * hMult * ease; wpOffY = -0.02 * ease; wpOffZ = -0.18 * ease;
+				wpRx = 0.78 * hMult * ease; wpRy = 1.24 * hMult * ease; wpRz = 1.36 * hMult * ease;
+			} else if (charge > 0) {
+				wpOffX = charge * 0.16; wpOffY = charge * 0.08;
+				wpRx = -charge * 0.36; wpRy = -charge * 0.48; wpRz = -charge * 0.42;
 			}
 			this.models.bat.position.set(
-				lerp(base.pos[0], ads.pos[0], this.adsBlend) + swayX + ox,
-				lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + oy + drawDrop,
-				lerp(base.pos[2], ads.pos[2], this.adsBlend) + oz,
+				lerp(base.pos[0], ads.pos[0], this.adsBlend) + swayX + wpOffX,
+				lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + wpOffY + drawDrop,
+				lerp(base.pos[2], ads.pos[2], this.adsBlend) + wpOffZ,
 			);
 			this.models.bat.rotation.set(
-				lerp(base.rot[0], ads.rot[0], this.adsBlend) + rx,
-				lerp(base.rot[1], ads.rot[1], this.adsBlend) + ry,
-				lerp(base.rot[2], ads.rot[2], this.adsBlend) + rz,
+				lerp(base.rot[0], ads.rot[0], this.adsBlend) + wpRx,
+				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy,
+				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz,
 			);
+			const showTrail = p >= 0.22 && p <= 0.56;
+			this.swingTrail.visible = showTrail;
+			if (showTrail) {
+				(this.swingTrailMat.uniforms.uColor!.value as THREE.Color).setHex(this.lastAttackHeavy ? 0xffd175 : 0xe4faf2);
+				this.swingTrailMat.uniforms.uOpacity!.value =
+					Math.sin(((p - 0.22) / 0.34) * Math.PI) * (this.lastAttackHeavy ? 0.34 : 0.20);
+				this.swingTrail.rotation.set(0.18, -0.35, -0.45 + (p - 0.22) * 3.8);
+			}
 		} else if (this.equipped === "saw") {
 			const base = VIEW_POSE.saw;
 			const ads = ADS_POSE.saw;
 			const swing = Math.sin(p * Math.PI);
-			const buzz = this.attackTimer > 0 ? Math.sin(elapsed * 82) * 0.014 : this.adsBlend * Math.sin(elapsed * 42) * 0.004;
+			const buzz = this.attackTimer > 0 ? Math.sin(elapsed * 82) * 0.014 : 0;
+			wpOffX = -swing * 0.14 * this.comboFlip;
+			wpOffY = buzz + swing * 0.04;
+			wpOffZ = -swing * 0.24;
+			wpRx = -swing * 0.18;
+			wpRy = swing * 0.28 * this.comboFlip;
+			wpRz = buzz * 1.8 + swing * 0.32 * this.comboFlip;
 			this.models.saw.position.set(
-				lerp(base.pos[0], ads.pos[0], this.adsBlend) + swayX - swing * 0.08,
-				lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + buzz + drawDrop,
-				lerp(base.pos[2], ads.pos[2], this.adsBlend) - swing * 0.28,
+				lerp(base.pos[0], ads.pos[0], this.adsBlend) + swayX + wpOffX,
+				lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + wpOffY + drawDrop,
+				lerp(base.pos[2], ads.pos[2], this.adsBlend) + wpOffZ,
 			);
 			this.models.saw.rotation.set(
-				lerp(base.rot[0], ads.rot[0], this.adsBlend) - swing * 0.14,
-				lerp(base.rot[1], ads.rot[1], this.adsBlend),
-				lerp(base.rot[2], ads.rot[2], this.adsBlend) + buzz * 1.8,
+				lerp(base.rot[0], ads.rot[0], this.adsBlend) + wpRx,
+				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy,
+				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz,
 			);
+			const showTrail = p >= 0.18 && p <= 0.62;
+			this.swingTrail.visible = showTrail;
+			if (showTrail) {
+				(this.swingTrailMat.uniforms.uColor!.value as THREE.Color).setHex(0xbdebe2);
+				this.swingTrailMat.uniforms.uOpacity!.value = Math.sin(((p - 0.18) / 0.44) * Math.PI) * 0.18;
+				this.swingTrail.rotation.set(0.05, 0.2, this.comboFlip * 0.65);
+			}
 		} else if (this.equipped === "gun") {
+			this.swingTrail.visible = false;
 			const base = VIEW_POSE.gun;
 			const ads = ADS_POSE.gun;
 			const kick = Math.sin(Math.min(1, p * 2.0) * Math.PI);
-			const relFrac = this.reloading ? Math.sin((1 - this.reloadTimer / this.reloadDuration) * Math.PI) : 0;
+			// Staged reload motion: drop mag (0..0.4), insert (0.4..0.75), rack slide (0.75..1.0)
+			const rProg = this.reloading ? 1 - this.reloadTimer / this.reloadDuration : 0;
+			const relDrop = this.reloading ? Math.sin(Math.min(1, rProg * 1.15) * Math.PI) : 0;
+			const slideRack = rProg > 0.74 ? Math.sin(((rProg - 0.74) / 0.26) * Math.PI) : 0;
+			wpOffY = kick * 0.026 - relDrop * 0.16;
+			wpOffZ = kick * 0.085 + slideRack * 0.04;
+			wpRx = kick * 0.34 - relDrop * 0.62;
+			wpRy = relDrop * 0.34;
+			wpRz = kick * 0.04 - relDrop * 0.56;
 			const gx = lerp(base.pos[0], ads.pos[0], this.adsBlend) + swayX;
-			const gy = lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + kick * 0.028 + drawDrop - relFrac * 0.16;
-			const gz = lerp(base.pos[2], ads.pos[2], this.adsBlend) + kick * 0.085;
+			const gy = lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + wpOffY + drawDrop;
+			const gz = lerp(base.pos[2], ads.pos[2], this.adsBlend) + wpOffZ;
 			this.models.gun.position.set(gx, gy, gz);
 			this.models.gun.rotation.set(
-				lerp(base.rot[0], ads.rot[0], this.adsBlend) + kick * 0.36 - relFrac * 0.65,
-				lerp(base.rot[1], ads.rot[1], this.adsBlend) + relFrac * 0.32,
-				lerp(base.rot[2], ads.rot[2], this.adsBlend) + kick * 0.05 - relFrac * 0.58,
+				lerp(base.rot[0], ads.rot[0], this.adsBlend) + wpRx,
+				lerp(base.rot[1], ads.rot[1], this.adsBlend) + wpRy,
+				lerp(base.rot[2], ads.rot[2], this.adsBlend) + wpRz,
 			);
-			this.muzzleStar.position.set(gx, gy + 0.05, gz - 0.24);
-			this.muzzleLight.position.set(gx, gy + 0.05, gz - 0.28);
+			this.muzzleStar.position.set(gx, gy + 0.048, gz - 0.25);
+			this.muzzleLight.position.set(gx, gy + 0.048, gz - 0.29);
+		} else {
+			this.swingTrail.visible = false;
+		}
+
+		// Sync articulated first-person executive arms smoothly with active pose/action
+		if (this.leftArmPivot && this.rightArmPivot) {
+			const pose =
+				this.equipped === "bat"
+					? ARM_POSE_BAT
+					: this.equipped === "saw"
+						? ARM_POSE_SAW
+						: this.equipped === "gun"
+							? this.adsBlend > 0.5 ? ARM_POSE_GUN_ADS : ARM_POSE_GUN
+							: ARM_POSE_UNARMED;
+			const reach = this.interactTimer > 0 ? Math.sin((1 - this.interactTimer / 0.48) * Math.PI) : 0;
+			const rFollow = this.equipped ? 0.58 : 1.0;
+			this.leftArmPivot.position.set(
+				pose.lPos[0] + swayX * 0.8 + (this.equipped === "bat" ? wpOffX * 0.45 : 0),
+				pose.lPos[1] + swayY * 0.8 + drawDrop * 0.7 + (this.equipped === "bat" ? wpOffY * 0.35 : 0),
+				pose.lPos[2] + (this.equipped === "bat" ? wpOffZ * 0.35 : 0),
+			);
+			this.leftArmPivot.rotation.set(
+				pose.lRot[0] + wpRx * 0.28,
+				pose.lRot[1] + wpRy * 0.22,
+				pose.lRot[2] + wpRz * 0.16,
+			);
+			this.rightArmPivot.position.set(
+				pose.rPos[0] + swayX + wpOffX * rFollow,
+				pose.rPos[1] + swayY + drawDrop * 0.8 + wpOffY * rFollow + reach * 0.08,
+				pose.rPos[2] + wpOffZ * rFollow - reach * 0.18,
+			);
+			this.rightArmPivot.rotation.set(
+				pose.rRot[0] + wpRx * 0.42 + reach * 0.28,
+				pose.rRot[1] + wpRy * 0.32 - reach * 0.18,
+				pose.rRot[2] + wpRz * 0.22,
+			);
 		}
 
 		if (this.muzzleFlash > 0) {
 			this.muzzleFlash = Math.max(0, this.muzzleFlash - dt);
-			const k = this.muzzleFlash / 0.085;
+			const k = this.muzzleFlash / 0.08;
 			this.muzzleLight.intensity = 10.5 * k;
 			this.muzzleStar.visible = true;
-			this.muzzleStar.rotation.z = elapsed * 27;
-			this.muzzleStar.scale.set(1.1 + k * 0.9, 1.1 + k * 0.9, 2.0 + k * 1.4);
+			this.muzzleStar.rotation.z = elapsed * 29;
+			this.muzzleStar.scale.set(1.0 + k * 0.8, 1.0 + k * 0.8, 1.8 + k * 1.4);
 			this.muzzleMat.opacity = k;
 		} else {
 			this.muzzleLight.intensity = 0;
 			this.muzzleStar.visible = false;
 		}
 
-		// Update shot tracers
 		for (let i = this.tracers.length - 1; i >= 0; i--) {
 			const tr = this.tracers[i]!;
 			tr.life += dt;
@@ -707,7 +908,6 @@ export class WeaponSystem {
 			(tr.line.material as THREE.LineBasicMaterial).opacity = 1 - tr.life / tr.maxLife;
 		}
 
-		// Update burst particles & brass shells
 		for (let i = this.particles.length - 1; i >= 0; i--) {
 			const pt = this.particles[i]!;
 			pt.life += dt;
@@ -716,16 +916,71 @@ export class WeaponSystem {
 				this.particles.splice(i, 1);
 				continue;
 			}
-			const isPaper = pt.mesh.geometry === this.paperGeo;
-			pt.vel.y -= (isPaper ? 2.6 : 7.5) * dt;
+			if (pt.kind === "smoke") {
+				pt.mesh.position.addScaledVector(pt.vel, dt);
+				pt.mesh.scale.addScalar(dt * 0.9);
+				pt.mesh.quaternion.copy(this.camera.quaternion);
+				continue;
+			}
+			const isPaper = pt.kind === "paper";
+			pt.vel.y -= (isPaper ? 2.6 : 9.2) * dt;
 			if (isPaper) pt.vel.multiplyScalar(1 - dt * 1.4);
 			pt.mesh.position.addScaledVector(pt.vel, dt);
+			// Floor bounce + delayed brass casing ring!
+			if (pt.kind === "shell" && pt.mesh.position.y < 0.015) {
+				pt.mesh.position.y = 0.015;
+				if (!pt.bounced) {
+					pt.bounced = true;
+					this.onShellBounce?.(pt.mesh.position);
+				}
+				pt.vel.y = Math.abs(pt.vel.y) * 0.36;
+				pt.vel.x *= 0.62;
+				pt.vel.z *= 0.62;
+				pt.rotVel.multiplyScalar(0.5);
+			}
 			pt.mesh.rotation.x += pt.rotVel.x * dt;
 			pt.mesh.rotation.y += pt.rotVel.y * dt;
 			pt.mesh.rotation.z += pt.rotVel.z * dt;
 			const fade = 1 - pt.life / pt.maxLife;
-			pt.mesh.scale.setScalar(Math.max(0.05, fade));
+			pt.mesh.scale.setScalar(pt.kind === "shell" ? Math.min(1, fade * 3) : Math.max(0.05, fade));
 		}
+	}
+
+	/** Render depth-cleared first-person arms & weapon overlay on top of the post-processed scene. */
+	renderOverlay(renderer: THREE.WebGLRenderer): void {
+		this.viewCamera.fov = this.camera.fov;
+		this.viewCamera.aspect = this.camera.aspect;
+		this.viewCamera.updateProjectionMatrix();
+		const prevAuto = renderer.autoClear;
+		renderer.autoClear = false;
+		renderer.clearDepth();
+		renderer.render(this.viewScene, this.viewCamera);
+		renderer.autoClear = prevAuto;
+	}
+
+	prewarm(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+		const prevVis = {
+			bat: this.models.bat.visible,
+			saw: this.models.saw.visible,
+			gun: this.models.gun.visible,
+			muzzle: this.muzzleStar.visible,
+		};
+		const tempPaper = new THREE.Mesh(this.paperGeo, this.paperMat);
+		const tempShell = new THREE.Mesh(this.shellGeo, this.shellMat);
+		tempPaper.position.set(0, -100, 0);
+		tempShell.position.set(0, -100, 0);
+		this.fxGroup.add(tempPaper, tempShell);
+		this.models.bat.visible = true;
+		this.models.saw.visible = true;
+		this.models.gun.visible = true;
+		this.muzzleStar.visible = true;
+		renderer.compile(scene, camera);
+		renderer.compile(this.viewScene, this.viewCamera);
+		this.fxGroup.remove(tempPaper, tempShell);
+		this.models.bat.visible = prevVis.bat;
+		this.models.saw.visible = prevVis.saw;
+		this.models.gun.visible = prevVis.gun;
+		this.muzzleStar.visible = prevVis.muzzle;
 	}
 
 	dispose(): void {
@@ -735,7 +990,9 @@ export class WeaponSystem {
 			(tr.line.material as THREE.Material).dispose();
 		}
 		this.tracers.length = 0;
-		this.camera.remove(this.viewRoot);
+		for (const pt of this.particles) this.fxGroup.remove(pt.mesh);
+		this.particles.length = 0;
+		this.viewScene.remove(this.viewRoot);
 		this.scene.remove(this.fxGroup);
 		for (const d of this.disposables) d.dispose();
 	}

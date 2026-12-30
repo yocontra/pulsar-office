@@ -459,17 +459,17 @@ def _fascia_details(mats):
 # ------------------------------------------------------------------ build
 def build():
     mats = {
-        "CreamABS": mesh.mat("CreamABS", mesh.srgb(0xE5E0D1), rough=0.42),
-        "DasherBlue": mesh.mat("DasherBlue", mesh.srgb(0x4E86AD), rough=0.36),
-        "SlateBezel": mesh.mat("SlateBezel", mesh.srgb(0x2B2F34), rough=0.46),
-        "KeyIvory": mesh.mat("KeyIvory", mesh.srgb(0xECE7D8), rough=0.5),
-        "KeyBlue": mesh.mat("KeyBlue", mesh.srgb(0x2F5D8A), rough=0.44),
-        "BrushedAluminium": mesh.mat("BrushedAluminium", mesh.srgb(0xC8CCD0), rough=0.32, metal=1.0),
-        "LED": mesh.mat("LED", mesh.srgb(0x2BE08A), rough=0.4, emission=mesh.srgb(0x3CFFA0), strength=2.0),
-        # Idle phosphor glow: terminals that get no live screen texture from the engine (the
-        # reception counter terminal) must still read as powered on.
-        "CRT_Screen_Mat": mesh.mat("CRT_Screen_Mat", mesh.srgb(0x0B2019), rough=0.06, coat=0.85,
-                                   emission=(0.09, 0.45, 0.348), strength=1.0),
+        "CreamABS": mesh.pbr_mat("CreamABS", "plaster", tint=mesh.srgb(0xDDD7C6), rough=0.44, normal_strength=0.14, max_size=256),
+        "DasherBlue": mesh.pbr_mat("DasherBlue", "metal", tint=mesh.srgb(0x3B6E94), rough=0.48, metal=0.18, normal_strength=0.24, max_size=256),
+        "SlateBezel": mesh.mat("SlateBezel", mesh.srgb(0x23272B), rough=0.48),
+        "KeyIvory": mesh.mat("KeyIvory", mesh.srgb(0xE6E0D0), rough=0.48),
+        "KeyBlue": mesh.mat("KeyBlue", mesh.srgb(0x28527A), rough=0.44),
+        "BrushedAluminium": mesh.pbr_mat("BrushedAluminium", "metal", tint=mesh.srgb(0xC8CCD0), rough=0.28, metal=1.0, normal_strength=0.26, max_size=256),
+        "LED": mesh.mat("LED", mesh.srgb(0x2BE08A), rough=0.35, emission=mesh.srgb(0x3CFFA0), strength=3.0),
+        # Idle phosphor glow: terminals that get no live screen texture from the engine
+        # must still read as powered on.
+        "CRT_Screen_Mat": mesh.mat("CRT_Screen_Mat", mesh.srgb(0x0A241C), rough=0.08, coat=0.90,
+                                   emission=(0.08, 0.42, 0.32), strength=0.95),
     }
     # Solve the deck height so the home-row cap rims land exactly on the spec height.
     probe = _keycap("probe", 1, ROWS["home"][1], ROWS["home"][2], mats["KeyIvory"])

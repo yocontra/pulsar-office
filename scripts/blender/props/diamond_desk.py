@@ -140,13 +140,13 @@ def _along(name, r0, r1, p0, p1, material, verts=16, bevel=0.0015, segments=1):
 # ------------------------------------------------------------------ build
 def build():
     mats = {
-        "DeskCream": mesh.mat("DeskCream", mesh.srgb(0xE9E6DB), rough=0.4),
-        "WalnutEdge": mesh.mat("WalnutEdge", mesh.srgb(0x7A5236), rough=0.46),
-        "DividerSage": mesh.mat("DividerSage", mesh.srgb(0xA5B4A1), rough=0.8),
-        "BrushedSteel": mesh.mat("BrushedSteel", mesh.srgb(0xC6C9CC), rough=0.3, metal=1.0),
-        "DarkSteel": mesh.mat("DarkSteel", mesh.srgb(0x3A3E43), rough=0.4, metal=1.0),
-        "BrassTrim": mesh.mat("BrassTrim", mesh.srgb(0xC9A558), rough=0.25, metal=1.0),
-        "DeskPad": mesh.mat("DeskPad", mesh.srgb(0x24322D), rough=0.7),
+        "DeskCream": mesh.pbr_mat("DeskCream", "plaster", tint=mesh.srgb(0xE6E3D7), rough=0.44, coat=0.12, normal_strength=0.12, max_size=256),
+        "WalnutEdge": mesh.pbr_mat("WalnutEdge", "walnut", tint=mesh.srgb(0x644029), rough=0.40, coat=0.15, normal_strength=0.40, max_size=256),
+        "DividerSage": mesh.pbr_mat("DividerSage", "fabric", tint=mesh.srgb(0x637A62), rough=0.92, sheen=0.60, normal_strength=0.42, max_size=256),
+        "BrushedSteel": mesh.pbr_mat("BrushedSteel", "metal", tint=mesh.srgb(0xC2C6C9), rough=0.28, metal=1.0, normal_strength=0.26, max_size=256),
+        "DarkSteel": mesh.mat("DarkSteel", mesh.srgb(0x32373C), rough=0.42, metal=1.0),
+        "BrassTrim": mesh.pbr_mat("BrassTrim", "metal", tint=mesh.srgb(0xC9A558), rough=0.24, metal=1.0, normal_strength=0.22, max_size=256),
+        "DeskPad": mesh.pbr_mat("DeskPad", "fabric", tint=mesh.srgb(0x1A2923), rough=0.62, normal_strength=0.30, max_size=256),
         "DeskShadow": mesh.mat("DeskShadow", mesh.srgb(0x0A0C0C), rough=0.95),  # shadow-gap floors and grommet throats
     }
     exempt = _top(mats)

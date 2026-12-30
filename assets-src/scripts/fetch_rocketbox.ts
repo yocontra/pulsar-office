@@ -7,6 +7,10 @@ const AVATARS = [
 	"Business_Female_01",
 	"Business_Male_02",
 	"Business_Female_02",
+	"Business_Male_03",
+	"Business_Female_03",
+	"Business_Male_04",
+	"Business_Female_04",
 ] as const;
 
 const RAW_DIR = join(import.meta.dir, "../raw/rocketbox");

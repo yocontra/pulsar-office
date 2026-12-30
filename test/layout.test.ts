@@ -13,7 +13,9 @@ import {
 	isOccludedByWall,
 	PLAYER_RADIUS,
 	resolvePlayerCollision,
+	TUBE_Y,
 } from "../web/src/engine/FloorLayout.ts";
+import { DemoSimulator } from "../web/src/net/demo-sim.ts";
 
 function makeAgent(id: string, project: string, status: OfficeAgent["status"] = "busy"): OfficeAgent {
 	return {
@@ -384,5 +386,55 @@ describe("FloorLayout", () => {
 		expect(floorSurfaceAt(layout, layout.weaponsRoom.center.x, layout.weaponsRoom.center.z)).toBe("tile");
 		expect(floorSurfaceAt(layout, layout.rooms[0]!.center.x, layout.rooms[0]!.center.z)).toBe("carpet");
 		expect(floorSurfaceAt(layout, 0, -10)).toBe("carpet");
+	});
+
+	it("keeps overhead pneumatic tubes clear above side blade sign beacons", () => {
+		const tubeRadius = 0.052;
+		const sideBeaconTopY = 2.66 + 0.035; // beacon center 2.66, height 0.07
+		expect(TUBE_Y - tubeRadius).toBeGreaterThan(sideBeaconTopY);
+	});
+
+	it("computes seated agent teleport yaw looking from standPos toward seatPos", () => {
+		const layout = buildFloorLayout([
+			makeAgent("a1", "ALPHA", "busy"),
+			makeAgent("a2", "ALPHA", "busy"),
+			makeAgent("a3", "ALPHA", "busy"),
+			makeAgent("a4", "ALPHA", "busy"),
+		]);
+		for (const slot of layout.desksByAgent.values()) {
+			const yaw = Math.atan2(slot.standPos.x - slot.seatPos.x, slot.standPos.z - slot.seatPos.z);
+			// Player camera forward vector uses -Z forward: (-sin(yaw), -cos(yaw))
+			const camFwdX = -Math.sin(yaw);
+			const camFwdZ = -Math.cos(yaw);
+			const toAgentX = slot.seatPos.x - slot.standPos.x;
+			const toAgentZ = slot.seatPos.z - slot.standPos.z;
+			const len = Math.hypot(toAgentX, toAgentZ);
+			const dot = (camFwdX * toAgentX + camFwdZ * toAgentZ) / len;
+			expect(dot).toBeGreaterThan(0.99);
+		}
+	});
+
+	it("keeps demo simulator project names and paths free of the word pulsar", () => {
+		const sim = new DemoSimulator();
+		const snap = sim.snapshot();
+		for (const a of snap.agents) {
+			expect(a.project.toLowerCase()).not.toContain("pulsar");
+			expect((a.cwd ?? "").toLowerCase()).not.toContain("pulsar");
+		}
+		for (const f of snap.bossFolders) {
+			expect(f.project.toLowerCase()).not.toContain("pulsar");
+		}
+	});
+
+	it("assigns unique avatars, unique Kokoro voices, and conference screens in demo mode", () => {
+		const sim = new DemoSimulator();
+		const snap = sim.snapshot();
+		expect(new Set(snap.agents.map((a) => a.avatarIndex)).size).toBe(snap.agents.length);
+		expect(new Set(snap.agents.map((a) => a.voiceId)).size).toBe(snap.agents.length);
+		for (const a of snap.agents) {
+			expect(a.avatarIndex).toBeGreaterThanOrEqual(0);
+			expect(a.avatarIndex).toBeLessThan(8);
+		}
+		expect(snap.conferenceScreens && Object.keys(snap.conferenceScreens).length).toBeGreaterThanOrEqual(2);
 	});
 });

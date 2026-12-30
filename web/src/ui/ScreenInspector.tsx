@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { OfficeAgent, WorkChart } from "../../../src/shared/types.ts";
+import type { OfficeAgent, WorkChart, WorkMediaItem } from "../../../src/shared/types.ts";
+import { ModelPreview3D } from "./ModelPreview3D.tsx";
 
 interface ScreenInspectorProps {
 	agent: OfficeAgent;
@@ -40,9 +41,11 @@ function useAuthedMediaUrl(url: string): string {
 function MediaItemView({
 	item,
 	large = false,
+	onExpandModel,
 }: {
-	item: NonNullable<OfficeAgent["workBoard"]>["media"][number];
+	item: WorkMediaItem;
 	large?: boolean;
+	onExpandModel?: (item: WorkMediaItem, resolvedSrc: string) => void;
 }) {
 	const src = useAuthedMediaUrl(item.url);
 	const maxH = large ? 480 : 340;
@@ -64,27 +67,17 @@ function MediaItemView({
 		);
 	}
 	if (item.kind === "model") {
-		return (
-			<a
-				href={src || item.url}
-				download={item.title}
-				style={{
-					display: "flex",
-					flexDirection: "column",
-					alignItems: "center",
-					justifyContent: "center",
-					gap: 8,
-					height: large ? 240 : 180,
-					background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)",
-					color: "#74f2ca",
-					textDecoration: "none",
-					fontFamily: "var(--font-mono)",
-				}}
-			>
-				<span style={{ fontSize: 36, lineHeight: 1 }}>◇</span>
-				<span style={{ fontSize: 12, fontWeight: 700 }}>3D GLB ASSET</span>
-				<span style={{ fontSize: 10, opacity: 0.78 }}>CLICK TO DOWNLOAD</span>
-			</a>
+		return src ? (
+			<ModelPreview3D
+				src={src}
+				title={item.title}
+				height={large ? 360 : 250}
+				onExpand={onExpandModel ? () => onExpandModel(item, src) : undefined}
+			/>
+		) : (
+			<div style={{ height: large ? 360 : 250, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 12, background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)" }}>
+				LOADING 3D MODEL...
+			</div>
 		);
 	}
 	return src ? (
@@ -266,7 +259,22 @@ export function ScreenInspector({
 	);
 	const [tab, setTab] = useState<"artifacts" | "context">(hasArtifacts ? "artifacts" : "context");
 	const [draft, setDraft] = useState("");
+	const [expandedModel, setExpandedModel] = useState<{ item: WorkMediaItem; src: string } | null>(null);
 	const isAlert = agent.status === "needs-you" || agent.needsYou !== null;
+
+	// Close expanded 3D model lightbox on Escape before closing the inspector
+	useEffect(() => {
+		if (!expandedModel) return;
+		const onEsc = (e: KeyboardEvent) => {
+			if (e.code === "Escape") {
+				e.preventDefault();
+				e.stopPropagation();
+				setExpandedModel(null);
+			}
+		};
+		window.addEventListener("keydown", onEsc, true);
+		return () => window.removeEventListener("keydown", onEsc, true);
+	}, [expandedModel]);
 
 	// Bind Y/N hotkeys for instant approval/deny when inspector is open
 	useEffect(() => {
@@ -432,7 +440,11 @@ export function ScreenInspector({
 												overflow: "hidden",
 											}}
 										>
-											<MediaItemView item={item} large={isReport} />
+											<MediaItemView
+												item={item}
+												large={isReport}
+												onExpandModel={(m, resolvedSrc) => setExpandedModel({ item: m, src: resolvedSrc })}
+											/>
 											<div style={{ padding: isReport ? "10px 14px" : "8px 10px", fontFamily: "var(--font-mono)", fontSize: isReport ? 12 : 11 }}>
 												<strong style={{ color: "#5ef2c2" }}>{item.kind.toUpperCase()}</strong>{" "}
 												· {item.title}
@@ -467,27 +479,62 @@ export function ScreenInspector({
 								: `> Connected to ${agent.name} (${agent.id})\n> Status: ${agent.status}\n> ${agent.activity ?? "Awaiting instruction..."}`}
 						</div>
 					)}
-
-					<form className="lumon-input-row" onSubmit={submit}>
-						<input
-							className="lumon-input"
-							placeholder={`Instruct ${agent.name}...`}
-							value={draft}
-							onChange={(e) => setDraft(e.target.value)}
-							autoFocus
-						/>
-						<button type="submit" className="lumon-btn">
-							Send
-						</button>
-						<button type="button" className="lumon-btn is-ghost" onClick={onVoiceTalk}>
-							Voice
-						</button>
-						<button type="button" className="lumon-btn is-danger" onClick={onKill}>
-							Sever
-						</button>
-					</form>
 				</div>
+
+				<form className="lumon-input-row lumon-panel-foot" onSubmit={submit}>
+					<input
+						className="lumon-input"
+						placeholder={`Instruct ${agent.name}...`}
+						value={draft}
+						onChange={(e) => setDraft(e.target.value)}
+						autoFocus
+					/>
+					<button type="submit" className="lumon-btn">
+						Send
+					</button>
+					<button type="button" className="lumon-btn is-ghost" onClick={onVoiceTalk}>
+						Voice
+					</button>
+					<button type="button" className="lumon-btn is-danger" onClick={onKill}>
+						Sever
+					</button>
+				</form>
 			</div>
+
+			{expandedModel && (
+				<div
+					className="modal-backdrop"
+					style={{ zIndex: 70 }}
+					onClick={(e) => {
+						e.stopPropagation();
+						setExpandedModel(null);
+					}}
+				>
+					<div
+						className="lumon-panel"
+						style={{ width: "min(980px, 94vw)", maxHeight: "90vh" }}
+						onClick={(e) => e.stopPropagation()}
+					>
+						<div className="lumon-panel-head">
+							<span className="lumon-panel-title">3D MODEL · {expandedModel.item.title}</span>
+							<button type="button" className="lumon-btn is-ghost" onClick={() => setExpandedModel(null)}>
+								ESC CLOSE
+							</button>
+						</div>
+						<ModelPreview3D
+							src={expandedModel.src}
+							title={expandedModel.item.title}
+							height="min(68vh, 620px)"
+							expanded
+						/>
+						{expandedModel.item.caption && (
+							<div style={{ padding: "10px 16px", fontFamily: "var(--font-mono)", fontSize: 11, color: "#80c4ae", borderTop: "1px solid var(--lumon-border)" }}>
+								{expandedModel.item.caption}
+							</div>
+						)}
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }

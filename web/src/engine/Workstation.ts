@@ -909,6 +909,147 @@ export function buildWorkstations(
 		p.mesh.computeBoundingSphere();
 	}
 
+	// 4. Instanced environmental storytelling desk props (sticky notes, ceramic mugs, notebooks, pens, paper trays)
+	const propRng = (seed: string, salt: number) => {
+		let h = (2166136261 ^ salt) >>> 0;
+		for (let i = 0; i < seed.length; i++) {
+			h ^= seed.charCodeAt(i);
+			h = Math.imul(h, 16777619);
+		}
+		return (h >>> 0) / 4294967295;
+	};
+	const stickyGeo = new THREE.PlaneGeometry(0.068, 0.068);
+	const mugBodyGeo = new THREE.CylinderGeometry(0.036, 0.032, 0.088, 12);
+	const mugHandleGeo = new THREE.TorusGeometry(0.02, 0.0055, 6, 10, Math.PI * 1.1);
+	const notebookGeo = new THREE.BoxGeometry(0.16, 0.014, 0.22);
+	const penGeo = new THREE.CylinderGeometry(0.0045, 0.0038, 0.135, 6);
+	penGeo.rotateZ(Math.PI / 2);
+	const trayGeo = new THREE.BoxGeometry(0.24, 0.036, 0.30);
+	const trayPaperGeo = new THREE.BoxGeometry(0.21, 0.022, 0.27);
+	disposables.push(stickyGeo, mugBodyGeo, mugHandleGeo, notebookGeo, penGeo, trayGeo, trayPaperGeo);
+
+	// 0xffffff base mats when using instanceColor so colors multiply cleanly without double-tinting
+	const stickyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, side: THREE.DoubleSide });
+	const deskMugMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.04 });
+	const notebookMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
+	const penMat = new THREE.MeshStandardMaterial({ color: 0x22292b, roughness: 0.35, metalness: 0.55 });
+	const trayMat = new THREE.MeshStandardMaterial({ color: 0x283230, roughness: 0.52, metalness: 0.35 });
+	const trayPaperMat = new THREE.MeshStandardMaterial({ color: 0xf4f2ea, roughness: 0.92 });
+	disposables.push(stickyMat, deskMugMat, notebookMat, penMat, trayMat, trayPaperMat);
+
+	const stickyMats: THREE.Matrix4[] = [];
+	const stickyCols: number[] = [];
+	const mugMats: THREE.Matrix4[] = [];
+	const mugHandleMats: THREE.Matrix4[] = [];
+	const mugCols: number[] = [];
+	const noteMats: THREE.Matrix4[] = [];
+	const noteCols: number[] = [];
+	const penMats: THREE.Matrix4[] = [];
+	const trayMats: THREE.Matrix4[] = [];
+	const trayPaperMats: THREE.Matrix4[] = [];
+
+	const STICKY_HEX = [0xf7e98e, 0x9cebd3, 0xffc6a8, 0xc7def7, 0xf2f0dc];
+	const MUG_HEX = [0x264c42, 0xe8e4d8, 0x456b7d, 0x9b4d3e, 0xc9a65a, 0x3a3f42];
+	const NOTE_HEX = [0x1c3a32, 0x2a333b, 0x5c3c28, 0x3d4d48];
+	const propEuler = new THREE.Euler();
+
+	for (const room of layout.rooms) {
+		for (const slot of room.desks) {
+			if (!slot.agentId && propRng(slot.key, 9) > 0.32) continue;
+			const fy = slot.facingYaw;
+			const fwdX = Math.sin(fy);
+			const fwdZ = Math.cos(fy);
+			const rightX = Math.cos(fy);
+			const rightZ = -Math.sin(fy);
+			const baseY = DESK_HEIGHT + 0.002;
+			const placeDeskLocal = (lx: number, ly: number, lz: number, ry = 0, rx = 0, rz = 0): THREE.Matrix4 => {
+				const wx = slot.terminalPos.x + rightX * lx + fwdX * lz;
+				const wz = slot.terminalPos.z + rightZ * lx + fwdZ * lz;
+				propEuler.set(rx, fy + ry, rz);
+				tmpQuat.setFromEuler(propEuler);
+				tmpPos.set(wx, baseY + ly, wz);
+				return new THREE.Matrix4().compose(tmpPos, tmpQuat, tmpScale);
+			};
+
+			// Paper tray on back-left corner
+			if (propRng(slot.key, 1) > 0.25) {
+				const trRot = (propRng(slot.key, 2) - 0.5) * 0.14;
+				trayMats.push(placeDeskLocal(-0.34, 0.018, 0.04, trRot));
+				if (propRng(slot.key, 3) > 0.2) {
+					trayPaperMats.push(placeDeskLocal(-0.34, 0.024, 0.04, trRot + (propRng(slot.key, 4) - 0.5) * 0.08));
+				}
+			}
+
+			if (!slot.agentId) continue;
+
+			// Personal ceramic mug on right side
+			if (propRng(slot.key, 5) > 0.22) {
+				const myaw = propRng(slot.key, 6) * Math.PI * 2;
+				const mx = 0.28 + (propRng(slot.key, 7) - 0.5) * 0.06;
+				const mz = 0.18 + (propRng(slot.key, 8) - 0.5) * 0.06;
+				mugMats.push(placeDeskLocal(mx, 0.044, mz, myaw));
+				const mHex = MUG_HEX[Math.floor(propRng(slot.key, 11) * MUG_HEX.length)]!;
+				mugCols.push(mHex);
+				const hx = mx + Math.cos(myaw) * 0.036;
+				const hz = mz - Math.sin(myaw) * 0.036;
+				mugHandleMats.push(placeDeskLocal(hx, 0.046, hz, myaw, 0, -Math.PI * 0.5));
+			}
+
+			// Spiral notebook + pen
+			if (propRng(slot.key, 12) > 0.28) {
+				const nYaw = (propRng(slot.key, 13) - 0.5) * 0.35;
+				noteMats.push(placeDeskLocal(-0.28, 0.007, 0.24, nYaw));
+				noteCols.push(NOTE_HEX[Math.floor(propRng(slot.key, 14) * NOTE_HEX.length)]!);
+				penMats.push(placeDeskLocal(-0.22, 0.017, 0.24, nYaw + 0.45));
+			}
+
+			// Sticky note stuck beside bezel facing occupant (+Z local relative to terminal -> -fwd)
+			if (propRng(slot.key, 15) > 0.30) {
+				const side = propRng(slot.key, 16) > 0.5 ? 1 : -1;
+				const sx = side * 0.235;
+				const sy = 0.28 + (propRng(slot.key, 17) - 0.5) * 0.08;
+				const tilt = (propRng(slot.key, 18) - 0.5) * 0.18;
+				stickyMats.push(placeDeskLocal(sx, sy, 0.115, Math.PI, 0, tilt));
+				stickyCols.push(STICKY_HEX[Math.floor(propRng(slot.key, 19) * STICKY_HEX.length)]!);
+			}
+		}
+	}
+
+	const addStoryInst = (
+		geo: THREE.BufferGeometry,
+		mat: THREE.Material,
+		mats: THREE.Matrix4[],
+		name: string,
+		cols?: number[],
+	) => {
+		if (mats.length === 0) return;
+		const inst = new THREE.InstancedMesh(geo, mat, mats.length);
+		inst.name = name;
+		inst.castShadow = !disableSmallShadows;
+		inst.receiveShadow = true;
+		const tmpCol = new THREE.Color();
+		for (let i = 0; i < mats.length; i++) {
+			inst.setMatrixAt(i, mats[i]!);
+			if (cols) {
+				tmpCol.setHex(cols[i]!);
+				inst.setColorAt(i, tmpCol);
+			}
+		}
+		inst.instanceMatrix.needsUpdate = true;
+		if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+		inst.computeBoundingSphere();
+		group.add(inst);
+		disposables.push(inst);
+	};
+
+	addStoryInst(trayGeo, trayMat, trayMats, "DeskPaperTrays");
+	addStoryInst(trayPaperGeo, trayPaperMat, trayPaperMats, "DeskTrayPapers");
+	addStoryInst(mugBodyGeo, deskMugMat, mugMats, "DeskMugs", mugCols);
+	addStoryInst(mugHandleGeo, deskMugMat, mugHandleMats, "DeskMugHandles", mugCols);
+	addStoryInst(notebookGeo, notebookMat, noteMats, "DeskNotebooks", noteCols);
+	addStoryInst(penGeo, penMat, penMats, "DeskPens");
+	addStoryInst(stickyGeo, stickyMat, stickyMats, "DeskStickyNotes", stickyCols);
+
 	const setTranscriptLines = (agentId: string, lines: string[]) => {
 		transcriptMap.set(agentId, lines);
 	};
@@ -1020,7 +1161,7 @@ export function buildWorkstations(
 
 			const ringMat = di.highlightRing.material as THREE.MeshBasicMaterial;
 			ringMat.color.setHex(isAlert ? 0xff2b3e : agent ? 0x5ef2c2 : 0xffe08a);
-			const targetOpacity = isHover ? 0.72 : isAlert ? 0.28 + 0.18 * Math.sin(elapsed * 5) : 0.0;
+			const targetOpacity = isHover ? 0.42 : isAlert ? 0.14 + 0.08 * Math.sin(elapsed * 4.5) : 0.0;
 			ringMat.opacity += (targetOpacity - ringMat.opacity) * Math.min(1, dt * 9);
 
 			const subCount = agent?.subagentsRunning ?? 0;

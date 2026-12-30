@@ -292,9 +292,9 @@ def handle_radius(x, y):
 
 
 def build():
-    steel = mesh.mat("SawSteel", mesh.srgb(0xD0D6D8), rough=0.2, metal=1.0)
-    walnut = mesh.mat("SawWalnut", mesh.srgb(0x5C361D), rough=0.5)
-    brass = mesh.mat("SawBrass", mesh.srgb(0xC9A65A), rough=0.27, metal=1.0)
+    steel = mesh.pbr_mat("SawSteel", "metal", tint=mesh.srgb(0xC6CDD0), rough=0.24, metal=1.0, normal_strength=0.28, max_size=256)
+    walnut = mesh.pbr_mat("SawWalnut", "walnut", tint=mesh.srgb(0x52301A), rough=0.42, coat=0.16, normal_strength=0.42, max_size=256)
+    brass = mesh.pbr_mat("SawBrass", "metal", tint=mesh.srgb(0xC9A65A), rough=0.25, metal=1.0, normal_strength=0.24, max_size=256)
 
     # ---- blade plate: straight sloped back, rounded toe corner, hang hole
     toe_r = 0.010

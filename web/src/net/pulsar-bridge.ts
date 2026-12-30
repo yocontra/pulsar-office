@@ -1,7 +1,9 @@
 import { PulsarBrowserClient } from "pulsar/browser";
 import type {
+	ConferenceScreenContent,
 	MeetingState,
 	OfficeAgent,
+	OfficeHumanPeer,
 	OfficeMessageEvent,
 	OfficeStateSnapshot,
 	SpawnDeskRequest,
@@ -83,16 +85,27 @@ export interface OfficeBridgeCallbacks {
 	onTranscript: (agentId: string, lines: string[]) => void;
 	onAgentReply: (agentId: string, text: string) => void;
 	onMeetingUpdate: (meeting: MeetingState | null) => void;
+	onConferenceScreenUpdate?: (content: ConferenceScreenContent) => void;
+	onPeersUpdate?: (peers: OfficeHumanPeer[]) => void;
 	onModeChange: (mode: "live" | "demo") => void;
 }
 
 export class OfficeBridge {
 	readonly mode: "live" | "demo";
+	readonly peerId: string;
+	readonly peerName: string;
+	readonly peerAvatarIndex: number;
 	private readonly client = new PulsarBrowserClient();
 	private readonly demo = new DemoSimulator();
 	private readonly callbacks: OfficeBridgeCallbacks;
 	private unsubs: Array<() => void> = [];
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
+	private demoBc: BroadcastChannel | null = null;
+	private peers = new Map<string, OfficeHumanPeer>();
+	private lastPresenceSentAt = 0;
+	private lastPresenceKey = "";
+	private peerSweepTimer: ReturnType<typeof setInterval> | null = null;
+	private pageHideHandler: (() => void) | null = null;
 	private disposed = false;
 	private activeMode: "live" | "demo" = "live";
 	private lastSnapshot: OfficeStateSnapshot | null = null;
@@ -108,6 +121,20 @@ export class OfficeBridge {
 		const params = new URLSearchParams(window.location.search);
 		this.mode = params.get("demo") === "1" ? "demo" : "live";
 		this.activeMode = this.mode;
+		// Unique per-tab peer ID so two local tabs show up as separate humans in multiplayer
+		const rand = Math.random().toString(36).slice(2, 8);
+		this.peerId = `tab-${rand}`;
+		const storedName = (() => {
+			try {
+				return sessionStorage.getItem("office.peerName") || params.get("name") || "";
+			} catch {
+				return params.get("name") || "";
+			}
+		})();
+		this.peerName = storedName || `Human-${rand.slice(0, 3).toUpperCase()}`;
+		let h = 0;
+		for (let i = 0; i < this.peerId.length; i++) h = (h * 31 + this.peerId.charCodeAt(i)) >>> 0;
+		this.peerAvatarIndex = h % 8;
 	}
 
 	get isDemo(): boolean {
@@ -132,7 +159,15 @@ export class OfficeBridge {
 			this.callbacks.onModeChange("live");
 			this.lastSnapshot = merged;
 			this.callbacks.onSnapshot(merged);
+			if (merged.peers) {
+				this.peers.clear();
+				for (const p of merged.peers) {
+					if (p.peerId !== this.peerId) this.peers.set(p.peerId, p);
+				}
+				this.callbacks.onPeersUpdate?.([...this.peers.values()]);
+			}
 			if (merged.meeting) this.callbacks.onMeetingUpdate(merged.meeting);
+			this.setupPresenceLifecycle();
 			this.subscribeLive();
 			void this.pollTranscripts(merged.agents);
 			this.pollTimer = setInterval(() => {
@@ -165,11 +200,102 @@ export class OfficeBridge {
 		);
 		this.unsubs.push(this.demo.onMessage((m) => this.callbacks.onMessage(m)));
 		this.unsubs.push(this.demo.onMeeting((m) => this.callbacks.onMeetingUpdate(m)));
+		this.setupPresenceLifecycle();
 		this.pollTimer = setInterval(() => {
 			for (const a of this.demo.snapshot().agents) {
 				this.callbacks.onTranscript(a.id, this.demo.getTranscript(a.id));
 			}
 		}, 1800);
+	}
+
+	private setupPresenceLifecycle(): void {
+		if (typeof window === "undefined") return;
+		if (this.activeMode === "demo" && typeof BroadcastChannel !== "undefined") {
+			if (!this.demoBc) {
+				this.demoBc = new BroadcastChannel("office-multiplayer-demo");
+				this.demoBc.onmessage = (ev) => {
+					const msg = ev.data as { kind?: string; peer?: OfficeHumanPeer; peerId?: string; screen?: ConferenceScreenContent };
+					if (msg?.kind === "upsert" && msg.peer && msg.peer.peerId !== this.peerId) {
+						this.peers.set(msg.peer.peerId, { ...msg.peer, updatedAt: Date.now() });
+						this.callbacks.onPeersUpdate?.([...this.peers.values()]);
+					} else if (msg?.kind === "leave" && msg.peerId) {
+						if (this.peers.delete(msg.peerId)) {
+							this.callbacks.onPeersUpdate?.([...this.peers.values()]);
+						}
+					} else if (msg?.kind === "conference-screen" && msg.screen) {
+						this.callbacks.onConferenceScreenUpdate?.(msg.screen);
+					}
+				};
+			}
+		}
+		if (!this.peerSweepTimer) {
+			this.peerSweepTimer = setInterval(() => {
+				const now = Date.now();
+				let changed = false;
+				for (const [id, p] of this.peers) {
+					if (now - p.updatedAt > 10_000) {
+						this.peers.delete(id);
+						changed = true;
+					}
+				}
+				if (changed) this.callbacks.onPeersUpdate?.([...this.peers.values()]);
+			}, 3000);
+		}
+		if (!this.pageHideHandler) {
+			this.pageHideHandler = () => {
+				if (this.activeMode === "demo") {
+					this.demoBc?.postMessage({ kind: "leave", peerId: this.peerId });
+				} else if (navigator.sendBeacon) {
+					navigator.sendBeacon(
+						"/api/plugins/office/presence/leave",
+						new Blob([JSON.stringify({ peerId: this.peerId })], { type: "application/json" }),
+					);
+				}
+			};
+			window.addEventListener("pagehide", this.pageHideHandler);
+		}
+	}
+
+	publishPresence(p: {
+		x: number;
+		y: number;
+		z: number;
+		yaw: number;
+		pitch: number;
+		speed: number;
+		weapon: "bat" | "saw" | "gun" | null;
+		speaking: boolean;
+	}): void {
+		if (this.disposed) return;
+		const now = Date.now();
+		const key = `${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)},${p.yaw.toFixed(2)},${p.weapon ?? ""},${p.speaking ? 1 : 0}`;
+		const minGap = key !== this.lastPresenceKey ? 66 : 2000;
+		if (now - this.lastPresenceSentAt < minGap) return;
+		this.lastPresenceSentAt = now;
+		this.lastPresenceKey = key;
+		const peer: OfficeHumanPeer = {
+			peerId: this.peerId,
+			name: this.peerName,
+			avatarIndex: this.peerAvatarIndex,
+			...p,
+			updatedAt: now,
+		};
+		if (this.activeMode === "demo") {
+			this.demoBc?.postMessage({ kind: "upsert", peer });
+			return;
+		}
+		void this.pluginPost("/presence", peer).catch(() => {});
+	}
+
+	async setConferenceScreen(content: ConferenceScreenContent): Promise<void> {
+		if (this.activeMode === "demo") {
+			this.demo.setConferenceScreen(content);
+			this.demoBc?.postMessage({ kind: "conference-screen", screen: content });
+			this.callbacks.onConferenceScreenUpdate?.(content);
+			return;
+		}
+		await this.pluginPost("/conference-screen", content);
+		this.callbacks.onConferenceScreenUpdate?.(content);
 	}
 
 	private mergePendingApprovals(snap: OfficeStateSnapshot): OfficeStateSnapshot {
@@ -344,6 +470,18 @@ export class OfficeBridge {
 				}
 			} else if (ev === "meeting") {
 				this.callbacks.onMeetingUpdate((data as MeetingState) ?? null);
+			} else if (ev === "conference-screen" && data && typeof data === "object") {
+				this.callbacks.onConferenceScreenUpdate?.(data as ConferenceScreenContent);
+			} else if (ev === "presence" && data && typeof data === "object") {
+				const d = data as { kind?: string; peer?: OfficeHumanPeer; peerId?: string };
+				if (d.kind === "upsert" && d.peer && d.peer.peerId !== this.peerId) {
+					this.peers.set(d.peer.peerId, { ...d.peer, updatedAt: Date.now() });
+					this.callbacks.onPeersUpdate?.([...this.peers.values()]);
+				} else if (d.kind === "leave" && d.peerId) {
+					if (this.peers.delete(d.peerId)) {
+						this.callbacks.onPeersUpdate?.([...this.peers.values()]);
+					}
+				}
 			} else if (
 				ev === "agent" ||
 				ev === "status" ||
@@ -557,6 +695,16 @@ export class OfficeBridge {
 		this.disposed = true;
 		this.demo.stop();
 		if (this.pollTimer) clearInterval(this.pollTimer);
+		if (this.peerSweepTimer) clearInterval(this.peerSweepTimer);
+		if (this.pageHideHandler) {
+			window.removeEventListener("pagehide", this.pageHideHandler);
+			this.pageHideHandler = null;
+		}
+		if (this.demoBc) {
+			this.demoBc.postMessage({ kind: "leave", peerId: this.peerId });
+			this.demoBc.close();
+			this.demoBc = null;
+		}
 		for (const w of this.replyWatchers.values()) clearInterval(w.timer);
 		this.replyWatchers.clear();
 		for (const u of this.unsubs) u();

@@ -226,7 +226,7 @@ export const ROOM_CEILING_Y = 3.25;
 export const DOOR_WIDTH = 1.8;
 export const DOOR_HEIGHT = 2.36;
 export const WALL_THICKNESS = 0.22;
-export const TUBE_Y = 2.66;
+export const TUBE_Y = 2.83;
 /** Terminal origin from the island centre, along the seat's facing axis. */
 export const TERMINAL_FROM_CENTER = 0.9;
 /** Chair origin from the island centre: the seated clips reach the keyboard from exactly this distance. */

@@ -49,7 +49,7 @@ export function QuickJumpModal({
 			{ id: "room-conf", label: "Conference Room", sub: "Project meetings & live voice barge-in", badge: "ROOM", run: () => onJumpSpecial("conference") },
 			{ id: "room-coffee", label: "Coffee Room", sub: "Break lounge, espresso bar & idle chat", badge: "LOUNGE", run: () => onJumpSpecial("coffee") },
 			{ id: "room-boss", label: "Boss's Office", sub: "Manager terminal & delivered folders", badge: "ROOM", run: () => onJumpSpecial("boss") },
-			{ id: "room-weapons", label: "Weapons Room", sub: "Bat, Rotary Saw, Tactical Sidearm", badge: "ARMORY", run: () => onJumpSpecial("weapons") },
+			{ id: "room-weapons", label: "Weapons Room", sub: "Bat, Hand Saw, Tactical Sidearm", badge: "ARMORY", run: () => onJumpSpecial("weapons") },
 			{ id: "room-lobby", label: "Reception Lobby", sub: "Fleet Board & elevator", badge: "ROOM", run: () => onJumpSpecial("lobby") },
 		];
 		for (const r of rooms) {
@@ -132,6 +132,7 @@ export function QuickJumpModal({
 								key={it.id}
 								type="button"
 								className={`quickjump-item ${idx === selected ? "is-selected" : ""} ${it.alert ? "is-alert" : ""}`}
+								onMouseEnter={() => setSelected(idx)}
 								onClick={() => {
 									onClose();
 									it.run();

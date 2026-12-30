@@ -1,10 +1,11 @@
-import type { HandoffLink, OfficeAgent } from "../../../src/shared/types.ts";
+import type { HandoffLink, OfficeAgent, OfficeHumanPeer } from "../../../src/shared/types.ts";
 import type { FloorLayout, RoomSpec } from "../engine/FloorLayout.ts";
 
 interface FloorplanMapProps {
 	layout: FloorLayout;
 	agents: OfficeAgent[];
 	handoffs?: HandoffLink[];
+	peers?: OfficeHumanPeer[];
 	agentPositions?: Array<{ agentId: string; x: number; z: number; locomotion: string }>;
 	playerPos: { x: number; z: number };
 	onTeleportLobby: () => void;
@@ -23,6 +24,7 @@ export function FloorplanMap({
 	layout,
 	agents,
 	handoffs = [],
+	peers = [],
 	agentPositions = [],
 	playerPos,
 	onTeleportLobby,
@@ -56,13 +58,14 @@ export function FloorplanMap({
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="lumon-panel-head">
-					<span className="lumon-panel-title">
-						Operations Floor Radar · Click Any Room or Agent Dot to Jump
+					<span className="lumon-panel-title" style={{ whiteSpace: "nowrap" }}>
+						Operations Floor Radar · Click Room or Dot
 					</span>
-					<div style={{ display: "flex", gap: 8 }}>
+					<div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
 						<button
 							type="button"
 							className="lumon-btn"
+							style={{ whiteSpace: "nowrap" }}
 							onClick={() => {
 								onClose();
 								onCallLeadsMeeting();
@@ -70,7 +73,7 @@ export function FloorplanMap({
 						>
 							CALL PROJECT LEADS [L]
 						</button>
-						<button type="button" className="lumon-btn is-ghost" onClick={onClose}>
+						<button type="button" className="lumon-btn is-ghost" style={{ whiteSpace: "nowrap" }} onClick={onClose}>
 							TAB CLOSE
 						</button>
 					</div>
@@ -83,30 +86,36 @@ export function FloorplanMap({
 						aria-label="Office floorplan map"
 					>
 						{/* All Conference Rooms (Main Boardroom + extra side subagent team rooms) */}
-						{layout.conferenceRooms.map((cRoom, idx) => (
-							<g key={cRoom.id} className="floorplan-room" onClick={() => onTeleportConference(idx)}>
-								<rect
-									x={toX(cRoom.minX)}
-									y={toY(cRoom.minZ)}
-									width={cRoom.maxX - cRoom.minX}
-									height={cRoom.maxZ - cRoom.minZ}
-									fill="#103028"
-									stroke="#5ef2c2"
-									strokeWidth={0.2 * uiScale}
-								/>
-								<text
-									x={toX(cRoom.center.x)}
-									y={toY(cRoom.center.z + 0.25)}
-									textAnchor="middle"
-									fill="#d8f8ed"
-									fontSize={0.85 * uiScale}
-									fontFamily="SF Mono, monospace"
-									fontWeight={700}
-								>
-									{cRoom.label}
-								</text>
-							</g>
-						))}
+						{layout.conferenceRooms.map((cRoom, idx) => {
+							const rw = cRoom.maxX - cRoom.minX;
+							const shortLabel = cRoom.label.replace(/^CONFERENCE ROOM\s+/i, "CONF ");
+							const fitFont = Math.min(0.8 * uiScale, (rw * 0.84) / Math.max(4, shortLabel.length * 0.62));
+							return (
+								<g key={cRoom.id} className="floorplan-room" onClick={() => onTeleportConference(idx)}>
+									<rect
+										x={toX(cRoom.minX)}
+										y={toY(cRoom.minZ)}
+										width={rw}
+										height={cRoom.maxZ - cRoom.minZ}
+										fill="#103028"
+										stroke="#5ef2c2"
+										strokeWidth={0.2 * uiScale}
+									/>
+									<text
+										x={toX(cRoom.center.x)}
+										y={toY(cRoom.center.z + 0.15)}
+										textAnchor="middle"
+										dominantBaseline="middle"
+										fill="#d8f8ed"
+										fontSize={fitFont}
+										fontFamily="SF Mono, monospace"
+										fontWeight={700}
+									>
+										{shortLabel}
+									</text>
+								</g>
+							);
+						})}
 
 						{/* Coffee Room / Break Lounge off East corridor */}
 						<g className="floorplan-room" onClick={onTeleportCoffee}>
@@ -168,24 +177,33 @@ export function FloorplanMap({
 						</g>
 
 						{/* Project rooms */}
-						{layout.rooms.map((r) => (
+						{layout.rooms.map((r) => {
+							const rw = r.maxX - r.minX;
+							const rh = r.maxZ - r.minZ;
+							const titleFont = Math.min(0.88 * uiScale, (rw * 0.86) / Math.max(4, r.displayName.length * 0.64));
+							const metaText = `${r.agentCount}/${r.desks.length} DESKS`;
+							const metaFont = Math.min(0.54 * uiScale, (rw * 0.84) / Math.max(8, metaText.length * 0.64));
+							const btnW = Math.min(rw * 0.72, 4.8 * uiScale);
+							const btnH = Math.min(1.05 * uiScale, rh * 0.14);
+							const btnY = r.maxZ - btnH - 0.55 * uiScale;
+							return (
 							<g key={r.id}>
 								<g className="floorplan-room" onClick={() => onTeleportRoom(r.id)}>
 									<rect
 										x={toX(r.minX)}
 										y={toY(r.minZ)}
-										width={r.maxX - r.minX}
-										height={r.maxZ - r.minZ}
+										width={rw}
+										height={rh}
 										fill={r.hasAlert ? "#3d0810" : "#0e3d28"}
 										stroke={r.hasAlert ? "#ff2e42" : "#5ef2c2"}
 										strokeWidth={(r.hasAlert ? 0.24 : 0.14) * uiScale}
 									/>
 									<text
 										x={toX(r.center.x)}
-										y={toY(r.minZ + 1.5 * uiScale)}
+										y={toY(r.minZ + 0.95 * uiScale)}
 										textAnchor="middle"
 										fill={r.hasAlert ? "#ffc8ce" : "#d8f8ed"}
-										fontSize={0.95 * uiScale}
+										fontSize={titleFont}
 										fontFamily="SF Mono, monospace"
 										fontWeight={700}
 									>
@@ -193,17 +211,16 @@ export function FloorplanMap({
 									</text>
 									<text
 										x={toX(r.center.x)}
-										y={toY(r.maxZ - 0.8 * uiScale)}
+										y={toY(r.minZ + 1.55 * uiScale)}
 										textAnchor="middle"
-										fill={r.hasAlert ? "#ff6e7b" : "#7ad4b8"}
-										fontSize={0.6 * uiScale}
+										fill={r.hasAlert ? "#ff8892" : "#7ad4b8"}
+										fontSize={metaFont}
 										fontFamily="SF Mono, monospace"
 									>
-										{r.agentCount}/{r.desks.length} DESKS
-										{r.hasAlert ? ` · ! ${r.alertCount} ALERT` : ""}
+										{metaText}{r.hasAlert ? ` · !${r.alertCount}` : ""}
 									</text>
 								</g>
-								{/* Call Meeting chip */}
+								{/* Call Meeting chip pinned at bottom of room box, clear of desk dots */}
 								{r.agentCount > 0 && (
 									<g
 										className="floorplan-room"
@@ -213,25 +230,26 @@ export function FloorplanMap({
 										}}
 									>
 										<rect
-											x={toX(r.center.x - 2.3 * uiScale)}
-											y={toY(r.minZ + 2.1 * uiScale)}
-											width={4.6 * uiScale}
-											height={1.15 * uiScale}
-											rx={0.2 * uiScale}
-											fill="rgba(16, 62, 50, 0.9)"
+											x={toX(r.center.x - btnW * 0.5)}
+											y={toY(btnY)}
+											width={btnW}
+											height={btnH}
+											rx={0.18 * uiScale}
+											fill="rgba(16, 62, 50, 0.92)"
 											stroke="#5ef2c2"
 											strokeWidth={0.08 * uiScale}
 										/>
 										<text
 											x={toX(r.center.x)}
-											y={toY(r.minZ + 2.86 * uiScale)}
+											y={toY(btnY + btnH * 0.54)}
 											textAnchor="middle"
+											dominantBaseline="middle"
 											fill="#d8f8ed"
-											fontSize={0.54 * uiScale}
+											fontSize={Math.min(0.46 * uiScale, (btnW * 0.84) / 8)}
 											fontFamily="SF Mono, monospace"
 											fontWeight={700}
 										>
-											CALL MEETING
+											MEET
 										</text>
 									</g>
 								)}
@@ -272,7 +290,8 @@ export function FloorplanMap({
 									);
 								})}
 							</g>
-						))}
+							);
+						})}
 
 						{/* Live handoff / wait beams between desks */}
 						{handoffs.map((h, i) => {
@@ -386,6 +405,25 @@ export function FloorplanMap({
 								>
 									<title>{`${a.name} (${ap.locomotion})`}</title>
 								</circle>
+							);
+						})}
+
+						{/* Remote human peers in multiplayer */}
+						{peers.map((p) => {
+							const px = toX(p.x);
+							const py = toY(p.z);
+							const s = 0.62 * uiScale;
+							return (
+								<g key={`peer-${p.peerId}`}>
+									<polygon
+										points={`${px},${py - s} ${px + s},${py} ${px},${py + s} ${px - s},${py}`}
+										fill={p.speaking ? "#ffd166" : "#5ce1e6"}
+										stroke="#061411"
+										strokeWidth={0.14 * uiScale}
+									>
+										<title>{`HUMAN · ${p.name}${p.speaking ? " (speaking)" : ""}`}</title>
+									</polygon>
+								</g>
 							);
 						})}
 

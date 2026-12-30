@@ -337,12 +337,12 @@ def check_parts():
 
 
 def build():
-    walnut = mesh.mat("BossWalnut", (0.19, 0.10, 0.052), rough=0.42)
-    brass = mesh.mat("BossBrass", mesh.srgb(0xC8A45C), rough=0.28, metal=1.0)
-    leather = mesh.mat("BossLeather", mesh.srgb(0x11241F), rough=0.6)
-    plinth = mesh.mat("BossPlinth", mesh.srgb(0x17191B), rough=0.5)
-    emerald = mesh.mat("EmeraldGlass", mesh.srgb(0x0B6B45), rough=0.07, emission=mesh.srgb(0x0E8A52), strength=0.4,
-                       coat=1.0, ior=1.5)
+    walnut = mesh.pbr_mat("BossWalnut", "walnut", tint=mesh.srgb(0x5E3A24), rough=0.38, coat=0.22, normal_strength=0.42, max_size=256)
+    brass = mesh.pbr_mat("BossBrass", "metal", tint=mesh.srgb(0xC49F54), rough=0.24, metal=1.0, normal_strength=0.24, max_size=256)
+    leather = mesh.pbr_mat("BossLeather", "fabric", tint=mesh.srgb(0x142A23), rough=0.58, normal_strength=0.32, max_size=256)
+    plinth = mesh.mat("BossPlinth", mesh.srgb(0x141719), rough=0.55)
+    emerald = mesh.mat("EmeraldGlass", mesh.srgb(0x0A5C38), rough=0.06, emission=mesh.srgb(0x0E8A52), strength=0.55,
+                       coat=1.0, transmission=0.45, ior=1.52)
     glow = mesh.mat("LampGlow", (1.0, 0.86, 0.62), rough=0.4, emission=(1.0, 0.74, 0.40), strength=3.0)
 
     build_walnut(walnut, plinth, brass)

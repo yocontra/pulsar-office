@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { definePlugin, WEB_EXTENSION } from "pulsar/plugin";
+import { definePlugin, MESH_EXTENSION, MESH_SERVICE, WEB_EXTENSION, type MeshServiceApi } from "pulsar/plugin";
 import type {
+	OfficeHumanPeer,
 	OfficeLayoutData,
 	OfficeMessageEvent,
 	OfficePluginConfig,
@@ -37,6 +38,15 @@ export default definePlugin<OfficePluginConfig>({
 
 		// Forward core Pulsar events to `/api/plugins/office/events` SSE stream.
 		const unsubs: Array<() => void> = [];
+		let meshService: MeshServiceApi | null = null;
+		unsubs.push(
+			ctx.use(MESH_SERVICE, (impl) => {
+				meshService = impl;
+				return () => {
+					if (meshService === impl) meshService = null;
+				};
+			}),
+		);
 		const lastReplyEmit = new Map<string, { text: string; at: number }>();
 		const lastMeetingEmit = new Map<string, { text: string; at: number }>();
 		const recentlyTalkedTo = new Map<string, number>();
@@ -415,6 +425,78 @@ export default definePlugin<OfficePluginConfig>({
 			return Response.json(updated);
 		});
 
+		ctx.http.post("/conference-screen", async (req) => {
+			const body = await safeJson<Record<string, unknown>>(req);
+			if (!body) return badRequest("invalid JSON body");
+			const saved = store.setConferenceScreen(body);
+			if (!saved) return badRequest("roomKey and title are required");
+			return Response.json(saved);
+		});
+
+		ctx.http.post("/presence", async (req, rctx) => {
+			const body = await safeJson<Partial<OfficeHumanPeer>>(req);
+			if (!body || typeof body.peerId !== "string" || !body.peerId.trim()) {
+				return badRequest("peerId is required");
+			}
+			const humanName =
+				rctx.principal.kind === "human"
+					? rctx.principal.name || rctx.principal.login
+					: undefined;
+			const peer = store.upsertPeer({
+				peerId: body.peerId,
+				name: body.name || humanName || ctx.machine || "Operator",
+				login: rctx.principal.kind === "human" ? rctx.principal.login : body.login,
+				machine: ctx.machine,
+				avatarIndex: typeof body.avatarIndex === "number" ? body.avatarIndex : 0,
+				x: typeof body.x === "number" ? body.x : 0,
+				y: typeof body.y === "number" ? body.y : 1.68,
+				z: typeof body.z === "number" ? body.z : 0,
+				yaw: typeof body.yaw === "number" ? body.yaw : 0,
+				pitch: typeof body.pitch === "number" ? body.pitch : 0,
+				speed: typeof body.speed === "number" ? body.speed : 0,
+				weapon: body.weapon ?? null,
+				speaking: Boolean(body.speaking),
+				updatedAt: Date.now(),
+			});
+			ctx.http.emit("presence", { kind: "upsert", peer });
+			if (meshService) {
+				void meshService.broadcastPeer("office", "presence", { peer }).catch(() => {});
+			}
+			return Response.json({ ok: true, peers: store.listPeers() });
+		});
+
+		ctx.http.post("/presence/leave", async (req) => {
+			const body = await safeJson<{ peerId?: string }>(req);
+			if (!body?.peerId) return badRequest("peerId is required");
+			store.removePeer(body.peerId);
+			ctx.http.emit("presence", { kind: "leave", peerId: body.peerId });
+			if (meshService) {
+				void meshService.broadcastPeer("office", "leave", { peerId: body.peerId }).catch(() => {});
+			}
+			return Response.json({ ok: true });
+		});
+
+		// Real-time mesh relay so humans connected to peer daemons see each other immediately
+		ctx.contribute(MESH_EXTENSION, {
+			features: ["office-multiplayer"],
+			actions: {
+				presence: (params) => {
+					const raw = (params as { peer?: OfficeHumanPeer })?.peer;
+					if (!raw || typeof raw.peerId !== "string") return { ok: false };
+					const peer = store.upsertPeer(raw);
+					ctx.http.emit("presence", { kind: "upsert", peer });
+					return { ok: true };
+				},
+				leave: (params) => {
+					const peerId = (params as { peerId?: string })?.peerId;
+					if (typeof peerId !== "string") return { ok: false };
+					store.removePeer(peerId);
+					ctx.http.emit("presence", { kind: "leave", peerId });
+					return { ok: true };
+				},
+			},
+		});
+
 		ctx.http.post("/meeting/end", async () => {
 			const ended = store.endMeeting();
 			if (ended) {
@@ -500,6 +582,7 @@ export default definePlugin<OfficePluginConfig>({
 			spa: true,
 			title: "Pulsar Office",
 			rootCandidate: true,
+			allowTeam: true,
 			immutablePrefixes: ["/assets/"],
 			csp: {
 				scriptSrc: ["'self'", "'wasm-unsafe-eval'"],

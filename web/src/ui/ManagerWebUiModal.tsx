@@ -78,7 +78,7 @@ export function ManagerWebUiModal({
 				) : (
 					<div className="manager-webui-fallback">
 						<div className="manager-fallback-banner">
-							In live mode, this monitor embeds the full Web Console at <code>/p/web/</code> directly inside the Boss's Office (safe even when <code>office</code> is mounted at <code>/</code>).
+							In live mode, this monitor embeds the full Web Console directly inside the Boss's Office.
 						</div>
 						<div className="manager-fallback-stats">
 							<div className="manager-stat-card">

@@ -1,6 +1,7 @@
-import { KOKORO_VOICES } from "../../../src/shared/voices.ts";
+import { KOKORO_VOICES, pickUniqueKokoroVoice } from "../../../src/shared/voices.ts";
 import type {
 	BossFolderItem,
+	ConferenceScreenContent,
 	HandoffLink,
 	MeetingState,
 	OfficeAgent,
@@ -17,8 +18,8 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		name: "Arthur-V",
 		harness: "claude",
 		status: "busy",
-		cwd: "/Users/operator/Projects/pulsar",
-		project: "PULSAR",
+		cwd: "/Users/operator/Projects/ops-core",
+		project: "OPS-CORE",
 		branch: "feat/plugin-sdk",
 		tags: ["backend", "kernel"],
 		activity: "Refining EventBus plugin dispatch loop",
@@ -75,8 +76,8 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		name: "Clara-M",
 		harness: "codex",
 		status: "needs-you",
-		cwd: "/Users/operator/Projects/pulsar",
-		project: "PULSAR",
+		cwd: "/Users/operator/Projects/ops-core",
+		project: "OPS-CORE",
 		branch: "fix/csp-headers",
 		tags: ["security"],
 		activity: "Waiting for approval on CSP diff",
@@ -118,8 +119,8 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		name: "Devon-K",
 		harness: "opencode",
 		status: "busy",
-		cwd: "/Users/operator/Projects/pulsar",
-		project: "PULSAR",
+		cwd: "/Users/operator/Projects/ops-core",
+		project: "OPS-CORE",
 		branch: "refactor/static-cache",
 		tags: ["perf"],
 		activity: "Profiling brotli static asset cache",
@@ -192,7 +193,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 0,
-		avatarIndex: 0,
+		avatarIndex: 4,
 		voiceId: "am_fenrir",
 		workBoard: {
 			agentId: "demo-dylan",
@@ -266,8 +267,9 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 		lastSeen: now,
 		needsYou: null,
 		subagentsRunning: 1,
-		avatarIndex: 2,
-		voiceId: "bm_lewis",
+		avatarIndex: 5,
+		voiceId: "af_bella",
+		voiceRate: 0.98,
 		workBoard: {
 			agentId: "demo-burt",
 			updatedAt: now,
@@ -290,7 +292,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 					id: "glb-term",
 					title: "dasher-terminal.glb",
 					kind: "model",
-					url: "./textures/paintings/painting-still-life.jpg",
+					url: "./models/dasher-terminal.glb",
 					caption: "Draco-compressed CRT workstation prop (88 KB)",
 				},
 			],
@@ -313,8 +315,9 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 			detail: "Should we push the hallway texture pack before the evening audit?",
 		},
 		subagentsRunning: 0,
-		avatarIndex: 1,
-		voiceId: "bf_isabella",
+		avatarIndex: 6,
+		voiceId: "bm_lewis",
+		voiceRate: 0.94,
 		workBoard: {
 			agentId: "demo-cobel",
 			updatedAt: now,
@@ -422,6 +425,65 @@ export class DemoSimulator {
 		{ fromId: "demo-mark", toId: "demo-helly", at: now - 15_000, reason: "Waiting on CSP approval" },
 	];
 	private meeting: MeetingState | null = null;
+	private conferenceScreens: Record<string, ConferenceScreenContent> = {
+		"demo-mark": {
+			roomKey: "demo-mark",
+			title: "PLUGIN SDK · DISPATCH REFACTOR",
+			subtitle: "Zero-alloc EventBus hot path & extension hooks",
+			progressPct: 72,
+			statusText: "IN PROGRESS",
+			tasks: [
+				{ id: "t1", title: "Audit extension hook registry", status: "done", owner: "Researcher" },
+				{ id: "t2", title: "Eliminate per-emit closure allocs", status: "done", owner: "Arthur-V" },
+				{ id: "t3", title: "Run 100k msg/s throughput soak", status: "active", owner: "Benchmarker" },
+				{ id: "t4", title: "Verify CSP worker-src policy", status: "blocked", owner: "Clara-M" },
+			],
+			metrics: [
+				{ label: "THROUGHPUT", value: "48k/s", delta: "+38%", status: "good" },
+				{ label: "P99 LAT", value: "0.84ms", delta: "-42%", status: "good" },
+			],
+			notes: "Waiting on Clara-M CSP sign-off before merging feat/plugin-sdk.",
+			updatedBy: "Arthur-V",
+			updatedAt: now,
+		},
+		"demo-irving": {
+			roomKey: "demo-irving",
+			title: "STATIC CACHE · BROTLI PIPELINE",
+			subtitle: "Zero-copy asset serving & ETag tuning",
+			progressPct: 86,
+			statusText: "VERIFYING",
+			tasks: [
+				{ id: "c1", title: "Precompress GLB & WASM assets", status: "done", owner: "Devon-K" },
+				{ id: "c2", title: "Profile p99 cache miss path", status: "done", owner: "Subagent 1" },
+				{ id: "c3", title: "Run 10k concurrent fetch check", status: "active", owner: "Devon-K" },
+			],
+			metrics: [
+				{ label: "HIT RATE", value: "99.4%", status: "good" },
+				{ label: "RAM", value: "18MB", status: "good" },
+			],
+			notes: "p99 latency dropped from 1.92ms to 0.84ms across 512 entries.",
+			updatedBy: "Devon-K",
+			updatedAt: now,
+		},
+		"demo-burt": {
+			roomKey: "demo-burt",
+			title: "GALLERY LIGHTING & PBR PASS",
+			subtitle: "HDRI exposure calibration & asset QA",
+			progressPct: 58,
+			statusText: "ACTIVE",
+			tasks: [
+				{ id: "g1", title: "Bake 4 original oil paintings", status: "done", owner: "Elena-P" },
+				{ id: "g2", title: "Tune Dasher D2 CRT roughness", status: "active", owner: "Subagent 1" },
+				{ id: "g3", title: "Audit hallway blade sign contrast", status: "todo", owner: "Victor-H" },
+			],
+			metrics: [
+				{ label: "MESH", value: "88 KB", status: "good" },
+				{ label: "AO", value: "N8AO", status: "good" },
+			],
+			updatedBy: "Elena-P",
+			updatedAt: now,
+		},
+	};
 	private meetingTimer: ReturnType<typeof setTimeout> | null = null;
 	private meetingListeners = new Set<(m: MeetingState | null) => void>();
 	private messages: OfficeMessageEvent[] = [];
@@ -519,6 +581,7 @@ export class DemoSimulator {
 			bossFolders: structuredClone(this.bossFolders),
 			handoffs: [...this.handoffs],
 			projectMedia,
+			conferenceScreens: structuredClone(this.conferenceScreens),
 			meeting: this.meeting,
 			layout: { desks: {} },
 			voice: {
@@ -695,11 +758,19 @@ export class DemoSimulator {
 		return reply;
 	}
 
+	setConferenceScreen(content: ConferenceScreenContent): void {
+		this.conferenceScreens[content.roomKey] = { ...content, updatedAt: Date.now() };
+		this.emitSnapshot();
+	}
+
 	spawnAgent(req: SpawnDeskRequest): OfficeAgent {
 		const proj = req.cwd.split("/").filter(Boolean).pop()?.toUpperCase() || "GENERAL";
 		const id = `demo-${Date.now().toString(36)}`;
 		const name = req.name?.trim() || `Agent-${String(this.agents.length + 1).padStart(2, "0")}`;
-		const avatarIndex = this.agents.length % 4;
+		const avatarIndex = this.agents.length % 8;
+		const usedVoices = new Set(this.agents.map((a) => a.voiceId));
+		const gender = avatarIndex % 2 === 1 ? "female" : "male";
+		const picked = pickUniqueKokoroVoice(this.agents.length * 13 + id.length, gender, usedVoices);
 		const agent: OfficeAgent = {
 			id,
 			name,
@@ -714,7 +785,8 @@ export class DemoSimulator {
 			needsYou: null,
 			subagentsRunning: 0,
 			avatarIndex,
-			voiceId: avatarIndex % 2 === 1 ? "Samantha" : "Daniel",
+			voiceId: picked.voiceId,
+			voiceRate: picked.voiceRate,
 			deskKey: req.deskKey,
 		};
 		this.agents.push(agent);

@@ -71,6 +71,8 @@ export class VoiceController {
 		number,
 		(res: { pcm: Float32Array; sampleRate: number } | null) => void
 	>();
+	private pcmCache = new Map<string, { pcm: Float32Array; sampleRate: number }>();
+	private readonly pcmCacheMax = 32;
 	private useServerCloudTts = false;
 
 	constructor(audio: SpatialAudio, callbacks: VoiceCallbacks, isDemo = false) {
@@ -153,17 +155,35 @@ export class VoiceController {
 		if (!this.kokoroWorker || this.kokoroState.state !== "ready") {
 			return Promise.resolve(null);
 		}
-		const id = ++this.kokoroReqSeq;
+		let seed = 0;
+		for (let i = 0; i < voiceId.length; i++) seed = (seed * 31 + voiceId.charCodeAt(i)) | 0;
 		const kokoroVoice = mapVoiceToKokoro(
 			voiceId,
 			voiceId.startsWith("af_") || voiceId.startsWith("bf_") ? "female" : "male",
+			seed,
 		);
+		const clampedSpeed = Math.max(0.85, Math.min(1.25, speed));
+		const cacheKey = `${kokoroVoice}:${clampedSpeed.toFixed(2)}:${text.trim()}`;
+		const cached = this.pcmCache.get(cacheKey);
+		if (cached) {
+			this.pcmCache.delete(cacheKey);
+			this.pcmCache.set(cacheKey, cached);
+			return Promise.resolve(cached);
+		}
+		const id = ++this.kokoroReqSeq;
 		return new Promise((resolve) => {
 			const timer = window.setTimeout(() => {
 				if (this.kokoroPending.delete(id)) resolve(null);
 			}, 25_000);
 			this.kokoroPending.set(id, (res) => {
 				clearTimeout(timer);
+				if (res) {
+					this.pcmCache.set(cacheKey, res);
+					if (this.pcmCache.size > this.pcmCacheMax) {
+						const oldest = this.pcmCache.keys().next().value;
+						if (oldest !== undefined) this.pcmCache.delete(oldest);
+					}
+				}
 				resolve(res);
 			});
 			this.kokoroWorker!.postMessage({
@@ -171,7 +191,7 @@ export class VoiceController {
 				id,
 				text,
 				voice: kokoroVoice,
-				speed: Math.max(0.85, Math.min(1.25, speed)),
+				speed: clampedSpeed,
 			});
 		});
 	}
@@ -664,6 +684,7 @@ export class VoiceController {
 		}
 		for (const cb of this.kokoroPending.values()) cb(null);
 		this.kokoroPending.clear();
+		this.pcmCache.clear();
 		this.stopBargeInMonitor();
 		this.stopListening();
 		if (this.sttStream) {

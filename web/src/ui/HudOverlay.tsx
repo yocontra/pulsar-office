@@ -1,4 +1,5 @@
 import {
+	AlertTriangle,
 	Check,
 	Eye,
 	Map as MapIcon,
@@ -29,6 +30,11 @@ interface HudOverlayProps {
 	alertAgents: OfficeAgent[];
 	voiceTargetLabel: string;
 	muted: boolean;
+	volume: number;
+	onVolumeChange: (vol: number) => void;
+	cinemaMode: boolean;
+	onToggleCinemaMode: () => void;
+	humanPeerCount: number;
 	autoSpeakReplies: boolean;
 	ttsLabel: string;
 	listening: boolean;
@@ -42,6 +48,7 @@ interface HudOverlayProps {
 	hitmarker: boolean;
 	hitmarkerKind: "hit" | "heavy" | "ko";
 	statusToast: string | null;
+	statusToastKind?: "info" | "success" | "alert";
 	pendingSever: { agent: OfficeAgent; secondsLeft: number } | null;
 	onUndoSever: () => void;
 	onConfirmSeverNow: () => void;
@@ -80,6 +87,9 @@ export function HudOverlay(props: HudOverlayProps) {
 		alertAgents,
 		voiceTargetLabel,
 		muted,
+		volume,
+		cinemaMode,
+		humanPeerCount,
 		autoSpeakReplies,
 		ttsLabel,
 		listening,
@@ -90,7 +100,9 @@ export function HudOverlay(props: HudOverlayProps) {
 		equippedWeapon,
 		weaponInventory,
 		hitmarker,
+		hitmarkerKind,
 		statusToast,
+		statusToastKind = "info",
 		pendingSever,
 	} = props;
 
@@ -99,20 +111,28 @@ export function HudOverlay(props: HudOverlayProps) {
 		: false;
 
 	return (
-		<div className="hud-layer">
-			{/* Center reticle (hidden in overview cutaway mode) */}
-			{!overviewActive && (
+		<div className={`hud-layer ${cinemaMode ? "is-cinema" : ""} ${pointerLocked ? "is-locked" : ""}`}>
+			{/* Center reticle (hidden in overview cutaway mode or cinema mode) */}
+			{!overviewActive && !cinemaMode && (
 				<div
+					data-target={focusTarget.kind}
 					className={`hud-reticle ${focusTarget.kind !== "none" ? "is-active" : ""} ${focusedAlert ? "is-alert" : ""} ${equippedWeapon ? "is-weapon" : ""}`}
 				/>
 			)}
-			{!overviewActive && hitmarker && <div className="hud-hitmarker" />}
+			{!overviewActive && !cinemaMode && hitmarker && (
+				<div className={`hud-hitmarker is-${hitmarkerKind}`} />
+			)}
 
 			{/* Current location badge + quick meeting trigger when inside a project wing */}
 			<div className={`hud-top-left ${currentRoomHasAlert ? "has-alert" : ""}`}>
 				<span className={`hud-dot ${currentRoomHasAlert ? "is-alert" : ""}`} />
 				<span>{currentRoomLabel}</span>
 				{mode === "demo" && <span className="hud-mode-pill">DEMO</span>}
+				{humanPeerCount > 0 && (
+					<span className="hud-mode-pill is-peer">
+						{humanPeerCount + 1} HUMANS
+					</span>
+				)}
 				{!overviewActive && (
 					<span style={{ opacity: 0.65 }}>
 						{pointerLocked ? "ESC UNLOCK" : "CLICK TO LOOK · WASD WALK"}
@@ -200,9 +220,9 @@ export function HudOverlay(props: HudOverlayProps) {
 					type="button"
 					className={`hud-icon-btn ${alertAgents.length > 0 ? "is-alert" : ""}`}
 					onClick={props.onOpenMap}
-					title="Tactical Floorplan [Tab]"
+					title={alertAgents.length > 0 ? `${alertAgents.length} active alert(s) · Open Floorplan [Tab]` : "Tactical Floorplan [Tab]"}
 				>
-					<MapIcon size={14} />
+					{alertAgents.length > 0 ? <AlertTriangle size={14} /> : <MapIcon size={14} />}
 					<span>{alertAgents.length > 0 ? `${alertAgents.length}` : "MAP"}</span>
 				</button>
 				<button
@@ -215,12 +235,33 @@ export function HudOverlay(props: HudOverlayProps) {
 				</button>
 				<button
 					type="button"
-					className="hud-icon-btn"
-					onClick={props.onToggleMute}
-					title={muted ? "Unmute Audio" : "Mute Audio"}
+					className={`hud-icon-btn ${cinemaMode ? "is-active" : ""}`}
+					onClick={props.onToggleCinemaMode}
+					title="Toggle Clean Cinema Mode [U]"
 				>
-					{muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+					<span>{cinemaMode ? "HUD" : "UI"}</span>
 				</button>
+				<div className="hud-vol-wrap" title={`Audio Volume: ${Math.round(volume * 100)}%`}>
+					<button
+						type="button"
+						className="hud-icon-btn"
+						style={{ border: 0, background: "transparent", height: 34, minWidth: 32, padding: "0 6px" }}
+						onClick={props.onToggleMute}
+						title={muted ? "Unmute Audio" : "Mute Audio"}
+					>
+						{muted || volume <= 0.01 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+					</button>
+					<input
+						type="range"
+						className="hud-vol-slider"
+						min={0}
+						max={1}
+						step={0.05}
+						value={muted ? 0 : volume}
+						aria-label="Master Volume"
+						onChange={(e) => props.onVolumeChange(Number(e.target.value))}
+					/>
+				</div>
 			</div>
 
 			{/* Scrollable Alert Triage Rail with inline APPROVE / DENY / JUMP */}
@@ -332,7 +373,7 @@ export function HudOverlay(props: HudOverlayProps) {
 				</div>
 			)}
 
-			{focusTarget.kind === "weapon-pickup" && focusTarget.weaponKind && !overviewActive && (
+			{focusTarget.kind === "weapon-pickup" && focusTarget.weaponKind && !weaponInventory.includes(focusTarget.weaponKind) && !overviewActive && (
 				<div className="hud-prompt">
 					<div className="hud-prompt-card is-armory">
 						<div className="hud-prompt-title">
@@ -397,7 +438,7 @@ export function HudOverlay(props: HudOverlayProps) {
 
 			{/* Brief action toast */}
 			{statusToast && !pendingSever && (
-				<div className="hud-status-toast">{statusToast}</div>
+				<div className={`hud-status-toast is-${statusToastKind}`}>{statusToast}</div>
 			)}
 
 			{/* Explicit Voice Target Pill + Subtitles */}
@@ -418,7 +459,7 @@ export function HudOverlay(props: HudOverlayProps) {
 			)}
 
 			{/* Weapon quick-slot bar when carrying weapons */}
-			{weaponInventory.length > 0 && (
+			{weaponInventory.length > 0 && !overviewActive && (
 				<div className="hud-weapons-bar">
 					{(["bat", "saw", "gun"] as WeaponKind[]).map((k, idx) => {
 						if (!weaponInventory.includes(k)) return null;
@@ -451,7 +492,7 @@ export function HudOverlay(props: HudOverlayProps) {
 
 			{/* Minimal controls bar */}
 			<div className="hud-hint-bar">
-				WASD MOVE · SHIFT SPRINT · SPACE JUMP · [⌘K] JUMP TO · [G] ALERT · [O] OVERVIEW · [M] MEETING · [L] LEADS · [V] MIC · [F] CRT/PC · [TAB] MAP
+				WASD MOVE · SHIFT SPRINT · SPACE JUMP · [⌘K] JUMP · [G] ALERT · [O] OVERVIEW · [U] CLEAN · [M] MEETING · [L] LEADS · [C] COMMS · [V] MIC · [F] CRT/PC · [TAB] MAP
 			</div>
 
 			{/* Touch D-pad */}
