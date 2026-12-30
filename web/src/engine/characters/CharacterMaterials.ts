@@ -235,6 +235,8 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 		float dark = 1.0 - smoothstep( 0.5, 0.92, chLum( diffuseColor.rgb ) / max( chLum( under.rgb ), 0.01 ) );
 		diffuseColor.rgb = mix( diffuseColor.rgb, under.rgb * vec3( 0.92, 0.80, 0.76 ), lid * dark );
 		chLid = lid;
+		// Thin skin between brow and lashes is warm, not grey.
+		diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.16, 0.98, 0.95 ), uAmount * chBlob( fp, vec3( 0.48, 0.14, 0.0 ), vec3( 0.36, 0.13, 0.9 ) ) );
 	}
 	chHairColor = diffuseColor.rgb;
 	chShift = ( chLum( sqrt( max( diffuseColor.rgb, vec3( 0.0 ) ) ) ) - 0.22 ) * 0.55;
@@ -361,7 +363,7 @@ varying vec3 vEyeWorld;
 	chLidShade = ( 1.0 - 0.58 * exp( - max( below, 0.0 ) / 0.20 ) ) * ( 1.0 - 0.72 * exp( - pow2( max( below, 0.0 ) / 0.085 ) ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
 	// The painted ball turns brown behind the visible part; a side glance must still show white.
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
-	vec3 sclera = vec3( 0.66, 0.61, 0.575 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
+	vec3 sclera = vec3( 0.52, 0.475, 0.445 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
 	diffuseColor.rgb *= mix( sclera, mix( vec3( 1.0, 0.94, 0.88 ), vec3( 0.35 ), 1.0 - smoothstep( 0.14, 0.22, rim ) ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 `,

@@ -52,6 +52,9 @@ export class FaceRig {
 	pitch = 0;
 	/** Height of the upper lid edge on the ball (1 = ball radius), read by the eye shader for the shadow of the lid. */
 	private lid: { value: number } | null = null;
+	/** Elevation of the upper lid edge in the bind pose. Some heads were scanned with sleepy lids; `raise` opens them. */
+	private lidRest = 0.6;
+	private raise = 0;
 
 	private readonly axisX = new THREE.Vector3();
 	private readonly axisY = new THREE.Vector3();
@@ -99,6 +102,12 @@ export class FaceRig {
 			{ eye: l, top: get("leyeblinktop"), bottom: get("leyeblinkbottom"), side: 1 },
 			{ eye: r, top: get("reyeblinktop"), bottom: get("reyeblinkbottom"), side: -1 },
 		);
+		const top = this.eyes[0]!.top;
+		if (top) {
+			const o = v.copy(top.restPos).sub(l.restPos);
+			this.lidRest = Math.atan2(o.dot(this.axisY), o.dot(this.axisZ));
+			this.raise = clamp((0.6 - this.lidRest) * 0.6, 0, 0.17);
+		}
 		for (const n of ["linnereyebrow", "rinnereyebrow", "mmiddleeyebrow", "loutereyebrow", "routereyebrow"]) {
 			const b = get(n);
 			if (b) this.brows.push({ b, inner: !n.includes("outer") });
@@ -179,8 +188,8 @@ export class FaceRig {
 		q2.copy(input.headQuat).invert();
 		v.copy(input.target).sub(input.eyePos).applyQuaternion(q2).applyQuaternion(this.headToFace);
 		const flat = Math.max(0.15, Math.hypot(v.x, v.z));
-		const wantYaw = clamp(Math.atan2(v.x, Math.max(0.02, v.z)) + this.hopYaw, -0.46, 0.46);
-		const wantPitch = clamp(-Math.atan2(v.y, flat) + this.hopPitch, -0.36, 0.44);
+		const wantYaw = clamp(Math.atan2(v.x, Math.max(0.02, v.z)) + this.hopYaw, -0.36, 0.36);
+		const wantPitch = clamp(-Math.atan2(v.y, flat) + this.hopPitch, -0.36, 0.34);
 		const vergence = clamp(0.032 / flat, 0, 0.12);
 		// A saccade lasts 30 to 60 ms: fast enough to be a jump, slow enough not to flicker.
 		const jump = 1 - Math.exp(-dt / 0.016);
@@ -193,10 +202,10 @@ export class FaceRig {
 			q.setFromAxisAngle(this.axisY, this.yaw - side * vergence + drift);
 			eye.bone.quaternion.copy(q).multiply(q2.setFromAxisAngle(this.axisX, this.pitch)).multiply(eye.restQuat);
 			// The upper lid rides on the cornea: it follows the gaze down almost fully.
-			const open = this.pitch * (this.pitch > 0 ? 0.72 : 0.5) + 0.045 - wide;
+			const open = this.pitch * (this.pitch > 0 ? 0.6 : 0.5) + 0.045 - wide - this.raise;
 			const shut = open + (LID_TOP_CLOSE - open) * this.blink;
 			if (top) this.swing(top, eye.restPos, shut);
-			if (this.lid) this.lid.value = Math.sin(Math.max(-1, Math.min(1.4, 0.5 - shut + this.pitch)));
+			if (this.lid) this.lid.value = Math.sin(Math.max(-1, Math.min(1.4, this.lidRest - 0.27 - shut + this.pitch)));
 			if (bottom) this.swing(bottom, eye.restPos, this.pitch * 0.22 + LID_BOTTOM_CLOSE * this.blink);
 		}
 
