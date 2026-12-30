@@ -52,13 +52,17 @@ bun run preview
 | --- | --- |
 | ![Work Artifacts](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/03-work-artifacts.jpg) | ![Boss Office](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/04-boss-office.jpg) |
 
-| Main Boardroom Meeting (Voice Barge-In) | Subagent Laptop Huddle (Side Room) |
+| Boardroom | Subagent Laptop Huddle (Side Room) |
 | --- | --- |
 | ![Boardroom Meeting](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/05-boardroom-meeting.jpg) | ![Subagent Laptop Huddle](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/06-subagent-huddle.jpg) |
 
 | Weapons Room (Bat, Saw, Sidearm) | Cutaway Floor Overview (`[O]`) |
 | --- | --- |
 | ![Weapons Room](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/07-weapons-room.jpg) | ![Floor Overview](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/08-floor-overview.jpg) |
+
+| Power Cut (`B`) |
+| --- |
+| ![Power Cut](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/09-power-cut.jpg) |
 
 ## Controls
 
@@ -105,6 +109,8 @@ Agents can publish live KPIs, charts, screenshots, and videos straight to their 
 Curate custom project wing wall art with `<cwd>/.pulsar-office/gallery.json`.
 
 ## Development
+
+The capture and check scripts need Playwright: install it, or set `PLAYWRIGHT_PATH` to an existing copy of `@playwright/test`.
 
 ```bash
 bun run typecheck
