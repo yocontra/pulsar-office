@@ -292,6 +292,8 @@ export class OfficeEngine {
 			n8aoPass.configuration.aoSamples = 8;
 			n8aoPass.configuration.denoiseSamples = 4;
 			n8aoPass.configuration.gammaCorrection = false;
+			// By default the pass finds glass in the scene, and then walks the scene three times and draws all glass twice more per frame.
+			(n8aoPass.configuration as unknown as { transparencyAware: boolean }).transparencyAware = false;
 			this.composer.addPass(n8aoPass);
 		} catch (err) {
 			console.warn("[office] N8AO disabled:", err);
@@ -1576,8 +1578,8 @@ export class OfficeEngine {
 			if (!(p instanceof N8AOPostPass)) continue;
 			p.enabled = !(bits & 8);
 			p.configuration.halfRes = !(bits & 1024);
-			(p.configuration as unknown as { denoiseIterations: number }).denoiseIterations = bits & 16384 ? 1 : 2;
-		}
+			Object.assign(p.configuration, { denoiseIterations: bits & 16384 ? 1 : 2, transparencyAware: Boolean(bits & 32768) });
+					}
 		if (this.dressing) this.dressing.group.visible = !(bits & 16);
 		if (this.characters) this.characters.group.visible = !(bits & 32);
 		if (this.arch) this.arch.group.visible = !(bits & 64);
