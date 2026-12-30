@@ -1,3 +1,4 @@
+import { type Bone, closeHand, type Grip, handleCentre, handleDistance } from "../web/src/engine/player/HandMesh.ts";
 import { describe, expect, it } from "bun:test";
 import type { AABB } from "../web/src/engine/FloorLayout.ts";
 import { HeadMotion, type StepEvent } from "../web/src/engine/player/HeadMotion.ts";
@@ -176,5 +177,37 @@ describe("shot surfaces", () => {
 		const side = raycastLayout(l, wall.cx + wall.width / 2 + 0.5, (wall.baseY ?? 0) + wall.height / 2, wall.cz, -1, 0, 0, 5)!;
 		expect(side.t).toBeLessThanOrEqual(0.5 + 1e-9);
 		expect(side.nx).toBe(1);
+	});
+});
+
+describe("grips", () => {
+	const grips = ["gun", "bat", "saw", "magazine", "slide"] as const;
+	/** Smallest gap between a finger's skin and the handle. Negative: pressed in. */
+	const gap = (grip: Grip, bones: Bone[]): number => {
+		let best = 1;
+		for (const b of bones) for (let i = 0; i <= 20; i++) {
+			const u = i / 20;
+			best = Math.min(best, handleDistance(grip, b.ay + (b.by - b.ay) * u, b.az + (b.bz - b.az) * u) - (b.ra + (b.rb - b.ra) * u));
+		}
+		return best;
+	};
+
+	for (const grip of grips) {
+		it(`${grip}: each finger touches the handle and none goes through it`, () => {
+			closeHand(grip).forEach((f, i) => {
+				if (grip === "gun" && i === 1) return; // index finger: on the trigger, not on the grip
+				const g = gap(grip, f.bones);
+				expect(g).toBeLessThan(0.0015);
+				expect(g).toBeGreaterThan(-0.004);
+			});
+		});
+	}
+
+	it("the trigger finger ends inside the guard, in front of the trigger", () => {
+		// Right hand space to gun space: the grip axis is tilted, so compare along the two handle axes.
+		const tip = closeHand("gun")[1]!.bones[2]!, c = handleCentre("gun");
+		const forward = c[2] - tip.bz;
+		expect(forward).toBeGreaterThan(0.03);
+		expect(forward).toBeLessThan(0.085);
 	});
 });

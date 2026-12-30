@@ -54,6 +54,8 @@ const DIGITS = [
 	{ x: 0.0295, y: -0.003, z: -0.081, len: [0.034, 0.0205, 0.0185], r: [0.0087, 0.0077, 0.0071, 0.0058], spread: 0.075 },
 ];
 const LIMITS = [96, 112, 72];
+/** How far a fingertip bends back when it presses on something, in degrees. */
+const FLAT = 16;
 
 /** Joint angles of one digit: 0 points along -Z, 90 straight down from the palm. */
 function closeFinger(grip: Grip, d: (typeof DIGITS)[number], index: number): Finger {
@@ -65,11 +67,19 @@ function closeFinger(grip: Grip, d: (typeof DIGITS)[number], index: number): Fin
 		if (fixed) a = fixed[i]!;
 		else {
 			const from = a, to = i === 0 ? LIMITS[0]! : a + LIMITS[i]!;
-			for (let t = from + (i === 0 ? 0 : 4); t <= to; t += 1) {
+			for (let t = from + (i === 0 ? 0 : i === 1 ? 4 : -FLAT); t <= to; t += 1) {
 				let free = 1;
 				for (let k = 2; k <= 6; k++) {
 					const u = k / 6, s = Math.sin(t * DEG) * L * u, c = Math.cos(t * DEG) * L * u;
 					free = Math.min(free, handleDistance(grip, y - s, z - c) - (r0 + (r1 - r0) * u));
+				}
+				if (i === 1) {
+					// The pad of the fingertip lands flat: the middle joint stops when the tip, bent slightly back, touches.
+					const ex = y - Math.sin(t * DEG) * L, ez = z - Math.cos(t * DEG) * L, T = d.len[2]!;
+					for (let k = 1; k <= 6; k++) {
+						const u = k / 6, b = (t - FLAT) * DEG;
+						free = Math.min(free, handleDistance(grip, ex - Math.sin(b) * T * u, ez - Math.cos(b) * T * u) - (r1 + (d.r[3]! - r1) * u));
+					}
 				}
 				a = t;
 				// The skin gives by half a millimetre.
