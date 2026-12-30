@@ -133,6 +133,7 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 		else if (l === "reception-desk") solid(0, 1.06, GI_ALBEDO.walnut);
 		else if (l === "boss-desk") solid(0.05, 0.775, GI_ALBEDO.walnut);
 		else if (l === "weapons-bench") solid(0.84, 0.9, GI_ALBEDO.steel);
+		else if (/^prop-(sofa|cabinet|archive|lockers|crate|fridge|vending)$/.test(l)) solid(0, l === "prop-sofa" ? 0.4 : (c.maxY ?? 0.5) - 0.2, l === "prop-archive" ? GI_ALBEDO.laminate : l === "prop-sofa" || l === "prop-crate" ? GI_ALBEDO.walnut : GI_ALBEDO.slate, 0.08);
 		else if (l === "water-cooler") solid(0, 1.35, GI_ALBEDO.white, 0.12);
 	}
 
