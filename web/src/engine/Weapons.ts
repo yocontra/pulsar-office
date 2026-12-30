@@ -693,7 +693,7 @@ export class WeaponSystem {
 		const normal = h.face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(m)).normalize();
 		if (normal.dot(dir) > 0) normal.negate();
 		const glass = /glass|screen|crt|display/i.test(`${mat.name} ${mesh.name}`) || mat.type === "MeshBasicMaterial";
-		return { at: h.point.clone(), normal, surface: glass ? "tile" : (mat.metalness ?? 0) > 0.5 ? "metal" : /wood|walnut|oak|veneer/i.test(mat.name) ? "wood" : box.furniture && h.distance > box.t - 0.08 ? box.surface : "metal", mark: glass ? "glass" : undefined };
+		return { at: h.point.clone(), normal, surface: glass ? "tile" : (mat.metalness ?? 0) > 0.5 ? "metal" : /wood|walnut|oak|veneer/i.test(mat.name) ? "wood" : box.furniture && h.distance > box.t - 0.025 ? box.surface : "metal", mark: glass ? "glass" : undefined };
 	}
 
 	private hitSurface(p: THREE.Vector3, n: THREE.Vector3, s: HitSurface, power: number, mark: boolean, as?: MarkKind): void {
