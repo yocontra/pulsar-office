@@ -44,6 +44,8 @@ export interface WorkstationSystem {
 	setTranscriptLines(agentId: string, lines: string[]): void;
 	setHoveredDesk(deskKey: string | null): void;
 	syncChairYaws(yawsByDeskKey: Map<string, number>): void;
+	/** Move the terminal of a desk (props/PropPhysics.ts drives this after a hit). */
+	setTerminalPose(deskKey: string, pose: THREE.Matrix4): void;
 	update(
 		dt: number,
 		elapsed: number,
@@ -942,6 +944,16 @@ export function buildWorkstations(
 		}
 	};
 
+	const setTerminalPose = (deskKey: string, pose: THREE.Matrix4) => {
+		const di = desks.get(deskKey);
+		if (!di) return;
+		pose.decompose(di.terminalGroup.position, di.terminalGroup.quaternion, di.terminalGroup.scale);
+		for (const p of termShellInstParts) {
+			p.mesh.setMatrixAt(di.chairIndex, tmpMat.multiplyMatrices(pose, p.localMatrix));
+			p.mesh.instanceMatrix.needsUpdate = true;
+		}
+	};
+
 	const roomNames = new Map(layout.rooms.map((r) => [r.id, r.displayName]));
 
 	const update = (
@@ -1056,5 +1068,6 @@ export function buildWorkstations(
 		for (const d of disposables) d.dispose();
 	};
 
-	return { group, desks, setTranscriptLines, setHoveredDesk, syncChairYaws, update, dispose };
+	return { group, desks, setTranscriptLines, setHoveredDesk, syncChairYaws,
+		setTerminalPose, update, dispose };
 }
