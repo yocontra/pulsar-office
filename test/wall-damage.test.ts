@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { WallSegment } from "../web/src/engine/FloorLayout.ts";
+import { buildFloorLayout } from "../web/src/engine/FloorLayout.ts";
 import { WallDamage } from "../web/src/engine/WallDamage.ts";
 
 // Two rooms with one wall between them (x = 0), a door in it, and an outer wall at z = 0.
-const rooms = [{ minX: -6, maxX: -0.11, minZ: 0, maxZ: 8 }, { minX: 0.11, maxX: 6, minZ: 0, maxZ: 8 }];
+const rooms = [{ id: "a", ceilingY: 3, minX: -6, maxX: -0.11, minZ: 0, maxZ: 8 }, { id: "b", ceilingY: 3, minX: 0.11, maxX: 6, minZ: 0, maxZ: 8 }];
 const seg = (o: Partial<WallSegment>): WallSegment => ({ cx: 0, cz: 0, width: 0.22, height: 3, depth: 3, kind: "room", ...o });
 const plan = () => [seg({ cz: 1.5 }), seg({ cz: 6, depth: 4 }), seg({ cz: 3.5, depth: 1, height: 0.8, baseY: 2.2 }), seg({ cx: 0, cz: -0.11, width: 12, depth: 0.22 })];
 const make = () => { const d = new WallDamage(); d.setPlan(plan(), rooms); return d; };
@@ -65,5 +66,31 @@ describe("WallDamage", () => {
 		expect(d.strike(w, 2.1, 1.4, 0.1, 0.4)).toHaveLength(0);
 		expect(d.strike(w, 2.1, 1.4, 0.1, 0.4)).toHaveLength(0);
 		expect(d.strike(w, 2.1, 1.4, 0.1, 0.4).length).toBeGreaterThan(0);
+	});
+	it("the beam between two ceilings stays, and the wall under it still falls", () => {
+		const d = new WallDamage();
+		d.setPlan(plan(), [{ ...rooms[0]!, ceilingY: 2.5 }, rooms[1]!]);
+		const w = d.walls[1]!;
+		for (let u = 0.1; u < 4; u += 0.3) d.strike(w, u, 0.3, 0.45, 2);
+		const left = [...w.open].map((o, k) => (o ? -1 : Math.floor(k / w.nu) * w.sv)).filter((y) => y >= 0);
+		expect(left.length).toBeGreaterThan(0);
+		expect(Math.min(...left)).toBeGreaterThanOrEqual(2.5);
+	});
+	it("rewrites a real plan: bullets, collision and openings see the hole, and a new plan sees it too", () => {
+		const d = new WallDamage(), fresh = () => buildFloorLayout([], ["alpha", "beta"]);
+		const l = fresh(), whole = l.walls.length;
+		d.adopt(l);
+		expect(l.walls).toHaveLength(whole);
+		// A wall between a room and the corridor.
+		const w = d.walls.find((q) => !q.alongX && q.y0 === 0 && q.length > 3 && q.backed[0] === 0)!;
+		d.strike(w, 1.5, 0.9, 0.9, 2);
+		d.apply(l);
+		const y = 1, z = w.u0 + 1.5, solid = (p: typeof l) => p.walls.some((s) => Math.abs(s.cx - w.mid) < 0.01 && z > s.cz - s.depth / 2 && z < s.cz + s.depth / 2 && y > (s.baseY ?? 0) && y < (s.baseY ?? 0) + s.height);
+		expect(solid(l)).toBe(false);
+		expect(d.openings()).toHaveLength(1);
+		const next = fresh();
+		expect(solid(next)).toBe(true);
+		d.adopt(next);
+		expect(solid(next)).toBe(false);
 	});
 });

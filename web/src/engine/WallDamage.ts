@@ -1,4 +1,5 @@
-import type { AABB, WallSegment } from "./FloorLayout.ts";
+import type { AABB, FloorLayout, WallSegment } from "./FloorLayout.ts";
+import { CORRIDOR_CEILING_Y, ROOM_CEILING_Y } from "./FloorLayout.ts";
 
 /**
  * What is left of every wall. Drawing, collision, bullets, room visibility and light all read this one model, so a hole
@@ -7,7 +8,8 @@ import type { AABB, WallSegment } from "./FloorLayout.ts";
  */
 
 type V3 = { x: number; y: number; z: number };
-interface Rect { minX: number; maxX: number; minZ: number; maxZ: number }
+export interface Room { id: string; minX: number; maxX: number; minZ: number; maxZ: number; ceilingY: number }
+export interface Breach { ax: number; az: number; bx: number; bz: number; from: string; to: string }
 
 export const CELL = 0.25;
 /** A leaning piece with less than this share of its width on the floor falls. */
@@ -31,7 +33,10 @@ export interface Wall {
 	readonly sv: number;
 	/** 1: the cell is gone. */
 	readonly open: Uint8Array;
-	/** 1: concrete stands behind the finish, because no room is on the other side. Such a cell loses its finish but stays shut. */
+	/**
+	 * 1: concrete stands behind the finish, because no room is on the other side. 2: the beam between two ceilings of different height.
+	 * Such a cell loses its finish but stays shut.
+	 */
 	readonly backed: Uint8Array;
 	/** Hits that a cell has taken without breaking. */
 	readonly worn: Float32Array;
@@ -41,7 +46,14 @@ export interface WallHit { wall: Wall; dist: number; u: number; v: number; point
 /** A connected piece that came off, as cells of its wall. `fell`: it lost its hold; the others were struck out. */
 export interface Broken { wall: Wall; cells: number[]; fell: boolean }
 
-const inside = (rooms: readonly Rect[], x: number, z: number) => rooms.some((r) => x > r.minX && x < r.maxX && z > r.minZ && z < r.maxZ);
+const roomAt = (rooms: readonly Room[], x: number, z: number) => rooms.find((r) => x > r.minX && x < r.maxX && z > r.minZ && z < r.maxZ) ?? null;
+/** The rooms of a plan, with the same names as the room graph. */
+export const roomsOf = (l: FloorLayout): Room[] => [
+	{ id: "corridor", ...pick(l.corridor), ceilingY: CORRIDOR_CEILING_Y }, { id: "lobby", ...pick(l.lobby), ceilingY: l.lobby.ceilingY },
+	...l.rooms.map((r) => ({ id: r.id, ...pick(r), ceilingY: ROOM_CEILING_Y })), ...l.conferenceRooms.map((c, i) => ({ id: `conf-${i}`, ...pick(c), ceilingY: c.ceilingY })),
+	{ id: "coffee", ...pick(l.coffeeRoom), ceilingY: l.coffeeRoom.ceilingY }, { id: "boss", ...pick(l.bossOffice), ceilingY: l.bossOffice.ceilingY }, { id: "weapons", ...pick(l.weaponsRoom), ceilingY: l.weaponsRoom.ceilingY },
+];
+const pick = (r: { minX: number; maxX: number; minZ: number; maxZ: number }) => ({ minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ });
 const keyOf = (w: WallSegment) => `${w.cx.toFixed(2)}|${(w.baseY ?? 0).toFixed(2)}|${w.cz.toFixed(2)}|${w.width.toFixed(2)}x${w.depth.toFixed(2)}`;
 /** Fixed noise per cell, so that the same blow leaves the same edge after a rebuild. */
 export const cellNoise = (a: number, b: number, c: number) => {
@@ -55,8 +67,60 @@ export class WallDamage {
 	version = 0;
 	private readonly kept = new Map<string, { open: Uint8Array; worn: Float32Array }>();
 
+	private rooms: readonly Room[] = [];
+	private segments: readonly WallSegment[] = [];
+
+	/** Takes a new plan of the floor and rewrites its walls to what still stands. All that reads the plan then sees the holes. */
+	adopt(layout: FloorLayout): void {
+		this.setPlan(layout.walls, roomsOf(layout));
+		this.apply(layout);
+	}
+
+	/** After each change. The lists are replaced, never changed in place. */
+	apply(layout: FloorLayout): void {
+		const hurt = this.walls.filter((w) => this.damaged(w));
+		if (!hurt.length && layout.walls === this.segments) return;
+		layout.walls = this.walls.flatMap((w, i): WallSegment[] => {
+			const s = this.segments[i]!;
+			if (!hurt.includes(w)) return [s];
+			return this.boxes(w).map((b) => ({ cx: (b.minX + b.maxX) / 2, cz: (b.minZ + b.maxZ) / 2, width: b.maxX - b.minX, depth: b.maxZ - b.minZ, height: b.maxY - b.minY, baseY: b.minY, kind: s.kind }));
+		});
+		layout.colliders = [...layout.colliders.filter((c) => !c.label?.startsWith("wall-")), ...this.colliders()];
+	}
+
+	/** Collision of all walls. A wall without damage gives the same box each time, so that physics keeps it. */
+	colliders(): AABB[] {
+		return this.walls.flatMap((w, i) => {
+			if (this.damaged(w)) return this.boxes(w).filter((b) => b.minY < 2.3).map((b) => ({ ...b, label: `wall-${this.segments[i]!.kind}` }));
+			if (w.y0 > 0) return [];
+			const s = this.segments[i]!;
+			let c = this.whole.get(w.key);
+			if (!c) this.whole.set(w.key, (c = { minX: s.cx - s.width / 2, maxX: s.cx + s.width / 2, minZ: s.cz - s.depth / 2, maxZ: s.cz + s.depth / 2, label: `wall-${s.kind}` }));
+			return [c];
+		});
+	}
+	private readonly whole = new Map<string, AABB>();
+
+	/** Openings between two rooms, for the choice of what to draw. */
+	openings(): Breach[] {
+		const at = (w: Wall, u: number, side: number) => roomAt(this.rooms, w.alongX ? u : w.mid + side * (w.thick / 2 + 0.12), w.alongX ? w.mid + side * (w.thick / 2 + 0.12) : u);
+		return this.walls.filter((w) => this.damaged(w)).flatMap((w) => this.breaches(w).flatMap(({ from, to }): Breach[] => {
+			const out: Breach[] = [];
+			// A long opening can pass more than one room.
+			for (let u = from; u < to - 1e-3; u += w.su) {
+				const a = at(w, u + w.su / 2, -1)?.id, b = at(w, u + w.su / 2, 1)?.id, last = out.at(-1), end = u + w.su;
+				if (!a || !b || a === b) continue;
+				if (last && last.from === a && last.to === b) { if (w.alongX) last.bx = end; else last.bz = end; continue; }
+				out.push(w.alongX ? { ax: u, az: w.mid, bx: end, bz: w.mid, from: a, to: b } : { ax: w.mid, az: u, bx: w.mid, bz: end, from: a, to: b });
+			}
+			return out;
+		}));
+	}
+
 	/** Call for every new plan. Damage of a wall that is still in the plan comes back. */
-	setPlan(segments: readonly WallSegment[], rooms: readonly Rect[]): void {
+	setPlan(segments: readonly WallSegment[], rooms: readonly Room[]): void {
+		this.rooms = rooms;
+		this.segments = segments;
 		this.walls = segments.map((s, index) => {
 			const key = keyOf(s), alongX = s.width >= s.depth;
 			const length = alongX ? s.width : s.depth, thick = alongX ? s.depth : s.width, y0 = s.baseY ?? 0;
@@ -67,8 +131,9 @@ export class WallDamage {
 			const backed = new Uint8Array(nu * nv), off = thick / 2 + 0.12;
 			for (let i = 0; i < nu; i++) {
 				const u = u0 + (i + 0.5) * su;
-				const both = alongX ? inside(rooms, u, mid - off) && inside(rooms, u, mid + off) : inside(rooms, mid - off, u) && inside(rooms, mid + off, u);
-				if (!both) for (let j = 0; j < nv; j++) backed[j * nu + i] = 1;
+				const a = alongX ? roomAt(rooms, u, mid - off) : roomAt(rooms, mid - off, u), b = alongX ? roomAt(rooms, u, mid + off) : roomAt(rooms, mid + off, u);
+				const top = a && b ? Math.min(a.ceilingY, b.ceilingY) : 0;
+				for (let j = 0; j < nv; j++) backed[j * nu + i] = !top ? 1 : y0 + (j + 0.5) * (s.height / nv) > top ? 2 : 0;
 			}
 			return { key, index, alongX, u0, y0, mid, length, height: s.height, thick, nu, nv, su, sv: s.height / nv, open: saved.open, backed, worn: saved.worn };
 		});
@@ -149,7 +214,7 @@ export class WallDamage {
 		for (let again = true; again; ) {
 			again = false;
 			for (const w of this.walls) {
-				if (!this.damaged(w) && !(w.y0 > 0 && fallen.length)) continue;
+				if (!this.damaged(w) && w.y0 === 0) continue;
 				for (const part of this.parts(w)) {
 					if (this.held(w, part)) continue;
 					for (const k of part) w.open[k] = 1;
@@ -164,13 +229,13 @@ export class WallDamage {
 	private parts(w: Wall): number[][] {
 		const seen = new Uint8Array(w.open.length), out: number[][] = [];
 		for (let s = 0; s < seen.length; s++) {
-			if (seen[s] || w.open[s]) continue;
+			if (seen[s] || w.open[s] || w.backed[s] === 2) continue;
 			const part = [s];
 			seen[s] = 1;
 			for (let q = 0; q < part.length; q++) {
 				const k = part[q]!, i = k % w.nu;
 				for (const n of [i > 0 ? k - 1 : -1, i < w.nu - 1 ? k + 1 : -1, k - w.nu, k + w.nu]) {
-					if (n < 0 || n >= seen.length || seen[n] || w.open[n]) continue;
+					if (n < 0 || n >= seen.length || seen[n] || w.open[n] || w.backed[n] === 2) continue;
 					seen[n] = 1;
 					part.push(n);
 				}
@@ -182,7 +247,7 @@ export class WallDamage {
 
 	private held(w: Wall, part: readonly number[]): boolean {
 		// The finish on concrete is glued all over.
-		if (part.some((k) => w.backed[k])) return true;
+		if (part.some((k) => w.backed[k] === 1)) return true;
 		let foot = 0, minI = w.nu, maxI = 0, left = false, right = false;
 		for (const k of part) {
 			const i = k % w.nu, j = Math.floor(k / w.nu);
@@ -214,7 +279,7 @@ export class WallDamage {
 	/** The standing part as few boxes. `what`: all that blocks (with concrete), or only cells of one kind. */
 	boxes(w: Wall): Array<Required<Omit<AABB, "label">>> {
 		const used = new Uint8Array(w.open.length), out: Array<Required<Omit<AABB, "label">>> = [];
-		const solid = (k: number) => !used[k] && (!w.open[k] || w.backed[k] === 1);
+		const solid = (k: number) => !used[k] && (!w.open[k] || w.backed[k]! > 0);
 		for (let i = 0; i < w.nu; i++) for (let j = 0; j < w.nv; j++) {
 			if (!solid(j * w.nu + i)) continue;
 			// Tall first, then wide: columns from floor to ceiling are what most of a wall is.

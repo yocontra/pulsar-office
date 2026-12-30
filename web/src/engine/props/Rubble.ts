@@ -135,7 +135,12 @@ export class Rubble {
 		const { R, world: w } = this;
 		if (!R || !w) return;
 		const now = new Set(this.solids);
-		for (const [b, c] of this.statics) if (!now.has(b)) { w.removeCollider(c, true); this.statics.delete(b); }
+		for (const [b, c] of this.statics) if (!now.has(b)) {
+			w.removeCollider(c, true);
+			this.statics.delete(b);
+			// The library does not wake what only lay on it.
+			for (const p of this.pieces) if (p.body && p.pos.x > b.minX - p.half && p.pos.x < b.maxX + p.half && p.pos.z > b.minZ - p.half && p.pos.z < b.maxZ + p.half) { p.body.wakeUp(); p.still = false; }
+		}
 		for (const b of now) {
 			if (this.statics.has(b)) continue;
 			const y0 = b.minY ?? 0, y1 = Math.min(b.maxY ?? 3.4, 3.4);
