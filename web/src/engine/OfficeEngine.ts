@@ -1695,7 +1695,12 @@ export class OfficeEngine {
 		for (const a of near(this.getAgentPositions(), (p) => p, 14, 5)) {
 			const head = this.getAgentHeadPos(a.agentId);
 			if (!head) continue;
-			const part = (k: number, r: number, hy = r) => out.push([a.x + (head.x - a.x) * k, head.y * k, a.z + (head.z - a.z) * k, r, hy, r]);
+			// A person on the floor is flat. A box that reaches into the carpet would leave a bright square on it.
+			const lying = head.y < 0.7;
+			const part = (k: number, r: number, hy = r) => {
+				const h = lying ? Math.min(hy, 0.09) : hy, y = lying ? Math.max(head.y * k, h + 0.03) : head.y * k;
+				out.push([a.x + (head.x - a.x) * k, y, a.z + (head.z - a.z) * k, r, h, r]);
+			};
 			part(1, 0.105);
 			part(0.76, 0.18, 0.24);
 			part(0.55, 0.17);
@@ -1704,7 +1709,7 @@ export class OfficeEngine {
 			for (const [i, bone] of legs.entries()) {
 				const e = bone.matrixWorld.elements;
 				if (i < 2) out.push([e[12]!, e[13]! + 0.03, e[14]!, 0.11, 0.045, 0.11]);
-				else out.push([e[12]!, e[13]!, e[14]!, 0.075, 0.2, 0.075]);
+				else out.push(lying && e[13]! < 0.25 ? [e[12]!, Math.max(e[13]!, 0.1), e[14]!, 0.12, 0.07, 0.12] : [e[12]!, e[13]!, e[14]!, 0.075, 0.2, 0.075]);
 			}
 		}
 		// Office chair: seat, and the five-star base close to the carpet.
