@@ -750,6 +750,7 @@ export class OfficeEngine {
 			if (m.isInstancedMesh && m.userData.breaks) glasses.push(...instanceParts(m, "glass", 0xdfeae8));
 		});
 		this.breakables = new Breakables([...this.dressing.breakParts(), ...glasses], this.smashed);
+		for (const o of this.breakables.objects) if (o.broken) this.props.clearContact(o.box);
 		if (this.overviewActive) {
 			this.arch.setCeilingsVisible(false);
 			this.dressing.ceiling.visible = false;

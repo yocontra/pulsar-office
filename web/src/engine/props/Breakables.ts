@@ -57,7 +57,8 @@ export function groupParts(parts: readonly BreakPart[]): Breakable[] {
 	}
 	for (const p of parts) {
 		if (!p.flat || extent(p.box) > LARGE) continue;
-		out.find((o) => near(o.box, p.box, 0.002) && o.box.containsPoint(p.box.getCenter(new THREE.Vector3()).clamp(o.box.min, o.box.max)))?.parts.push(p);
+		const { x, y, z } = p.box.getCenter(new THREE.Vector3());
+		out.find(({ box: b }) => x > b.min.x - 0.01 && x < b.max.x + 0.01 && z > b.min.z - 0.01 && z < b.max.z + 0.01 && y > b.min.y - 0.012 && y < b.max.y + 0.012)?.parts.push(p);
 	}
 	return out;
 }
@@ -123,7 +124,7 @@ export class Breakables {
 		for (const o of this.objects) {
 			if (o.broken || !ray.intersectBox(o.box, at) || at.distanceTo(ray.origin) > (best?.dist ?? maxDist)) continue;
 			for (const p of o.parts) {
-				if (!ray.intersectsBox(p.box)) continue;
+				if (p.flat || !ray.intersectsBox(p.box)) continue;
 				const d = p.hit(ray);
 				if (d !== null && d <= (best?.dist ?? maxDist)) best = { object: o, dist: d };
 			}

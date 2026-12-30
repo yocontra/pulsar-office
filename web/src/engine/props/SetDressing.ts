@@ -549,7 +549,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	};
 	const breakParts = () => [
 		...partsOf("Matte", matte, "plastic"), ...partsOf("Satin", satin, "ceramic"), ...partsOf("Metal", metal, "metal"),
-		...partsOf("Walnut", walnut, "wood"), ...partsOf("Glass", pane, "glass"), ...partsOf("Print", print, "paper", true),
+		...partsOf("Walnut", walnut, "wood"), ...partsOf("Glass", pane, "glass"), ...partsOf("Print", print, "paper", true), ...partsOf("Grime", decal, "paper", true),
 	];
 
 	return {

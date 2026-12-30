@@ -53,6 +53,7 @@ export class PropPhysics {
 	private readonly coffee: THREE.InstancedMesh;
 	private readonly rigs: TerminalRig[] = [];
 	private readonly contact: { round: THREE.InstancedMesh; box: THREE.InstancedMesh };
+	private readonly fixedContacts: Array<{ x: number; z: number; mesh: THREE.InstancedMesh; slot: number }> = [];
 	private readonly contactOf = new Map<Body, { mesh: THREE.InstancedMesh; slot: number; k: number }>();
 	private tidyIn = 1;
 	private readonly movedAt = new Map<Body, number>();
@@ -385,6 +386,7 @@ export class PropPhysics {
 
 	/** Throw the pieces of a thing that just broke. `push` is the direction of the blow. */
 	burst(box: THREE.Box3, colors: readonly number[], push: XYZ, sound: PropMaterial): void {
+		this.clearContact(box);
 		const s = box.getSize(new THREE.Vector3()), n = Math.min(16, 6 + Math.round((s.x * s.y + s.y * s.z + s.x * s.z) * 90));
 		for (let i = 0; i < n; i++) {
 			const at = { x: box.min.x + s.x * this.rng(), y: box.min.y + 0.01 + s.y * this.rng(), z: box.min.z + s.z * this.rng() };
@@ -465,6 +467,15 @@ export class PropPhysics {
 		return 0.07 + 0.93 * next;
 	}
 
+	/** A thing that is gone leaves no shadow under it. */
+	clearContact(box: THREE.Box3): void {
+		for (const c of this.fixedContacts) {
+			if (c.x < box.min.x || c.x > box.max.x || c.z < box.min.z || c.z > box.max.z) continue;
+			c.mesh.setMatrixAt(c.slot, this.mc.makeScale(0, 0, 0));
+			c.mesh.instanceMatrix.needsUpdate = true;
+		}
+	}
+
 	/** A soft dark patch where the prop stands. The lightmaps and the wide occlusion pass are too coarse for a mug. */
 	private writeContact(b: Body): void {
 		const c = this.contactOf.get(b);
@@ -493,7 +504,7 @@ export class PropPhysics {
 			this.disposables.push(tex);
 			const mesh = this.instanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: tex, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), lists[shape].length + (shape === "box" ? fixed.length : 0), `PropContact_${shape}`, false);
 			mesh.receiveShadow = false;
-			if (shape === "box") fixed.forEach((f, i) => mesh.setMatrixAt(lists.box.length + i, this.mc.makeRotationY(f.yaw).scale(this.size.set(contactHalf(f.hx) * 2, 1, contactHalf(f.hz) * 2)).setPosition(f.x, f.y + 0.0007, f.z)));
+			if (shape === "box") fixed.forEach((f, i) => { const slot = lists.box.length + i; mesh.setMatrixAt(slot, this.mc.makeRotationY(f.yaw).scale(this.size.set(contactHalf(f.hx) * 2, 1, contactHalf(f.hz) * 2)).setPosition(f.x, f.y + 0.0007, f.z)); this.fixedContacts.push({ x: f.x, z: f.z, mesh, slot }); });
 			lists[shape].forEach((b, slot) => this.contactOf.set(b, { mesh, slot, k: 1 }));
 			return mesh;
 		};
