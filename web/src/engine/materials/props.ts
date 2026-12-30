@@ -35,7 +35,7 @@ export function pictureFrame(w: number, h: number, face: number, lamp = false): 
  */
 export function doorFrame(width: number, height: number, wall: number, jamb: number): THREE.BufferGeometry {
 	const parts: THREE.BufferGeometry[] = [];
-	const add = (w: number, h: number, d: number, x: number, y: number, z: number, c = 0.003) => {
+	const add = (w: number, h: number, d: number, x: number, y: number, z: number, c = 0.005) => {
 		const g = chamferBox(w, h, d, c);
 		g.translate(x, y, z);
 		parts.push(g);
@@ -44,10 +44,10 @@ export function doorFrame(width: number, height: number, wall: number, jamb: num
 	const casing = 0.045, proud = 0.014;
 	for (const s of [-1, 1]) {
 		add(jamb, height - jamb, depth, s * (half - jamb / 2), (height - jamb) / 2, mid);
-		add(0.014, height - jamb, 0.045, s * (half - jamb - 0.006), (height - jamb) / 2, mid, 0.002);
+		add(0.016, height - jamb, 0.05, s * (half - jamb - 0.006), (height - jamb) / 2, mid, 0.006);
 	}
 	add(width, jamb, depth, 0, height - jamb / 2, mid);
-	add(width - jamb * 2, 0.014, 0.045, 0, height - jamb - 0.006, mid, 0.002);
+	add(width - jamb * 2, 0.016, 0.05, 0, height - jamb - 0.006, mid, 0.006);
 	for (const z of [proud - 0.012, -wall - proud + 0.012]) {
 		for (const s of [-1, 1]) add(casing + 0.02, height + casing, 0.024, s * (half + casing / 2 - 0.01), (height + casing) / 2, z);
 		add(width - 0.02, casing + 0.02, 0.0236, 0, height + casing / 2 - 0.01, z);
@@ -147,19 +147,19 @@ export function rubberPlant(): { pot: THREE.BufferGeometry; leaves: THREE.Buffer
 	potParts.push(tint(bed, [0.03, 0.021, 0.014], 0.5));
 
 	const pos: number[] = [], nor: number[] = [], uv: number[] = [], col: number[] = [];
-	const NU = 6, NV = 10;
+	const NU = 6, NV = 11;
 	const addLeaf = (at: THREE.Vector3, yaw: number, pitch: number, len: number, wid: number, tone: number) => {
 		const grid: THREE.Vector3[] = [];
 		const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0, yaw, 0)).multiply(new THREE.Matrix4().makeRotationZ(pitch)).multiply(new THREE.Matrix4().makeRotationX((rnd() - 0.5) * 0.5));
 		const droop = 0.18 + rnd() * 0.3, fold = 0.22 + rnd() * 0.16, wave = rnd() * 6;
 		const stalk = 0.035;
 		for (let j = 0; j <= NV; j++) {
-			const v = j / NV;
+			const v = Math.max(0, j - 1) / (NV - 1);
 			// Elliptic blade that ends in a drip tip.
-			const half = wid * 0.5 * Math.pow(Math.sin(Math.PI * Math.min(1, v * 0.96 + 0.012)), 0.62) * (v > 0.86 ? 1 - (v - 0.86) * 4.6 : 1);
+			const half = j < 2 ? 0.0016 : wid * 0.5 * Math.pow(Math.sin(Math.PI * Math.min(1, v * 0.96 + 0.012)), 0.62) * (v > 0.86 ? 1 - (v - 0.86) * 4.6 : 1);
 			for (let i = 0; i <= NU; i++) {
 				const s = (i / NU) * 2 - 1;
-				const x = stalk + v * len;
+				const x = j === 0 ? 0 : stalk + v * len;
 				const y = -droop * v * v * len + Math.abs(s) * half * fold + Math.sin(v * 9 + wave + s) * 0.0025 * Math.abs(s);
 				grid.push(new THREE.Vector3(x, y, s * Math.max(half, 0.0006)).applyMatrix4(m).add(at));
 			}
@@ -192,11 +192,11 @@ export function rubberPlant(): { pot: THREE.BufferGeometry; leaves: THREE.Buffer
 			new THREE.Vector3(foot.x + Math.cos(a) * lean * 1.5, 0.37 + H, foot.z + Math.sin(a) * lean * 1.5),
 		);
 		potParts.push(tint(new THREE.TubeGeometry(curve, 14, 0.0085, 8), [0.12, 0.09, 0.055], 0.25));
-		const count = Math.round(H * 17);
+		const count = Math.round(H * 19);
 		for (let k = 0; k < count; k++) {
 			const t = 0.2 + (0.8 * (k + 0.5)) / count;
 			const young = Math.max(0, t - 0.72) / 0.28;
-			addLeaf(curve.getPoint(t), k * 2.39996 + s * 1.3 + (rnd() - 0.5) * 0.4, 0.18 + young * 0.75 - (1 - t) * 0.45 + (rnd() - 0.5) * 0.28, (0.2 + rnd() * 0.06) * (1 - young * 0.35), (0.098 + rnd() * 0.026) * (1 - young * 0.4), 0.8 + rnd() * 0.34 + young * 0.3);
+			addLeaf(curve.getPoint(t), k * 2.39996 + s * 1.3 + (rnd() - 0.5) * 0.4, 0.18 + young * 0.75 - (1 - t) * 0.45 + (rnd() - 0.5) * 0.28, (0.215 + rnd() * 0.07) * (1 - young * 0.35), (0.108 + rnd() * 0.03) * (1 - young * 0.4), 0.8 + rnd() * 0.34 + young * 0.3);
 		}
 	}
 	const leaves = new THREE.BufferGeometry();

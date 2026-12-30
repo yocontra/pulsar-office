@@ -34,5 +34,5 @@ export const SURFACE_ALBEDO: Record<SurfaceAlbedoKind, readonly [number, number,
 	brass: [0.6, 0.43, 0.18],
 	aluminium: [0.6, 0.61, 0.61],
 	planter: [0.62, 0.6, 0.54],
-	foliage: [0.035, 0.085, 0.03],
+	foliage: [0.045, 0.115, 0.04],
 };

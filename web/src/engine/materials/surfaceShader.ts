@@ -93,8 +93,8 @@ const BODY: Record<SurfaceKind, string> = {
 	vec3 mac = texture2D(uSfMacro, vSfUv * 0.31 + h * 3.0).rgb;
 	vec3 tone = vec3(t.b / uSfMean.x) * (1.0 + (h.y - 0.5) * 0.09 + (mac.r - 0.5) * 0.06);
 	tone *= mix(vec3(1.0), vec3(1.0, 0.975, 0.92), h3 * h3);
-	float wet = step(0.93, h3) * mac.b * smoothstep(0.62, 0.2, length(f - h));
-	tone *= mix(vec3(1.0), vec3(0.74, 0.58, 0.36), wet * 0.75);
+	float wet = step(0.91, h3) * mac.b * smoothstep(0.62, 0.2, length(f - h));
+	tone *= mix(vec3(1.0), vec3(0.74, 0.58, 0.36), min(wet * 1.3, 1.0));
 	vec2 e2 = min(f, 1.0 - f) * 0.6;
 	float e = min(e2.x, e2.y) - 0.012;
 	tone *= mix(0.60, 1.0, smoothstep(-0.001, 0.010, e));
@@ -112,13 +112,13 @@ const BODY: Record<SurfaceKind, string> = {
 	vec2 p = vSfPos.xz * vec2(1.0, -1.0);
 	vec3 mac = texture2D(uSfMacro, p * 0.083).rgb;
 	vec3 mac2 = texture2D(uSfMacro, p.yx * 0.29 + 0.37).rgb;
-	vec2 q = p / 0.9;
+	vec2 q = p / 1.3;
 	vec2 dx = dFdx(q), dy = dFdy(q);
 	float l = (mac.r * 0.7 + mac2.r * 0.3) * 14.0, i = floor(l), k = fract(l);
 	vec3 a = textureGrad(uSfDetail, q + sin(vec2(3.0, 7.0) * i), dx, dy).rgb;
 	vec3 b = textureGrad(uSfDetail, q + sin(vec2(3.0, 7.0) * (i + 1.0)), dx, dy).rgb;
 	vec3 t = mix(a, b, smoothstep(0.25, 0.75, k - 0.3 * (a.b - b.b)));
-	float px = length(max(abs(dx), abs(dy))) * 0.9;
+	float px = length(max(abs(dx), abs(dy))) * 1.3;
 
 	vec2 u = vSfUv;
 	float wear;
@@ -149,7 +149,7 @@ const BODY: Record<SurfaceKind, string> = {
 	diffuseColor.rgb = mix(diffuseColor.rgb, vec3(g) * vec3(1.12, 1.05, 0.9) + 0.012, wear * 0.2) * col;
 	// Fibre ends catch light at a low angle.
 	diffuseColor.rgb *= 1.0 + 0.45 * pow(1.0 - clamp(V.y, 0.0, 1.0), 4.0);
-	vec2 n = sfUnpack(t) * mix(0.95, 0.5, wear) + vec2(0.0, lay * 0.05);
+	vec2 n = sfUnpack(t) * mix(1.25, 0.6, wear) + vec2(0.0, lay * 0.05);
 	sfNormal = vec3(n.x, 1.0, -n.y);
 	sfRough = 0.97;
 	`,
@@ -192,8 +192,8 @@ const BODY: Record<SurfaceKind, string> = {
 	vec3 mac = texture2D(uSfMacro, u * 0.23 + h).rgb;
 	vec3 low = texture2D(uSfMacro, u * vec2(0.9, 1.3) + h.yx).rgb;
 	float tone = t.b / uSfMean.x * (1.0 + (h.x - 0.5) * 0.028 + (mac.r - 0.5) * 0.07);
-	float base = exp(-max(u.y - 0.1, 0.0) / 0.16);
-	float rub = low.g * (base * 0.55 + 0.05) * smoothstep(0.35, 0.6, mac.r + base * 0.2);
+	float base = exp(-max(u.y - 0.1, 0.0) / 0.2);
+	float rub = min(1.0, low.g * (base * 1.7 + 0.10)) * smoothstep(0.34, 0.56, mac.r + base * 0.12);
 	tone *= 1.0 - 0.07 * base * (0.4 + mac.r) - rub * 0.55;
 	diffuseColor.rgb *= tone * mix(vec3(1.0), vec3(1.0, 0.985, 0.95), base * 0.5);
 	vec2 n = sfUnpack(t) * 0.55 + (mac.rb - 0.5) * 0.012;
@@ -244,7 +244,7 @@ const BODY: Record<SurfaceKind, string> = {
 	vec2 e = min(vSfUv, 1.0 - vSfUv);
 	float ends = mix(0.72, 1.0, smoothstep(0.0, 0.11, e.x)) * mix(0.80, 1.0, smoothstep(0.0, 0.07, e.y));
 	float cutoff = mix(0.70, 1.04, smoothstep(0.08, 0.62, ndv));
-	float lens = 1.0 + vis * (0.30 * dot(facet, V.xz) - 0.10 * (1.0 - ridge));
+	float lens = 1.0 + vis * (0.42 * dot(facet, V.xz) - 0.24 * (1.0 - ridge));
 	float dust = 1.0 - 0.10 * mac.b * smoothstep(0.35, 0.0, min(e.x, e.y)) - 0.05 * mac.g;
 	sfEmit = 1.06 * tubes * ends * cutoff * lens * dust * (0.97 + 0.06 * seed);
 	diffuseColor.rgb *= dust;
@@ -259,8 +259,8 @@ const BODY: Record<SurfaceKind, string> = {
 	vec3 mac = texture2D(uSfMacro, u * 1.7).rgb;
 	vec3 fine = texture2D(uSfMacro, u.yx * 7.0).rgb;
 	diffuseColor.rgb *= 1.0 + (mac.r - 0.5) * 0.06;
-	sfRough = clamp(roughness + (mac.r - 0.5) * 0.10 + mac.b * 0.03 + fine.g * 0.12, 0.1, 0.9);
-	sfNormal = N + vec3(fine.r - 0.5, mac.r - 0.5, fine.b - 0.3) * 0.02;
+	sfRough = clamp(roughness + (mac.r - 0.5) * 0.05 + fine.g * 0.10, 0.1, 0.9);
+	sfNormal = N + vec3(fine.r - 0.5, mac.r - 0.5, fine.b - 0.3) * 0.006;
 	`,
 };
 

@@ -875,6 +875,7 @@ export function buildArchitecture(
 	const coffeeWalnutMat = new THREE.MeshStandardMaterial({
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
+		normalScale: new THREE.Vector2(0.35, 0.35),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
 		roughness: 0.44,
 		metalness: 0.04,
@@ -906,6 +907,8 @@ export function buildArchitecture(
 		metalness: 0.06,
 		clearcoat: 1.0,
 		clearcoatRoughness: 0.05,
+		transparent: true,
+		opacity: 0.6,
 		side: THREE.FrontSide,
 		envMapIntensity: 2.2,
 	});
@@ -933,14 +936,12 @@ export function buildArchitecture(
 	const tapBlueMat = new THREE.MeshStandardMaterial({ color: 0x2674c4, roughness: 0.35 });
 	disposables.push(espTopMat, tapRedMat, tapBlueMat);
 
-	const espBody = new THREE.Mesh(boxGeo, coffeeChromeMat);
-	espBody.scale.set(0.38, 0.38, 0.58);
+	const espBody = new THREE.Mesh(chamferBox(0.38, 0.38, 0.58, 0.016), coffeeChromeMat);
 	espBody.position.set(espX + 0.06, 1.155, espZ);
 	espBody.castShadow = true;
 	group.add(espBody);
 	// Matte dark cup-warmer top tray + chrome rail
-	const espCap = new THREE.Mesh(boxGeo, espTopMat);
-	espCap.scale.set(0.40, 0.04, 0.60);
+	const espCap = new THREE.Mesh(chamferBox(0.4, 0.04, 0.6, 0.008), espTopMat);
 	espCap.position.set(espX + 0.06, 1.365, espZ);
 	group.add(espCap);
 	const espRail = new THREE.Mesh(boxGeo, coffeeChromeMat);
@@ -948,8 +949,7 @@ export function buildArchitecture(
 	espRail.position.set(espX - 0.12, 1.40, espZ);
 	group.add(espRail);
 	// Front drip grate + twin group heads + angled portafilter handles + steam wand
-	const espDrip = new THREE.Mesh(boxGeo, espTopMat);
-	espDrip.scale.set(0.20, 0.045, 0.54);
+	const espDrip = new THREE.Mesh(chamferBox(0.2, 0.045, 0.54, 0.008), espTopMat);
 	espDrip.position.set(espX - 0.18, 0.978, espZ);
 	group.add(espDrip);
 	const headGeo = new THREE.CylinderGeometry(0.045, 0.042, 0.065, 16);
@@ -1057,8 +1057,7 @@ export function buildArchitecture(
 	group.add(melonInst);
 
 	// Floating walnut wall shelf behind espresso counter + handled ceramic mugs (shelf + tables)
-	const shelf = new THREE.Mesh(boxGeo, coffeeWalnutMat);
-	shelf.scale.set(0.24, 0.036, 3.6);
+	const shelf = new THREE.Mesh(chamferBox(0.24, 0.036, 3.6, 0.004), coffeeWalnutMat);
 	shelf.position.set(coffee.maxX - 0.13, 1.72, coffee.counterPos.z);
 	group.add(shelf);
 
@@ -1139,8 +1138,7 @@ export function buildArchitecture(
 	if (mugs) mugs.castShadow = true;
 
 	// Corner water cooler (sculpted cabinet + recess + twin spigots + drip tray + domed azure jug)
-	const coolerBody = new THREE.Mesh(boxGeo, coffeeCreamMat);
-	coolerBody.scale.set(0.38, 0.96, 0.38);
+	const coolerBody = new THREE.Mesh(chamferBox(0.38, 0.96, 0.38, 0.018), coffeeCreamMat);
 	coolerBody.position.set(coffee.coolerPos.x, 0.48, coffee.coolerPos.z);
 	coolerBody.castShadow = true;
 	group.add(coolerBody);
@@ -1148,8 +1146,7 @@ export function buildArchitecture(
 	coolerRecess.scale.set(0.28, 0.24, 0.06);
 	coolerRecess.position.set(coffee.coolerPos.x, 0.72, coffee.coolerPos.z + 0.17);
 	group.add(coolerRecess);
-	const coolerTray = new THREE.Mesh(boxGeo, coffeeChromeMat);
-	coolerTray.scale.set(0.30, 0.028, 0.14);
+	const coolerTray = new THREE.Mesh(chamferBox(0.3, 0.028, 0.14, 0.005), coffeeChromeMat);
 	coolerTray.position.set(coffee.coolerPos.x, 0.59, coffee.coolerPos.z + 0.20);
 	group.add(coolerTray);
 	const tapGeo = new THREE.BoxGeometry(0.026, 0.044, 0.036);
@@ -2674,7 +2671,7 @@ export function buildArchitecture(
 	const plant = rubberPlant();
 	const leafTex = leafTexture();
 	const potMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
-	const leafMat = new THREE.MeshStandardMaterial({ color: albedo("foliage"), map: leafTex, vertexColors: true, roughness: 0.34, side: THREE.DoubleSide });
+	const leafMat = new THREE.MeshStandardMaterial({ color: albedo("foliage").multiplyScalar(1.7), map: leafTex, vertexColors: true, roughness: 0.34, side: THREE.DoubleSide });
 	disposables.push(plant.pot, plant.leaves, leafTex, potMat, leafMat);
 	for (const inst of [addInstances(plant.pot, potMat, plantMatrices), addInstances(plant.leaves, leafMat, plantMatrices)]) {
 		if (!inst) continue;
