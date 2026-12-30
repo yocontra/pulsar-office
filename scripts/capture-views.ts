@@ -1,0 +1,40 @@
+/**
+ * Repeatable stills from fixed views.
+ *   bun scripts/capture-views.ts --web dist/web --out <dir> [--views lobby,room] [--shard 1/2] [--hud] [--size 1920x1080]
+ */
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { GPU_ARGS, chromium, getViews, openOffice, serveWeb, setView } from "./lib-harness.ts";
+
+const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
+const ROOT = join(import.meta.dir, "..");
+const OUT = resolve(arg("out", join(ROOT, "tmp-captures")));
+const only = arg("views").split(",").filter(Boolean);
+const [shard, shards] = arg("shard", "1/1").split("/").map(Number) as [number, number];
+const [w, h] = arg("size", "1920x1080").split("x").map(Number) as [number, number];
+await mkdir(OUT, { recursive: true });
+const server = serveWeb(resolve(arg("web", join(ROOT, "dist/web"))), process.env.OFFICE_CSP);
+const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
+const errors: string[] = [];
+const t0 = performance.now();
+try {
+	const page = await openOffice(browser, `http://127.0.0.1:${server.port}`, w, h, Number(arg("dpr", "1")), errors);
+	console.log(`ready ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+	if (!process.argv.includes("--hud")) await page.keyboard.press("u");
+	const picked = Object.entries(await getViews(page)).filter(([n]) => !only.length || only.includes(n)).filter((_, i) => i % shards === shard - 1);
+	for (const [name, view] of picked) {
+		await setView(page, view);
+		// Multiples of 3 keep the captured frame on the shadow-refresh frame.
+		await page.evaluate(() => (window as any).__H.pump(30));
+		await setView(page, view);
+		await page.evaluate(() => (window as any).__H.pump(3));
+		const st = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getStats());
+		await page.screenshot({ path: join(OUT, `${name}.jpg`), type: "jpeg", quality: 93 });
+		console.log(`${name} calls=${st.drawCalls} tris=${st.triangles} ${st.bufferWidth}x${st.bufferHeight}`);
+	}
+} finally {
+	await Promise.race([browser.close(), Bun.sleep(2500)]);
+	server.stop(true);
+}
+console.log(`done ${((performance.now() - t0) / 1000).toFixed(1)}s errors=${errors.length}`, errors.slice(0, 5));
+process.exit(errors.length ? 1 : 0);
