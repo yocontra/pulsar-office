@@ -10,7 +10,10 @@ const materialOf = (label = ""): HitSurface => (/cooler|bench/.test(label) ? "me
 /** First wall, furniture box, floor or ceiling along a unit ray. Cheap enough for once per frame (slab tests only). */
 export function raycastLayout(l: FloorLayout, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number): WorldHit | null {
 	let best = max, axis = -1, surface: HitSurface = "plaster";
+	// Most boxes are nowhere near a short ray: compare floor-plan bounds before the slab test.
+	const ax0 = Math.min(ox, ox + dx * max), ax1 = Math.max(ox, ox + dx * max), az0 = Math.min(oz, oz + dz * max), az1 = Math.max(oz, oz + dz * max);
 	const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, s: HitSurface) => {
+		if (x1 < ax0 || x0 > ax1 || z1 < az0 || z0 > az1) return;
 		let t0 = 0, t1 = best, ax = -1;
 		for (let a = 0; a < 3; a++) {
 			const o = a === 0 ? ox : a === 1 ? oy : oz, d = a === 0 ? dx : a === 1 ? dy : dz;
@@ -29,7 +32,7 @@ export function raycastLayout(l: FloorLayout, ox: number, oy: number, oz: number
 		box(w.cx - w.width / 2, w.cx + w.width / 2, y0, y0 + w.height, w.cz - w.depth / 2, w.cz + w.depth / 2, "plaster");
 	}
 	for (const c of l.colliders) {
-		if (c.label?.startsWith("wall-")) continue;
+		if (c.maxX < ax0 || c.minX > ax1 || c.maxZ < az0 || c.minZ > az1 || c.label?.startsWith("wall-")) continue;
 		box(c.minX, c.maxX, c.minY ?? 0, c.maxY ?? heightOf(c.label), c.minZ, c.maxZ, materialOf(c.label));
 	}
 	if (dy < -1e-6 && -oy / dy < best) {
