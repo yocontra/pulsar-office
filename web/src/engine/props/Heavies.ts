@@ -27,6 +27,8 @@ interface Cell {
 	parts: Part[];
 	whole: Part | null;
 	chunk: Chunk | null;
+	/** An open door sticks out so far and stops nobody. */
+	reach?: number;
 	/** Whole furniture that is still in the way, once the plan box of the assembly is gone. */
 	solid: AABB | null;
 }
@@ -157,7 +159,9 @@ export class Heavies {
 			const kind = ({ sofa: "seat", lowTable: "table", cabinet: "case", archive: "light", coatStand: "light", lockers: "case", crate: "light", fridge: "case", vending: "case", mailCart: "light", moving: "light", suitcase: "light" } as Partial<Record<typeof f.kind, HeavyKind>>)[f.kind];
 			if (!kind) return;
 			const turned = Math.abs(Math.sin(f.yaw)) > 0.7, hx = (turned ? f.hz : f.hx) + 0.05, hz = (turned ? f.hx : f.hz) + 0.05, y0 = f.kind === "archive" ? 0.715 : -0.01;
-			this.add(`${f.room}:${f.kind}:${i}`, kind, B(f.x - hx, y0, f.z - hz, f.x + hx, f.h + (f.kind === "sofa" ? 0.12 : f.kind === "archive" ? 0.76 : 0.06), f.z + hz), f.kind === "sofa" ? "paper" : f.material === "metal" ? "metal" : f.material === "wood" ? "wood" : "plastic", { front: new THREE.Vector3(Math.sin(f.yaw), 0, Math.cos(f.yaw)), seams: f.kind === "lockers" ? [[0, f.x]] : [] });
+			const thing = this.add(`${f.room}:${f.kind}:${i}`, kind, B(f.x - hx, y0, f.z - hz, f.x + hx, f.h + (f.kind === "sofa" ? 0.12 : f.kind === "archive" ? 0.76 : 0.06), f.z + hz), f.kind === "sofa" ? "paper" : f.material === "metal" ? "metal" : f.material === "wood" ? "wood" : "plastic", { front: new THREE.Vector3(Math.sin(f.yaw), 0, Math.cos(f.yaw)), seams: f.kind === "lockers" ? [[0, f.x]] : [] });
+			// A locker door stands open in front.
+			if (f.kind === "lockers") for (const b of [thing.box, ...thing.cells.map((c) => c.box)]) { b.expandByPoint(b.getCenter(new THREE.Vector3()).addScaledVector(thing.cells[0]!.front!, 0.72)); for (const c of thing.cells) c.reach = 0.5; }
 		});
 		this.add("lobby:bench", "seat", B(LOBBY_BENCH.x - 0.36, -0.01, LOBBY_BENCH.z - 0.92, LOBBY_BENCH.x + 0.38, 0.9, LOBBY_BENCH.z + 0.92), "paper", { front: new THREE.Vector3(-1, 0, 0) });
 		this.add("lobby:table", "table", B(LOBBY_TABLE.x - 0.29, -0.01, LOBBY_TABLE.z - 0.29, LOBBY_TABLE.x + 0.29, 0.475, LOBBY_TABLE.z + 0.29), "wood");
@@ -557,6 +561,7 @@ export class Heavies {
 		// Rings, cables and labels that lay on it.
 		const skin = zone.clone(); skin.min.y = top - 0.03;
 		this.erase(skin);
+		if (c.front) this.erase(c.box.clone().expandByScalar(0.35), /^Dressing_Grime/);
 		const shade = arch.getObjectByName("ContactShadowDecals") as THREE.InstancedMesh | undefined;
 		if (shade) for (let i = 0, m = new THREE.Matrix4(); i < shade.count; i++) { shade.getMatrixAt(i, m); mid.setFromMatrixPosition(m); if (holds(c.asm.box, mid.x, 0.5, mid.z) && c.asm.cells.every((q) => this.w.ledger.stage(q.key) === 3)) { shade.setMatrixAt(i, m.makeScale(0, 0, 0)); shade.instanceMatrix.needsUpdate = true; } }
 		return riders;
@@ -577,11 +582,11 @@ export class Heavies {
 	}
 
 	/** Takes flat leftovers of the merged dressing out of a space. */
-	private erase(box: THREE.Box3): void {
+	private erase(box: THREE.Box3, which = /^Dressing_(Matte|Satin|Metal|Print|Walnut|Grime|Glass)/): void {
 		const p = new THREE.Vector3();
 		this.w.dressing.traverse((o) => {
 			const m = o as THREE.Mesh;
-			if (!m.isMesh || !/^Dressing_(Matte|Satin|Metal|Print|Walnut|Grime|Glass)/.test(o.name)) return;
+			if (!m.isMesh || !which.test(o.name)) return;
 			const g = m.geometry, ix = g.index!, pos = g.attributes.position!;
 			if (!boundsOf(m).intersectsBox(box)) return;
 			const stay: number[] = [];
@@ -609,7 +614,11 @@ export class Heavies {
 		for (const q of c.asm.cells) for (const p of q.parts) if (p.solid) { p.solid = null; this.landed(q, p); }
 		this.rubble.refresh(null);
 	}
-	private boxOf(c: Cell): AABB { const e = 0.05; return { minX: c.box.min.x + e, maxX: c.box.max.x - e, minZ: c.box.min.z + e, maxZ: c.box.max.z - e, minY: 0, maxY: c.kind === "desk" ? 0.745 : c.box.max.y, label: c.kind === "desk" || c.kind === "table" ? "desk-part" : "part" }; }
+	private boxOf(c: Cell): AABB {
+		const e = 0.05;
+		if (c.reach) { const b = c.box.clone(), f = c.front!, r = c.reach; if (f.x > 0.5) b.max.x -= r; else if (f.x < -0.5) b.min.x += r; else if (f.z > 0) b.max.z -= r; else b.min.z += r; return { minX: b.min.x + e, maxX: b.max.x - e, minZ: b.min.z + e, maxZ: b.max.z - e, minY: 0, maxY: b.max.y, label: "part" }; }
+		return { minX: c.box.min.x + e, maxX: c.box.max.x - e, minZ: c.box.min.z + e, maxZ: c.box.max.z - e, minY: 0, maxY: c.kind === "desk" ? 0.745 : c.box.max.y, label: c.kind === "desk" || c.kind === "table" ? "desk-part" : "part" };
+	}
 
 	/** The floor has its collision now: replay what is gone. */
 	attach(solids: SolidWorld): void {
