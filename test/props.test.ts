@@ -64,6 +64,19 @@ describe("PropSolver", () => {
 		expect(p.awake).toBe(false);
 	});
 
+	test("a page falls at about 1 to 1.5 m/s and lies flat, also when it starts upright against a wall", () => {
+		const wall: StaticShape = { ...DESK, minX: 0.3, maxX: 0.5, minY: 0, maxY: 2.5, minZ: -2, maxZ: 2 };
+		const s = new PropSolver([wall]);
+		const sheet = { type: "leaf", shape: "sheet", hx: 0.105, hy: 0.0004, hz: 0.1485, mass: 0.005 } as const;
+		const free = s.add({ ...sheet, x: -3, y: 2, z: 0, quat: [0.17, 0, 0.1, 0.98] });
+		const lean = s.add({ ...sheet, x: 0.24, y: 0.1, z: 0, quat: [0, 0, 0.5, 0.866] });
+		let t = 0, landed = 0;
+		run(s, 9, () => { t += 1 / 120; if (!landed && free.y < 0.03) landed = t; });
+		expect(2 / landed).toBeGreaterThan(0.8);
+		expect(2 / landed).toBeLessThan(1.7);
+		for (const b of [free, lean]) { expect(Math.abs(b.r[4]!)).toBeGreaterThan(0.95); expect(b.awake).toBe(false); }
+	});
+
 	test("a hard landing breaks, a soft one does not", () => {
 		const s = new PropSolver([]);
 		const broken: number[] = [];

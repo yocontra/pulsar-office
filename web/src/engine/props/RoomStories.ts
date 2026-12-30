@@ -252,7 +252,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		},
 		fridge: (p, at, r) => {
 			const w = p.hx * 2, d = p.hz * 2, G = 0x7b7f4c, split = p.h * 0.72;
-			satin.add(rbox(w - 0.008, p.h - 0.075, d - 0.085, 0.045, 5), at(0, p.h / 2 + 0.0375, -0.0425), G);
+			satin.add(rbox(w - 0.008, p.h - 0.075, d - 0.085, 0.045, 4), at(0, p.h / 2 + 0.0375, -0.0425), G);
 			matte.add(cube, at(0, 0.05, -0.01, 0, 0, 0, [w - 0.07, 0.09, d - 0.09]), CHAR);
 			// Kick plate with slots
 			for (let i = 0; i < 6; i++) metal.add(rbox(w - 0.1, 0.006, 0.012, 0.0025, 1), at(0, 0.024 + i * 0.0105, d / 2 - 0.052), 0x7d8280);
@@ -260,7 +260,7 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 				const h = y1 - y0, y = (y0 + y1) / 2;
 				// Dark gasket, then a deep door with a soft front
 				matte.add(rbox(w - 0.03, h - 0.02, 0.016, 0.006, 1), at(0, y, d / 2 - 0.079), 0x34352c);
-				satin.add(rbox(w, h, 0.07, 0.032, 6), at(0, y, d / 2 - 0.035), G);
+				satin.add(rbox(w, h, 0.07, 0.032, 4), at(0, y, d / 2 - 0.035), G);
 				const low = y0 < 0.2, len = low ? 0.42 : 0.2, hy = low ? y1 - 0.05 - len / 2 : y0 + 0.05 + len / 2, hx = -w / 2 + 0.055;
 				metal.add(rbox(0.026, len, 0.013, 0.006, 3), at(hx, hy, d / 2 + 0.034), STEEL);
 				satin.add(rbox(0.014, len - 0.05, 0.004, 0.0018, 2), at(hx, hy, d / 2 + 0.0412), 0x4a3020);
@@ -306,11 +306,11 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 				flat(crop(story.vending, 400, 640, 0, 108 + k * 105 + 78, 400, 24), at(wx, sy - 24 * s * 0.5, F - 0.019, 0, 0.0, 0, [ww, 24 * s, 1]));
 				for (let i = 0; i < 6; i++) {
 					const x = left + (14 + i * 63 + 27) * px, sold = (k * 5 + i * 3) % 11 === 4, n = sold ? 5 : 3;
-					metal.add(tube(Array.from({ length: n * 6 + 1 }, (_, q) => [Math.cos(q * 1.047) * 0.036, 0.04 + Math.sin(q * 1.047) * 0.036, -0.008 - q * (0.115 / (n * 6))] as [number, number, number]), 0.0014, n * 9, 4), at(x, sy, F - 0.026), 0x8d938f);
+					metal.add(tube(Array.from({ length: n * 6 + 1 }, (_, q) => [Math.cos(q * 1.047) * 0.036, 0.04 + Math.sin(q * 1.047) * 0.036, -0.008 - q * (0.115 / (n * 6))] as [number, number, number]), 0.0014, n * 7, 3), at(x, sy, F - 0.026), 0x8d938f);
 					if (sold) continue;
 					for (const [z, tilt] of [[F - 0.05, -0.05 - (i % 3) * 0.02], [F - 0.105, -0.03]] as const) {
 						const bag = placerFrom(at(x, sy, z, ((i * 7 + k * 3) % 5 - 2) * 0.03, tilt));
-						satin.add(rbox(0.082, 0.136, 0.034, 0.013, 2), bag(0, 0.069, 0), 0xb3a27a);
+						satin.add(rbox(0.082, 0.136, 0.034, 0.013, 1), bag(0, 0.069, 0), 0xb3a27a);
 						if (z > F - 0.06) flat(crop(story.vending, 400, 640, 14, 108, 54, 76), bag(0, 0.069, 0.0174, 0, 0, 0, [0.06, 0.112, 1]));
 					}
 				}
@@ -508,13 +508,13 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		// Ammunition cans on the shelf: pressed sides, a lid with a rolled edge, a latch, a wire bail
 		for (const [z, yaw] of [[-1.18, 0.08], [-0.98, -0.05], [-0.36, 0.14], [0.1, -0.03], [0.3, 0.06]] as const) {
 			const at = placer(w.minX + 0.86, 0.166, z, Math.PI / 2 + yaw), O = 0x3d4632, L = 0x46503a;
-			satin.add(rbox(0.145, 0.168, 0.272, 0.014, 4), at(0, 0.086, 0), O);
+			satin.add(rbox(0.145, 0.168, 0.272, 0.014, 2), at(0, 0.086, 0), O);
 			for (const s of [-1, 1]) {
-				satin.add(rbox(0.006, 0.1, 0.2, 0.0028, 2), at(s * 0.0725, 0.082, 0), L);
-				satin.add(rbox(0.09, 0.1, 0.006, 0.0028, 2), at(0, 0.075, s * 0.136), L);
+				satin.add(rbox(0.006, 0.1, 0.2, 0.0028, 1), at(s * 0.0725, 0.082, 0), L);
+				satin.add(rbox(0.09, 0.1, 0.006, 0.0028, 1), at(0, 0.075, s * 0.136), L);
 				metal.add(tube([[-0.036, 0, 0], [-0.034, -0.04, 0.008], [0.034, -0.04, 0.008], [0.036, 0, 0]], 0.0028, 18, 6), at(0, 0.152, s * 0.1395, s > 0 ? 0 : Math.PI), 0x6d7371);
 			}
-			satin.add(rbox(0.158, 0.03, 0.288, 0.011, 4), at(0, 0.181, 0), L);
+			satin.add(rbox(0.158, 0.03, 0.288, 0.011, 2), at(0, 0.181, 0), L);
 			satin.add(rbox(0.118, 0.006, 0.24, 0.0028, 2), at(0, 0.1965, 0), O);
 			metal.add(rbox(0.044, 0.062, 0.008, 0.003, 2), at(0, 0.158, 0.1465, 0, -0.03), 0x7a807d);
 			metal.add(new THREE.CylinderGeometry(0.004, 0.004, 0.06, 10).rotateZ(Math.PI / 2), at(0, 0.187, 0.148), 0x9da3a0);
