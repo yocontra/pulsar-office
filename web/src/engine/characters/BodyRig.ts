@@ -58,7 +58,7 @@ const X = new THREE.Vector3(1, 0, 0);
 const KEY_TIP_Y = 0.822;
 const KEY_ROW_Z = 0.484;
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
-const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out; };
+const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out.normalize(); };
 
 /** Two bone IK that keeps the current bend plane and the world rotation of the end bone. */
 function reach(limb: Limb, target: THREE.Vector3): void {

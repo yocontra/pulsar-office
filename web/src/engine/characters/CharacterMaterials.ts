@@ -134,6 +134,7 @@ const FRAG_PARS = /* glsl */ `
 varying vec3 vFace;
 #ifdef CH_STRAND
 varying vec3 vStrand;
+varying vec3 vShell;
 #endif
 uniform sampler2D uDetail;
 uniform float uDetailScale;
@@ -172,7 +173,7 @@ const hairCeiling = (amount: string) => /* glsl */ `// The luminous ceiling is o
 		vec3 up = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
 		vec3 incoming = ( irradiance + iblIrradiance * PI ) * RECIPROCAL_PI;
 		float open = saturate( dot( geometryNormal, up ) * 0.7 + 0.4 );
-		reflectedLight.indirectSpecular += incoming * open * 0.24 * ${amount} * chHairSpec( geometryNormal, geometryViewDir, up, 0.32 );`;
+		reflectedLight.indirectSpecular += incoming * open * 0.10 * ${amount} * chHairSpec( geometryNormal, geometryViewDir, up, 0.32 );`;
 
 interface KindSource {
 	/** After lights_physical_pars_fragment. */
@@ -229,6 +230,7 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 `,
 		surface: /* glsl */ `
 	{
+		normal = normalize( mix( normal, normalize( vShell ), 0.65 * uAmount * ( 1.0 - chSkin ) ) );
 		${STRAND}
 		vec2 poreUv = vNormalMapUv * uDetailScale;
 		float zone = uAmount * ( chBlob( fp, vec3( 0.0, 0.75, 0.1 ), vec3( 0.55, 0.42, 0.7 ) ) + chBlob( fp, vec3( 0.0, - 0.45, 0.5 ), vec3( 0.20, 0.45, 0.5 ) ) + 0.5 * chBlob( fp, vec3( 0.0, - 1.6, 0.2 ), vec3( 0.3, 0.2, 0.5 ) ) );
@@ -254,7 +256,7 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 	}
 #endif
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular ) && defined( ENVMAP_TYPE_CUBE_UV )
-	radiance = mix( radiance, getIBLRadiance( geometryViewDir, geometryNormal, material.roughness * 0.58 ), 0.22 ) * mix( 0.30, 1.0, chSkin );
+	radiance = mix( radiance, getIBLRadiance( geometryViewDir, geometryNormal, material.roughness * 0.58 ), 0.22 ) * mix( 0.12, 1.0, chSkin );
 #endif
 `,
 		finish: /* glsl */ `
@@ -282,13 +284,14 @@ ${HAIR_PARS}void RE_Direct_Hair( ${RE_ARGS} ) {
 `,
 		surface: /* glsl */ `
 	{
+		normal = normalize( mix( normal, normalize( vShell ), 0.85 ) );
 		${STRAND}
 		roughnessFactor = 0.78;
 	}
 `,
 		light: /* glsl */ `
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
-	radiance *= 0.30;
+	radiance *= 0.12;
 #endif
 `,
 		finish: /* glsl */ `
@@ -320,11 +323,11 @@ float chPanels( vec3 p, vec3 r ) {
 	float rim = length( eye.xy );
 	chCornea = 1.0 - smoothstep( 0.44, 0.56, rim );
 	// The lids and lashes shade the ball: most from above, then toward both corners.
-	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.02, 0.62, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	chLidShade = ( 1.0 - 0.78 * smoothstep( - 0.08, 0.50, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
 	// The painted ball turns brown behind the visible part; a side glance must still show white.
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
 	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
-	diffuseColor.rgb *= mix( sclera, vec3( 1.15 ), chCornea );
+	diffuseColor.rgb *= mix( sclera, vec3( 0.58, 0.55, 0.52 ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 `,
 		surface: /* glsl */ `
@@ -347,7 +350,10 @@ float chPanels( vec3 p, vec3 r ) {
 		vec3 rv = reflect( - geometryViewDir, geometryNormal );
 		vec3 rw = inverseTransformDirection( rv, viewMatrix );
 		float f = 0.028 + 0.972 * pow( 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ), 5.0 );
-		reflectedLight.indirectSpecular += chOpen * RECIPROCAL_PI * f * chPanels( vEyeWorld, rw ) * mix( 1.6, 5.5, chCornea );
+		// Tear film along the lower lid.
+		float wet = exp( - pow2( ( vFace.y + 0.088 ) / 0.012 ) ) * ( 1.0 - chCornea );
+		reflectedLight.indirectSpecular += chOpen * RECIPROCAL_PI * 0.03 * wet;
+		reflectedLight.indirectSpecular += chOpen * RECIPROCAL_PI * f * chPanels( vEyeWorld, rw ) * mix( 1.4, 3.2, chCornea );
 	}
 #endif
 `,
@@ -410,7 +416,7 @@ function buildVertex(source: string, kind: CharacterMaterialKind): string | null
 	out = out && after(out, "begin_vertex", "vFace = ( uFace * vec4( position, 1.0 ) ).xyz;");
 	if (kind === "skin" || kind === "hair") {
 		// Hair falls away from the crown. Solved per vertex in the bind pose, then skinned like the normal.
-		out = out && `#define CH_STRAND\nvarying vec3 vStrand;\nuniform vec3 uCrown;\n${out}`;
+		out = out && `#define CH_STRAND\nvarying vec3 vStrand;\nvarying vec3 vShell;\nuniform vec3 uCrown;\n${out}`;
 		out = out && after(out, "defaultnormal_vertex", `
 	{
 		vec3 fall = position - uCrown;
@@ -419,6 +425,13 @@ function buildVertex(source: string, kind: CharacterMaterialKind): string | null
 		fall = ( bindMatrixInverse * ( skinMatrix * ( bindMatrix * vec4( fall, 0.0 ) ) ) ).xyz;
 	#endif
 		vStrand = ( modelViewMatrix * vec4( fall, 0.0 ) ).xyz;
+		// Normal of a smooth head form. Hair cards stand upright on the skull; with their own normals they turn black next to the lit scalp.
+		vec3 shell = ( uFace * vec4( position, 1.0 ) ).xyz - vec3( 0.0, 0.25, - 1.35 );
+		shell = transpose( mat3( uFace ) ) * ( vec3( shell.x, max( shell.y, - 0.25 ), shell.z ) / vec3( 1.5, 2.1, 2.3 ) );
+	#ifdef USE_SKINNING
+		shell = ( bindMatrixInverse * ( skinMatrix * ( bindMatrix * vec4( shell, 0.0 ) ) ) ).xyz;
+	#endif
+		vShell = ( modelViewMatrix * vec4( shell, 0.0 ) ).xyz;
 	}`);
 	}
 	if (eyes) {
@@ -529,7 +542,7 @@ export function enhanceCharacterMaterial(
 	if (phys.isMeshPhysicalMaterial) {
 		// The exported sheen is pure white at full strength, which paints every suit pale grey.
 		if (kind === "fabric") {
-			phys.sheenColor.copy(tint).lerp(new THREE.Color(0.5, 0.5, 0.5), 0.35).multiplyScalar(0.42);
+			phys.sheenColor.copy(tint).lerp(new THREE.Color(0.5, 0.5, 0.5), 0.35).multiplyScalar(0.2);
 			phys.sheenRoughness = 0.42;
 			phys.specularIntensity = 0.45;
 		} else {
@@ -567,5 +580,5 @@ export function enhanceCharacterMaterial(
 		shader.fragmentShader = fragment;
 		shader.vertexShader = vertex;
 	};
-	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-3`;
+	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-4`;
 }

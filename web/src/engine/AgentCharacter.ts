@@ -417,7 +417,8 @@ function addModelSpaceOffset(bone: THREE.Bone, modelQuat: THREE.Quaternion, offs
 	parent.getWorldQuaternion(_tmpParentQuat);
 	_tmpOffset.copy(modelQuat).multiply(offsetModel).multiply(_tmpInv.copy(modelQuat).invert());
 	_tmpLocal.copy(_tmpParentQuat).invert().multiply(_tmpOffset).multiply(_tmpParentQuat);
-	bone.quaternion.premultiply(_tmpLocal);
+	// The stature scale is not uniform, so world quaternions are not exactly unit length.
+	bone.quaternion.premultiply(_tmpLocal).normalize();
 	bone.updateWorldMatrix(false, true);
 }
 const _tmpParentQuat = new THREE.Quaternion();
