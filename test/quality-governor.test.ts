@@ -27,7 +27,7 @@ describe("QualityGovernor", () => {
 
 	it("drops effects one at a time on a weak machine until it holds 60 frames", () => {
 		const g = new QualityGovernor();
-		const path = play(g, 40, 1000 / 60, (s) => [45, 38, 30, 24, 15, 12][s]!);
+		const path = play(g, 60, 1000 / 60, (s) => [45, 38, 30, 24, 15, 12][s]!);
 		expect(path.slice(0, 4)).toEqual([1, 2, 3, 4]);
 		expect(g.step).toBe(4);
 	});
@@ -36,6 +36,17 @@ describe("QualityGovernor", () => {
 		const g = new QualityGovernor();
 		const path = play(g, 50, 1, () => 30);
 		expect(path).toEqual([1, 2, 3, 4, 5, 1]);
+	});
+
+	it("sees a missed refresh in every third frame of a fast display", () => {
+		const g = new QualityGovernor();
+		for (let i = 0; i < 300; i++) g.sample(g.step >= 3 || i % 3 ? 10 : 20);
+		expect(g.step).toBeGreaterThanOrEqual(3);
+	});
+
+	it("does not change the look while the player runs", () => {
+		const g = new QualityGovernor(3);
+		for (let i = 0; i < 12_000; i++) expect(g.sample(10, false)).toBeNull();
 	});
 
 	it("ignores the gap of a hidden tab", () => {

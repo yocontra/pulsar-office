@@ -34,9 +34,11 @@ export class QualityGovernor {
 	/** The shortest steady frame seen: the refresh interval of the display. */
 	private best = Infinity;
 	private calmMs = 0;
-	private upWaitMs = 8000;
+	private upWaitMs = 25_000;
+	/** Windows in a row that were too slow. */
+	private late = 0;
 	private downWaitMs = 0;
-	private trial: { from: number; median: number } | null = null;
+	private trial: { from: number; pace: number } | null = null;
 
 	/** Call once per drawn frame with the real time since the last one. Returns the new bits when they change. */
 	sample(ms: number, still = true): number | null {
@@ -51,11 +53,13 @@ export class QualityGovernor {
 		this.times.push(ms);
 		if (this.times.length < WINDOW) return null;
 		const sorted = this.times.splice(0).sort((a, b) => a - b);
-		const median = sorted[WINDOW >> 1]!, slow = sorted[Math.floor(WINDOW * 0.9)]!, span = median * WINDOW;
+		const slow = sorted[Math.floor(WINDOW * 0.9)]!;
+		// The mean, not the median: on a 100 Hz display 10, 10, 20 ms has a good median and looks choppy. Two single stalls do not count.
+		const pace = sorted.slice(0, WINDOW - 2).reduce((a, b) => a + b, 0) / (WINDOW - 2), span = pace * WINDOW;
 		this.best = Math.min(this.best, sorted[Math.floor(WINDOW * 0.2)]!);
 		// On a fast display the player sees the difference between 100 and 60 frames, so the goal follows its refresh rate.
-		const goal = Math.min(GOOD_MS, Math.max(this.best * 1.3, 9.2));
-		const steady = slow <= Math.max(this.best * 1.25, 1000 / 144) && median <= goal;
+		const goal = Math.min(GOOD_MS, Math.max(this.best * 1.12, 8));
+		const steady = slow <= Math.max(this.best * 1.25, 1000 / 144) && pace <= goal;
 
 		const trial = this.trial;
 		if (trial && this.step < trial.from) {
@@ -69,21 +73,23 @@ export class QualityGovernor {
 		}
 		if (steady) {
 			this.trial = null;
+			this.late = 0;
 			this.calmMs += span;
 			// A change of effects can cost one long frame. Nobody should feel that while they run.
 			if (still && this.step > 0 && this.calmMs >= this.upWaitMs) {
 				this.calmMs = 0;
-				this.trial = { from: this.step, median };
+				this.trial = { from: this.step, pace };
 				return this.go(this.step - 1);
 			}
 			return null;
 		}
 		this.calmMs = 0;
-		if (median <= goal) { this.trial = null; return null; }
-		if (this.downWaitMs > 0) return null;
+		if (pace <= goal) { this.trial = null; this.late = 0; return null; }
+		if (this.downWaitMs > 0 || ++this.late < 2) return null;
+		this.late = 0;
 		// Too slow. A frame waits for the next refresh of the display, so one step can look useless while two steps help:
 		// go on to the end, and return to the last step that helped if nothing below it does.
-		if (!this.trial || median <= this.trial.median * 0.93) this.trial = { from: this.step, median };
+		if (!this.trial || pace <= this.trial.pace * 0.93) this.trial = { from: this.step, pace };
 		if (this.step < QUALITY_STEPS.length - 1) return this.go(this.step + 1);
 		const back = this.trial.from;
 		this.trial = null;
