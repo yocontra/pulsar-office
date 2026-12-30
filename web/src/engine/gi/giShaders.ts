@@ -43,6 +43,15 @@ bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 }
 uniform highp sampler2D uGiLightCells; // offset, count of the panels near each column (indices live in uGiIndex)
 const float GI_NEAR = 7.5;
+/** Cosine at an emitter for a ray that travels along l towards it. */
+float giLightCos(float facing, vec3 l) {
+	if (facing < 1.5) return l.y;
+	if (facing < 2.5) return -l.x;
+	if (facing < 3.5) return l.x;
+	if (facing < 4.5) return -l.z;
+	if (facing < 5.5) return l.z;
+	return abs(l.z);
+}
 vec3 giAlbedo(int b) { return texelFetch(uGiBoxes, ivec2((b & 255) * 4 + 2, b >> 8), 0).rgb; }
 vec3 giEmission(int b) { return texelFetch(uGiBoxes, ivec2((b & 255) * 4 + 3, b >> 8), 0).rgb; }
 `;
@@ -61,7 +70,9 @@ vec3 giCeilingGlow(vec3 hp, float width) {
 	for (int i = 0; i < int(c.y); i++) {
 		int b = giIndexAt(int(c.x) + i);
 		ivec2 bt = ivec2((b & 255) * 4, b >> 8);
-		vec2 lo = texelFetch(uGiBoxes, bt, 0).xz, hi = texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz;
+		vec4 first = texelFetch(uGiBoxes, bt, 0);
+		if (first.w > 1.5) continue;
+		vec2 lo = first.xz, hi = texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz;
 		vec2 k = smoothstep(lo - w, lo + w, hp.xz) * (1.0 - smoothstep(hi - w, hi + w, hp.xz));
 		sum += giEmission(b) * k.x * k.y;
 	}
@@ -145,14 +156,22 @@ void main() {
 		ivec2 bt = ivec2((b & 255) * 4, b >> 8);
 		vec3 lo = texelFetch(uGiBoxes, bt, 0).xyz, hi = texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xyz;
 		if (distance((lo.xz + hi.xz) * 0.5, p.xz) > GI_NEAR) continue;
-		vec3 d = vec3(mix(lo.x, hi.x, lu.x), lo.y, mix(lo.z, hi.z, lu.y)) - p;
+		float facing = texelFetch(uGiBoxes, bt, 0).w;
+		vec3 size = hi - lo;
+		// Sample point and area on the lit face
+		vec3 q = facing < 1.5 ? vec3(mix(lo.x, hi.x, lu.x), lo.y, mix(lo.z, hi.z, lu.y))
+			: facing < 3.5 ? vec3(facing < 2.5 ? hi.x : lo.x, mix(lo.yz, hi.yz, lu))
+			: vec3(mix(lo.x, hi.x, lu.x), mix(lo.y, hi.y, lu.y), facing < 4.5 ? hi.z : facing < 5.5 ? lo.z : (p.z > hi.z ? hi.z : lo.z));
+		float area = facing < 1.5 ? size.x * size.z : facing < 3.5 ? size.y * size.z : size.x * size.y;
+		vec3 d = q - p;
 		float d2 = dot(d, d), dist = sqrt(d2);
 		vec3 l = d / dist;
 		float c = dot(l, N);
-		if (c <= 0.0 || l.y <= 0.0) continue;
+		float cl = giLightCos(facing, l);
+		if (c <= 0.0 || cl <= 0.0) continue;
 		GiHit h;
 		if (giTrace(p, l, dist - 0.002, h) && h.box != b) continue;
-		direct += e * c * l.y * (hi.x - lo.x) * (hi.z - lo.z) / max(d2, 0.03);
+		direct += e * c * cl * area / max(d2, 0.03);
 	}
 	for (int i = 0; i < uRays; i++) {
 		// R2 low-discrepancy sequence mapped to a cosine-weighted hemisphere
@@ -164,8 +183,9 @@ void main() {
 			ivec2 bt = ivec2((h.box & 255) * 4, h.box >> 8);
 			vec2 lp = (texelFetch(uGiBoxes, bt, 0).xz + texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xz) * 0.5;
 			// Panels within reach were already counted above. The rest (far panels, screens, signs) count here.
-			bool counted = h.n.y < -0.5 && texelFetch(uGiBoxes, bt, 0).w > 0.5 && distance(lp, p.xz) <= GI_NEAR;
-			if (!counted) sum += giEmission(h.box);
+			float facing = texelFetch(uGiBoxes, bt, 0).w;
+			// Small far lamps are left out: a few random hits would only draw blotches.
+			if (facing > 0.5 && facing < 1.5 && distance(lp, p.xz) > GI_NEAR && giLightCos(facing, rd) > 0.0) sum += giEmission(h.box);
 			if (uBounce) sum += giAlbedo(h.box) * giIrradiance(p + rd * h.t, h.n, h.n) * 0.31830988618;
 		}
 	}

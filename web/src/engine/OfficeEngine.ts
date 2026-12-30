@@ -90,6 +90,9 @@ export interface EngineStats {
 	agents: number;
 }
 
+/** Exposure for the traced lighting with every panel lit. */
+const BASE_EXPOSURE = 1.35;
+
 export class OfficeEngine {
 	readonly renderer: THREE.WebGLRenderer;
 	readonly scene: THREE.Scene;
@@ -194,7 +197,7 @@ export class OfficeEngine {
 		if (GlobalIllumination.supported(this.renderer)) {
 			installGiMaterials();
 			this.gi = new GlobalIllumination(this.renderer);
-			this.renderer.toneMappingExposure = 1.35;
+			this.renderer.toneMappingExposure = BASE_EXPOSURE;
 			const gi = this.gi;
 			this.power = new PowerGrid(
 				(id, level) => gi.setLight(id, level),
@@ -203,7 +206,8 @@ export class OfficeEngine {
 		}
 
 		this.scene = new THREE.Scene();
-		this.scene.background = new THREE.Color(0xd9e1dd);
+		// Nothing outside the building emits light, so a hairline gap must stay black.
+		this.scene.background = new THREE.Color(this.gi ? 0x000000 : 0xd9e1dd);
 		// Subtle clinical interior air depth haze
 		this.scene.fog = new THREE.FogExp2(0xd8e0dc, this.gi ? 0 : 0.011);
 
@@ -1057,7 +1061,7 @@ export class OfficeEngine {
 		} else {
 			this.arch?.setCeilingsVisible(true);
 			this.player.setEnabled(true);
-			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0xd9e1dd);
+			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(this.gi ? 0x000000 : 0xd9e1dd);
 			this.camera.fov = 62;
 			this.applyCameraRangeForLayout();
 			if (this.savedFirstPerson) {
@@ -1501,7 +1505,17 @@ export class OfficeEngine {
 				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
 			}
 			this.tubes?.update(dt);
-			this.power?.update(dt, this.player.pos.x, this.player.pos.z);
+			if (this.power) {
+				this.power.update(dt, this.player.pos.x, this.player.pos.z);
+				// Eyes: about four seconds to open in the dark, well under one second to close in the light.
+				const lit = this.overviewActive ? 1 : this.power.lightLevelAt(this.player.pos.x, this.player.pos.z);
+				const target = BASE_EXPOSURE / (0.13 + 0.87 * lit);
+				const now = this.renderer.toneMappingExposure;
+				const rate = target > now ? 0.75 : 5;
+				const next = now * (target / now) ** (1 - Math.exp(-dt * rate));
+				this.renderer.toneMappingExposure = next;
+				this.gi?.setUnlitLevel((BASE_EXPOSURE / next) * (0.3 + 0.7 * lit));
+			}
 
 			// Periodically route idle agents to the Coffee Room & schedule proximity-only banter
 			this.coffeeSocialTimer += dt;
@@ -1757,7 +1771,7 @@ export class OfficeEngine {
 		if (this.gi) {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
 			this.gi.setOccluders(this.collectOccluders());
-			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 6e6);
+			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
 		}
 		this.composer.render(dt);

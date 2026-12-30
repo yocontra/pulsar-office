@@ -46,6 +46,20 @@ export class PowerGrid {
 		this.emit = emit;
 	}
 
+	/** Share of working light around a point, 0 to 1. Drives eye adaptation. */
+	lightLevelAt(x: number, z: number): number {
+		let sum = 0;
+		let max = 0;
+		for (const t of this.tubes.values()) {
+			const d2 = (t.panel.x - x) ** 2 + (t.panel.z - z) ** 2;
+			if (d2 > 64) continue;
+			const w = 1 / (1.5 + d2);
+			sum += t.level * w;
+			max += w;
+		}
+		return max > 0 ? sum / max : 1;
+	}
+
 	get isPowered(): boolean {
 		return this.powered;
 	}

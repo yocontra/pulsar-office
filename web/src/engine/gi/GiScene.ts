@@ -10,9 +10,12 @@ export interface GiBox {
 	/** Emitted radiance. Boxes with a lightId can change at runtime. */
 	emit?: Rgb;
 	lightId?: string;
-	/** Downward ceiling panel: sampled directly by the baker. */
-	panel?: boolean;
+	/** Which way the emitter shines. Every emitter with a facing is sampled directly by the baker. */
+	facing?: GiFacing;
 }
+
+/** -Y ceiling panel, single-sided wall lamps and screens, or a blade sign lit on both Z faces. */
+export type GiFacing = "-y" | "+x" | "-x" | "+z" | "-z" | "zz";
 
 export interface GiZone {
 	id: string;
@@ -95,7 +98,7 @@ export function buildGiScene(layout: FloorLayout): GiScene {
 				const halfZ = sz * 0.43;
 				const lightId = `${id}/${ix}-${iz}`;
 				panels.push({ lightId, zoneId: id, x, y: ceilingY, z, halfX, halfZ, radiance });
-				box(x - halfX, ceilingY, z - halfZ, x + halfX, ceilingY + 0.02, z + halfZ, GI_ALBEDO.white, { emit: radiance, lightId, panel: true });
+				box(x - halfX, ceilingY, z - halfZ, x + halfX, ceilingY + 0.02, z + halfZ, GI_ALBEDO.white, { emit: radiance, lightId, facing: "-y" });
 			}
 		}
 	};
@@ -151,15 +154,17 @@ export function buildGiScene(layout: FloorLayout): GiScene {
 		const hx = Math.abs(fz) * 0.15 + 0.006;
 		const hz = Math.abs(fx) * 0.15 + 0.006;
 		box(px - hx, DESK_HEIGHT + 0.13, pz - hz, px + hx, DESK_HEIGHT + 0.34, pz + hz, [0.05, 0.05, 0.05], {
-			emit: d.agentId ? [0.12, 0.62, 0.42] : [0.02, 0.1, 0.07],
+			emit: d.agentId ? [0.4, 1.5, 1.05] : [0.05, 0.24, 0.17],
 			lightId: `crt/${d.key}`,
+			facing: Math.abs(fx) > Math.abs(fz) ? (fx * toSeat > 0 ? "+x" : "-x") : fz * toSeat > 0 ? "+z" : "-z",
 		});
 	}
 	for (const r of layout.rooms) {
 		const s = r.door.signPos;
-		box(s.x - 0.02, s.y - 0.13, s.z - 0.3, s.x + 0.02, s.y + 0.13, s.z + 0.3, [0.1, 0.1, 0.1], {
+		box(s.x - 0.3, s.y - 0.13, s.z - 0.02, s.x + 0.3, s.y + 0.13, s.z + 0.02, [0.1, 0.1, 0.1], {
 			emit: r.hasAlert ? [2.4, 0.08, 0.1] : [0.1, 0.8, 0.35],
 			lightId: `sign/${r.id}`,
+			facing: "zz",
 		});
 	}
 
@@ -168,11 +173,17 @@ export function buildGiScene(layout: FloorLayout): GiScene {
 	const c = layout.corridor;
 	for (let i = 0, z = c.maxZ - 2.2; z > c.minZ + 1; z -= 5.5, i++) {
 		const x = i % 2 ? c.minX + 0.03 : c.maxX - 0.03;
-		box(x - 0.03, 2.3, z - 0.2, x + 0.03, 2.38, z + 0.2, GI_ALBEDO.white, { emit: red, lightId: `emergency/c${i}` });
+		box(x - 0.03, 2.3, z - 0.2, x + 0.03, 2.38, z + 0.2, GI_ALBEDO.white, { emit: red, lightId: `emergency/c${i}`, facing: i % 2 ? "+x" : "-x" });
+	}
+	// One lamp above the inside of each room door.
+	for (const r of layout.rooms) {
+		const west = r.side === "west";
+		const x = west ? r.maxX - 0.03 : r.minX + 0.03;
+		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: red, lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
 	}
 	for (const s of [-1, 1]) {
 		const x = s < 0 ? layout.lobby.minX + 0.03 : layout.lobby.maxX - 0.03;
-		box(x - 0.03, 2.5, 2.4, x + 0.03, 2.58, 2.9, GI_ALBEDO.white, { emit: red, lightId: `emergency/l${s}` });
+		box(x - 0.03, 2.5, 2.4, x + 0.03, 2.58, 2.9, GI_ALBEDO.white, { emit: red, lightId: `emergency/l${s}`, facing: s < 0 ? "+x" : "-x" });
 	}
 
 	return {

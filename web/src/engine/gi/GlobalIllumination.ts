@@ -3,9 +3,11 @@ import type { GiScene, Rgb } from "./GiScene.ts";
 import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;
+/** Facing codes read by giLightCos() in giShaders.ts. */
+const FACING = { "-y": 1, "+x": 2, "-x": 3, "+z": 4, "-z": 5, zz: 6 } as const;
 /** Bounce rays per texel in one batch, and the average total with the shadow rays to nearby panels. */
 const RAYS = 8;
-const RAYS_COST = 26;
+const RAYS_COST = 30;
 const MAX_TEXELS = 5_200_000;
 const BOX_ROW = 256;
 const INDEX_ROW = 1024;
@@ -27,6 +29,8 @@ const shared = {
 	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
 	uGiOcc: { value: Array.from({ length: 48 }, () => new THREE.Vector4()) },
 	uGiOccCount: { value: 0 },
+	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
+	uGiUnlit: { value: 1 },
 	/** Camera-to-world of the main camera, so the first-person overlay scene samples the right spot too. */
 	uGiCamWorld: { value: new THREE.Matrix4() },
 };
@@ -126,7 +130,7 @@ export class GlobalIllumination {
 		});
 		// Panels that can light each column, sorted by nothing: the shader applies the exact radius.
 		const lightCells = new Float32Array(cw * cd * 2);
-		const panelIdx = boxes.flatMap((b, i) => (b.panel ? [i] : []));
+		const panelIdx = boxes.flatMap((b, i) => (b.facing ? [i] : []));
 		for (let z = 0; z < cd; z++) {
 			for (let x = 0; x < cw; x++) {
 				const start = flat.length;
@@ -148,7 +152,7 @@ export class GlobalIllumination {
 			const o = i * 16;
 			data.set(b.min, o);
 			data.set(b.max, o + 4);
-			data[o + 3] = b.panel ? 1 : 0;
+			data[o + 3] = b.facing ? FACING[b.facing] : 0;
 			data.set(b.albedo, o + 8);
 			if (b.emit) data.set(b.emit, o + 12);
 			if (b.emit && b.lightId) {
@@ -224,6 +228,10 @@ export class GlobalIllumination {
 
 	getLightLevel(lightId: string): number {
 		return this.levels.get(lightId) ?? 1;
+	}
+
+	setUnlitLevel(level: number): void {
+		shared.uGiUnlit.value = level;
 	}
 
 	/** Bodies that block light this frame: x, y, z, radius per sphere. */
@@ -410,6 +418,15 @@ export function installGiMaterials(): void {
 			own.set(this, fn);
 		},
 	});
+	// Unlit materials have no light to lose in a blackout, so they follow one shared level.
+	for (const cls of [THREE.MeshBasicMaterial, THREE.SpriteMaterial]) {
+		cls.prototype.onBeforeCompile = function (shader) {
+			shader.uniforms.uGiUnlit = shared.uGiUnlit;
+			shader.fragmentShader = shader.fragmentShader
+				.replace("#include <common>", "#include <common>\nuniform float uGiUnlit;")
+				.replace("#include <opaque_fragment>", "#include <opaque_fragment>\ngl_FragColor.rgb *= uGiUnlit;");
+		};
+	}
 	proto.customProgramCacheKey = function (this: THREE.Material) {
 		return `gi${this.userData?.giEmitter ? "E" : ""}|${own.get(this)?.toString() ?? ""}`;
 	};
