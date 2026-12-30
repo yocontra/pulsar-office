@@ -404,14 +404,15 @@ export function installGiMaterials(): void {
 		configurable: true,
 		get(this: THREE.Material): CompileFn {
 			const user = own.get(this);
-			const emitter = Boolean(this.userData?.giEmitter);
 			return (shader, renderer) => {
 				user?.call(this, shader, renderer);
+				// A material that chains an earlier hook arrives here twice.
+				if (shader.fragmentShader.includes("uGiCamWorld")) return;
 				Object.assign(shader.uniforms, shared);
 				shader.fragmentShader = shader.fragmentShader
 					.replace("#include <common>", `#include <common>\n${PARS}`)
 					.replace("#include <lights_fragment_maps>", `#include <lights_fragment_maps>\n${LIGHT}`);
-				if (emitter) shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${EMITTER}`);
+				if (this.userData?.giEmitter) shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${EMITTER}`);
 			};
 		},
 		set(this: THREE.Material, fn: CompileFn) {

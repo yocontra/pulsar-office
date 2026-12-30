@@ -63,53 +63,45 @@ const WARM: Rgb = [1.0, 0.9, 0.74];
 const scale = (c: Rgb, k: number): Rgb => [c[0] * k, c[1] * k, c[2] * k];
 
 /** Turns the floor layout into the exact boxes and light panels that the renderer draws. */
-export function buildGiScene(layout: FloorLayout): GiScene {
+/** A luminous ceiling lens as the architecture really built it (world space, w along x, d along z). */
+export interface LightLens { x: number; y: number; z: number; w: number; d: number }
+
+export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]): GiScene {
 	const boxes: GiBox[] = [];
 	const zones: GiZone[] = [];
 	const panels: GiPanel[] = [];
 	const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, albedo: Rgb, extra: Partial<GiBox> = {}) =>
 		boxes.push({ min: [x0, y0, z0], max: [x1, y1, z1], albedo, ...extra });
 
-	/** Same grid maths as buildCeilingGrid in Architecture.ts: light and visible panel must coincide. */
+	/** Every lens inside the zone becomes a light, so the light and the visible lens always coincide. */
 	const zone = (
 		id: string,
 		r: { minX: number; maxX: number; minZ: number; maxZ: number },
 		ceilingY: number,
 		floor: Rgb,
-		cellX: number,
-		cellZ: number,
-		every: number,
 		radiance: Rgb,
 	) => {
 		zones.push({ id, minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ, ceilingY });
 		box(r.minX, -0.2, r.minZ, r.maxX, 0, r.maxZ, floor);
 		box(r.minX, ceilingY + 0.02, r.minZ, r.maxX, ceilingY + 0.2, r.maxZ, GI_ALBEDO.ceiling);
-		const w = r.maxX - r.minX;
-		const d = r.maxZ - r.minZ;
-		const nx = Math.max(1, Math.round(w / cellX));
-		const nz = Math.max(1, Math.round(d / cellZ));
-		const sx = w / nx;
-		const sz = d / nz;
-		for (let ix = 0; ix < nx; ix += every) {
-			for (let iz = 0; iz < nz; iz += every) {
-				const x = r.minX + (ix + 0.5) * sx;
-				const z = r.minZ + (iz + 0.5) * sz;
-				const halfX = sx * 0.43;
-				const halfZ = sz * 0.43;
-				const lightId = `${id}/${ix}-${iz}`;
-				panels.push({ lightId, zoneId: id, x, y: ceilingY, z, halfX, halfZ, radiance });
-				box(x - halfX, ceilingY, z - halfZ, x + halfX, ceilingY + 0.02, z + halfZ, GI_ALBEDO.white, { emit: radiance, lightId, facing: "-y" });
-			}
+		for (const l of lenses) {
+			if (l.x < r.minX || l.x > r.maxX || l.z < r.minZ || l.z > r.maxZ) continue;
+			const halfX = l.w / 2;
+			const halfZ = l.d / 2;
+			// Position in the name keeps a broken lamp broken when the floor is rebuilt.
+			const lightId = `${id}/${Math.round((l.x - r.minX) * 10)}-${Math.round((l.z - r.minZ) * 10)}`;
+			panels.push({ lightId, zoneId: id, x: l.x, y: l.y, z: l.z, halfX, halfZ, radiance });
+			box(l.x - halfX, l.y, l.z - halfZ, l.x + halfX, ceilingY + 0.02, l.z + halfZ, GI_ALBEDO.white, { emit: radiance, lightId, facing: "-y" });
 		}
 	};
 
-	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, 1.6, 1.6, 2, scale(COOL, 3.6));
-	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, 1.5, 2.2, 1, scale(COOL, 1.5));
-	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, 1.5, 1.5, 2, scale(COOL, 4.2));
-	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, 1.5, 1.5, 2, scale(WARM, 3.4));
-	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, 1.5, 1.5, 2, scale(WARM, 3.6));
-	layout.conferenceRooms.forEach((c, i) => zone(`conf-${i}`, c, c.ceilingY, GI_ALBEDO.carpetGreen, 1.6, 1.6, 2, scale(COOL, 3.8)));
-	zone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, GI_ALBEDO.stone, 1.6, 1.6, 2, scale(WARM, 3.4));
+	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, scale(COOL, 3.6));
+	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 1.5));
+	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, scale(COOL, 4.2));
+	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, scale(WARM, 3.4));
+	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, scale(WARM, 3.6));
+	layout.conferenceRooms.forEach((c, i) => zone(`conf-${i}`, c, c.ceilingY, GI_ALBEDO.carpetGreen, scale(COOL, 3.8)));
+	zone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, GI_ALBEDO.stone, scale(WARM, 3.4));
 
 	const b = layout.bounds;
 	// Slab under everything, so doorway thresholds are not holes.

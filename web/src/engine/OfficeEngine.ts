@@ -43,8 +43,10 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
-import { buildGiScene } from "./gi/GiScene.ts";
+import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
+import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
+import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
@@ -90,6 +92,11 @@ export interface EngineStats {
 	agents: number;
 }
 
+const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "metal">> = {
+	mug: "ceramic", shard: "ceramic", paper: "paper", bin: "metal", stool: "metal", stapler: "metal", casing: "metal",
+};
+const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
+
 /** Exposure for the traced lighting with every panel lit. */
 const BASE_EXPOSURE = 1.35;
 
@@ -113,6 +120,11 @@ export class OfficeEngine {
 	private gi: GlobalIllumination | null = null;
 	private giWarmup = 0;
 	private power: PowerGrid | null = null;
+	private dressing: SetDressing | null = null;
+	private props: PropPhysics | null = null;
+	/** Melee strokes on their way: the hit is resolved when the bat arrives, not at the click. */
+	private strokes: Array<{ left: number; land: () => void }> = [];
+	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
 	private readonly tmpSkyColor = new THREE.Color();
 	private keyLight: THREE.DirectionalLight | null = null;
@@ -201,7 +213,7 @@ export class OfficeEngine {
 			const gi = this.gi;
 			this.power = new PowerGrid(
 				(id, level) => gi.setLight(id, level),
-				(e) => this.callbacks.onPowerEvent?.(e.type),
+				(e) => this.onPowerEvent(e),
 			);
 		}
 
@@ -642,6 +654,12 @@ export class OfficeEngine {
 			this.scene.remove(this.tubes.group);
 			this.tubes.dispose();
 		}
+		const propState = this.props?.exportState();
+		for (const part of [this.dressing, this.props]) {
+			if (!part) continue;
+			this.scene.remove(part.group);
+			part.dispose();
+		}
 		if (this.peerSystem) {
 			this.scene.remove(this.peerSystem.group);
 			this.peerSystem.dispose();
@@ -658,10 +676,18 @@ export class OfficeEngine {
 
 		const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
 		this.arch = buildArchitecture(layout, this.assets, maxAniso);
+		this.scene.add(this.arch.group);
+
+		this.dressing = buildSetDressing(layout, this.assets, maxAniso, new Map(agents.map((a) => [a.id, a.name])));
+		layout.colliders.push(...this.dressing.colliders);
+		this.props = buildPropPhysics(layout, this.assets, this.dressing.atlas, this.dressing.plan);
+		if (propState) this.props.restoreState(propState);
+		this.props.onImpact = (e) => this.audio.playImpact(e.pos, e.speed, propSound(e));
+		this.scene.add(this.dressing.group, this.props.group);
 		if (this.overviewActive) {
 			this.arch.setCeilingsVisible(false);
+			this.dressing.ceiling.visible = false;
 		}
-		this.scene.add(this.arch.group);
 
 		// Fit static key light shadow frustum once around the whole architectural floor
 		if (this.keyLight) {
@@ -696,7 +722,7 @@ export class OfficeEngine {
 					m.color.setHex(0x222222);
 				}
 			});
-			const traced = buildGiScene(layout);
+			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[]);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
 			this.giWarmup = 40;
@@ -1054,12 +1080,14 @@ export class OfficeEngine {
 				pitch: this.player.pitch,
 			};
 			this.arch?.setCeilingsVisible(false);
+			if (this.dressing) this.dressing.ceiling.visible = false;
 			this.player.setEnabled(false);
 			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(0x111d1b);
 			this.camera.fov = 44;
 			this.applyCameraRangeForLayout();
 		} else {
 			this.arch?.setCeilingsVisible(true);
+			if (this.dressing) this.dressing.ceiling.visible = true;
 			this.player.setEnabled(true);
 			if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(this.gi ? 0x000000 : 0xd9e1dd);
 			this.camera.fov = 62;
@@ -1218,6 +1246,27 @@ export class OfficeEngine {
 		else if (eq === "bat") this.player.addCameraKick(heavy ? 0.048 : 0.028, heavy ? -0.088 : -0.055);
 		else this.player.addCameraKick(0.022, (Math.random() - 0.5) * 0.026);
 
+		const wait = this.weapons.timeToContact();
+		if (wait > 0) this.strokes.push({ left: wait, land: () => this.landHit(eq, heavy, onCombatHit) });
+		else this.landHit(eq, heavy, onCombatHit);
+		return true;
+	}
+
+	/** Finds what the shot or stroke meets at this moment, and makes the world react. */
+	private landHit(
+		eq: WeaponKind,
+		heavy: boolean,
+		onCombatHit?: (ev: {
+			agentId: string;
+			weapon: WeaponKind;
+			hp: number;
+			knockedDown: boolean;
+			headshot: boolean;
+			ko: boolean;
+			heavy?: boolean;
+		}) => void,
+	): void {
+		if (!this.layout) return;
 		// Full-body vertical capsule ray hit detection (works standing, seated, or knocked down!)
 		const maxDist = eq === "gun" ? 24.0 : eq === "bat" ? (heavy ? 3.9 : 3.6) : 3.4;
 		const rayRadius = eq === "gun" ? (this.weapons.isAiming() ? 0.34 : 0.42) : eq === "bat" ? (heavy ? 0.78 : 0.68) : 0.58;
@@ -1266,6 +1315,9 @@ export class OfficeEngine {
 			}
 		}
 
+		// Impulse in N s: an 8 g bullet at 350 m/s, a 0.9 kg bat at 12 m/s, a saw stroke.
+		const reach = bestHitPos ? bestDist : eq === "gun" ? 40 : eq === "bat" ? 1.7 : 1.3;
+		this.props?.applyImpulseRay(origin, fwd, reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
 		if (eq === "gun" && !bestHitPos) {
 			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
 			if (lamp) this.weapons.spawnImpactSparks(new THREE.Vector3(lamp.x, lamp.y - 0.05, lamp.z), true);
@@ -1299,7 +1351,6 @@ export class OfficeEngine {
 				});
 			}
 		}
-		return true;
 	}
 
 	triggerDeliverFolder(agentId: string, snapMidway?: number): void {
@@ -1334,6 +1385,14 @@ export class OfficeEngine {
 		if (subHead) return subHead;
 		const slot = this.layout?.desksByAgent.get(agentId);
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
+	}
+
+	private onPowerEvent(e: PowerEvent): void {
+		if (e.type === "tube-fail") this.audio.playLightFail(e);
+		else if (e.type === "relay") this.audio.playRelayClunk(e);
+		else if (e.type === "power-down") this.audio.playPowerDown();
+		else this.audio.playPowerUp();
+		this.callbacks.onPowerEvent?.(e.type);
 	}
 
 	/** Distance along a ray to the first wall, so that nobody shoots a lamp in the next room. */
@@ -1452,6 +1511,19 @@ export class OfficeEngine {
 				verticalVel: this.overviewActive ? 0 : this.player.getVerticalVel(),
 				isSprinting: !this.overviewActive && this.player.isSprinting,
 			});
+			for (const s of this.strokes) s.left -= dt;
+			const landed = this.strokes.filter((s) => s.left <= 0);
+			this.strokes = this.strokes.filter((s) => s.left > 0);
+			for (const s of landed) s.land();
+			this.dressing?.update(dt);
+			if (this.props && dt > 0) {
+				const p = this.player.pos;
+				const v = this.lastPropPlayerPos.sub(p).multiplyScalar(-1 / dt);
+				// A jump of the camera (teleport) is not a push.
+				if (v.lengthSq() > 100) v.set(0, 0, 0);
+				this.props.update(dt, p, v);
+				this.lastPropPlayerPos.copy(p);
+			}
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
 			this.arch?.update(dt, elapsed, this.player.pos, this.layout.rooms);
 			this.workstations?.update(dt, elapsed, this.agentsById, this.player.pos);
@@ -1794,6 +1866,8 @@ export class OfficeEngine {
 		this.workstations?.dispose();
 		this.characters?.dispose();
 		this.tubes?.dispose();
+		this.dressing?.dispose();
+		this.props?.dispose();
 		this.peerSystem?.dispose();
 		this.weapons.dispose();
 		this.gi?.dispose();
