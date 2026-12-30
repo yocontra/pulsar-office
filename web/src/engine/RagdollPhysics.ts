@@ -430,14 +430,25 @@ export function applyRagdollImpulse(
 
 function push(rd: RagdollInstance, { dir, kind, zone }: Push): void {
 	const bodies = rd.bodies!, R = world!.R;
-	if (rd.settled) for (const b of bodies) b.setBodyType(R.RigidBodyType.Dynamic, true);
+	if (rd.settled) for (const b of bodies) {
+		b.setBodyType(R.RigidBodyType.Dynamic, true);
+		// A fixed body has no mass until the next step, and a push would do nothing.
+		b.recomputeMassPropertiesFromColliders();
+	}
 	rd.settled = false;
 	rd.still = 0;
-	rd.lean.copy(dir);
+	// A leg that is swept away drops the body to the other side. A chair that leaves takes the seat away, so the body slides off the other way.
+	rd.lean.copy(dir).multiplyScalar(zone === "lLeg" || zone === "rLeg" ? -1 : 1);
+	for (const c of rd.chairs) {
+		if (!((world!.chairs.get(c)?.kick ?? 0) > 0)) continue;
+		rd.lean.multiplyScalar(0.4).addScaledVector(_v.set(c.vx, 0, c.vz).normalize(), -0.6);
+	}
+	// A blow on somebody who lies there comes from above with the full arms.
+	const lying = rd.pos[INDEX.chest]!.y < 0.35 ? 1.6 : 1;
 	for (const [name, place, share] of HIT_SHARE[zone]) {
 		const i = INDEX[name];
 		// A light part such as the head must not leave the body: 4 m/s is the limit for a push.
-		const j = Math.min(4 * PARTS[i]!.mass, MOMENTUM[kind] * share);
+		const j = Math.min(4 * PARTS[i]!.mass, MOMENTUM[kind] * share * lying);
 		bodies[i]!.applyImpulseAtPoint(_v.copy(dir).multiplyScalar(j), rd.pos[INDEX[place]]!, true);
 	}
 	// The knees of a standing person give way, one before the other, and the weight follows them down.
@@ -494,7 +505,7 @@ function stepWorld(wd: World): void {
 		// The legs give way in a quarter of a second, not at once: the body tips over them in the direction of the push.
 		if (d.elapsed < 2.4) d.setTone!(1 + 7 * Math.exp(-d.elapsed / 0.22) + 3 * THREE.MathUtils.smoothstep(d.elapsed, 1, 2.2));
 		// Without balance a body does not stop on its knees or in a chair.
-		if (d.elapsed < 1.3) for (const [i, high, a] of LEAN) if (d.pos[i]!.y > high) d.bodies![i]!.applyImpulse(_v.copy(d.lean).multiplyScalar(PARTS[i]!.mass * a * STEP), true);
+		if (d.elapsed < 2.6) for (const [i, high, a] of LEAN) if (d.pos[i]!.y > (d.elapsed < 1.3 ? high : 0.32)) d.bodies![i]!.applyImpulse(_v.copy(d.lean).multiplyScalar(PARTS[i]!.mass * a * STEP), true);
 		for (let i = 0; i < PARTS.length; i++) { d.prevPos[i]!.copy(d.pos[i]!); d.prevQuat[i]!.copy(d.quat[i]!); }
 		return [0, 2, 3].map((i) => d.bodies![i]!.linvel().y);
 	});

@@ -1,7 +1,7 @@
 /**
  * Pictures of people who were knocked down, from four sides, for a check of the ragdoll by eye.
  *   bun scripts/capture-falls.ts --web dist/web --out <dir> [--people 8] [--first 0]
- * Row 1: the fall from the chair. Row 2: the body at rest from four sides. Row 3: the way up.
+ * Row 1: the fall from the chair (or from the feet). Row 2: the body at rest from four sides. Row 3: the way up.
  * Row 4: a second fall while the person walks or stands. Row 5: that body at rest from four sides.
  */
 import { mkdir, rm } from "node:fs/promises";
@@ -39,7 +39,7 @@ try {
 		await pump(frames);
 		await page.screenshot({ path: file, type: "jpeg", quality: 90 });
 	};
-	const ids: string[] = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getAgentPositions().filter((p: any) => p.locomotion === "seated").map((p: any) => p.agentId));
+	const ids: string[] = await page.evaluate(() => (window as any).__PULSAR_OFFICE_DEBUG__.getAgentPositions().map((p: any) => p.agentId));
 	for (const [n, id] of ids.slice(first, first + people).entries()) {
 		const files: string[] = [], dir = join(OUT, id.replace(/\W/g, "_"));
 		await rm(dir, { recursive: true, force: true });

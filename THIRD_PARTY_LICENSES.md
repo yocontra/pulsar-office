@@ -45,3 +45,6 @@ The first-person hand in `dist/web/models/fp-hands.glb` is derived from the base
 
 ## Three.js Draco Decoder (Apache 2.0)
 The local Draco WebAssembly decoder files (`dist/web/draco/`) come from `three/examples/jsm/libs/draco` (Google Draco, Apache License 2.0).
+
+## Rapier (Apache 2.0)
+The physics of people who fall (`dist/web/assets/rapier-*.js`) is [Rapier](https://rapier.rs/) by Dimforge, from the package [`@dimforge/rapier3d-compat`](https://github.com/dimforge/rapier.js), Apache License 2.0.

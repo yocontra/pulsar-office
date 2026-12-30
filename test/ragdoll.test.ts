@@ -147,7 +147,8 @@ describe("a struck person", () => {
 				sound(r);
 				expect(r.jump).toBeLessThan(0.1);
 				expect(r.high).toBeLessThan(0.06);
-				expect(r.speed).toBeLessThan(3.5);
+				// A walking person already has 1.3 m/s.
+				expect(r.speed).toBeLessThan(clip === "WalkCarryFolder" ? 4.3 : 3.5);
 				expect(r.travel).toBeLessThan(1.6);
 				expect(r.end.Pelvis!.y).toBeLessThan(0.4);
 			}
@@ -174,7 +175,8 @@ describe("a struck person", () => {
 		applyRagdollImpulse(r.rd, new THREE.Vector3(1, 0, 0), "bat-heavy", "chest");
 		for (let f = 0; f < 240 && !r.rd.settled; f++) { stepRagdoll(r.rd, 1 / 60, null); applyRagdollToSkeleton(r.rd, r.body.root, r.body.bones); }
 		expect(r.rd.settled).toBe(true);
-		expect(place(r.body, "Spine2").distanceTo(before)).toBeGreaterThan(0.03);
+		expect(place(r.body, "Spine2").distanceTo(before)).toBeGreaterThan(0.05);
+		expect(place(r.body, "Spine2").distanceTo(before)).toBeLessThan(0.8);
 		disposeRagdoll(r.rd);
 	});
 
