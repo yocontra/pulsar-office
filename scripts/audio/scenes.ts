@@ -53,12 +53,13 @@ const at = (events: Array<[number, () => void]>): Step => { let i = 0; return (t
 const both = (...s: Step[]): Step => (t, dt) => s.forEach((f) => f(t, dt));
 
 export const scenes: Record<string, Scene> = {
-	/** The same six steps and one mug in each room: is each room different? */
+	/** The same steps, one wood hit and one mug in each room, without beds so that the decay can be measured. */
 	...Object.fromEntries((["lobby", "corridor", "wing", "coffee", "boss", "weapons", "conf"] as const).map((k): [string, Scene] => [`room-${k}`, {
-		seconds: 6,
+		seconds: 7.5,
 		setup(a, l) {
+			(a as unknown as { mix: { beds: GainNode } }).mix.beds.disconnect();
 			const box = { lobby: { minX: -4, maxX: 4, minZ: 0, maxZ: 5 }, corridor: { ...l.corridor }, wing: l.rooms[0]!, coffee: l.coffeeRoom, boss: l.bossOffice, weapons: l.weaponsRoom, conf: l.conferenceRoom }[k], c = mid(box);
-			return both(walker(a, l, [[c[0], c[1] + 1.5], [c[0], c[1] - 1.6]], 1.6, 1), at([[4, () => a.playImpact({ x: c[0] + 0.6, y: 0.1, z: c[1] - 3 }, 4, "ceramic")]]));
+			return both(walker(a, l, [[c[0], c[1] + 1.5], [c[0], c[1] - 1.6]], 1.6, 1), at((["wood", "ceramic"] as const).map((m, i): [number, () => void] => [4 + i * 1.8, () => a.playImpact({ x: c[0] + 0.6, y: 0.1, z: c[1] - 3 }, 4, m)])));
 		},
 	}])),
 	/** Beds only. */
@@ -72,7 +73,7 @@ export const scenes: Record<string, Scene> = {
 			const orig = a.updateListener.bind(a); a.updateListener = (p, f, u) => { me = p; orig(p, f, u); };
 			const boss = { x: seats[0]!.x, y: 1.25, z: seats[0]!.z };
 			return both(
-				walker(a, l, [[2.2, 3], [2.2, -3], [0, -5.5], [0, d.z], [d.x - d.normalX * 2, d.z], [c[0] + 1.2, c[1] + 1.8]], 3.4, 1),
+				walker(a, l, [[2.2, 3], [2.2, -3], [0, -5.5], [0, d.z], [d.x - r.door.normalX * 2, d.z], [c[0] + 1.2, c[1] + 1.8]], 3.4, 1),
 				typists(a, l, () => me, seats),
 				at([[14, () => void a.playPcmBuffer("t0", boss, speech(7), 24000)], [24, () => void a.playPcmBuffer("t0", boss, speech(8), 24000)]]),
 			);
@@ -83,7 +84,7 @@ export const scenes: Record<string, Scene> = {
 		seconds: 14,
 		setup(a, l) {
 			const r = l.rooms[0]!, d = r.door.pos, c = mid(r), p = { x: c[0], y: 1.3, z: c[1] };
-			return both(walker(a, l, [[0, d.z + 8], [0, d.z], [d.x - d.normalX * 3, d.z]], 1.3, 1), at([[0.05, () => void a.playPcmBuffer("v", p, speech(13), 24000)]]), () => a.updateAgentPosition("v", p));
+			return both(walker(a, l, [[0, d.z + 8], [0, d.z], [d.x - r.door.normalX * 3, d.z]], 1.3, 1), at([[0.05, () => void a.playPcmBuffer("v", p, speech(13), 24000)]]), () => a.updateAgentPosition("v", p));
 		},
 	},
 	/** Power fails and comes back. */

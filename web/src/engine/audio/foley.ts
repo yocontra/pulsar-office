@@ -9,7 +9,7 @@ export interface FoleyShot { gain: number; delay?: number; rate?: number; pan?: 
 export type PlayOwn = (key: SampleKey, shot: FoleyShot) => void;
 
 /** Peak levels that make the three floors equally "one step" loud to the ear, not equal in dB. */
-export const STEP_LEVEL: Record<FloorSurface, number> = { carpet: 0.3, terrazzo: 0.34, tile: 0.32 };
+export const STEP_LEVEL: Record<FloorSurface, number> = { carpet: 0.19, terrazzo: 0.2, tile: 0.18 };
 
 /** Heel and toe of one step. Speed makes it louder, brighter, and shorter between heel and toe. */
 export function planStep(speed: number, weight = 1): { heel: number; toe: number; gap: number; lowpassHz: number } {

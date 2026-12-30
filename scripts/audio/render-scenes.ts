@@ -5,7 +5,7 @@
  */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, gpuLock } from "../lib-harness.ts";
+import { chromium } from "../lib-harness.ts";
 
 const arg = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i < 0 ? undefined : process.argv[i + 1]; };
 const out = arg("out") ?? "audio-scenes", only = arg("only")?.split(",");
@@ -24,8 +24,7 @@ const server = Bun.serve({
 		return (await f.exists()) ? new Response(f) : new Response("no", { status: 404 });
 	},
 });
-const release = await gpuLock();
-const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+const browser = await chromium.launch({ headless: true, args: ["--mute-audio", "--disable-gpu"] }); // no GPU work, so no GPU lock
 try {
 	const page = await browser.newPage();
 	page.on("console", (m: { text(): string }) => console.log("[page]", m.text()));
@@ -39,5 +38,5 @@ try {
 		console.log(`${name}: ${r.seconds} s of audio in ${r.ms.toFixed(0)} ms (${((r.ms / r.seconds) / 10).toFixed(1)} % of one core)`);
 	}
 } finally {
-	await browser.close(); server.stop(true); release();
+	await browser.close(); server.stop(true);
 }
