@@ -42,7 +42,7 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
-import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
+import { buildGiScene, type LightLens, type GiScene } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
@@ -127,6 +127,8 @@ export class OfficeEngine {
 	private dressing: SetDressing | null = null;
 	private culling: RoomCulling | null = null;
 	private cullingOff = false;
+	private emergencyLenses: THREE.InstancedMesh | null = null;
+	private emergencyMat: THREE.MeshStandardMaterial | null = null;
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -234,6 +236,7 @@ export class OfficeEngine {
 
 		this.audio = new SpatialAudio();
 		this.weapons = new WeaponSystem(this.scene, this.camera);
+		this.weapons.setTracedLighting(this.gi !== null);
 		this.weapons.setShellSpawner((pos, vel) => {
 			this.props?.spawnCasing(pos, vel);
 			return this.props !== null;
@@ -734,6 +737,7 @@ export class OfficeEngine {
 			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[]);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
+			this.buildEmergencyLenses(traced);
 			if (this.power && !this.power.isPowered) this.setSignPower(0);
 			this.giWarmup = 40;
 		}
@@ -1409,7 +1413,25 @@ export class OfficeEngine {
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
 	}
 
+	/** The housings of the battery lamps: dull red plastic by day, lit when the mains fail. */
+	private buildEmergencyLenses(scene: GiScene): void {
+		this.emergencyLenses?.removeFromParent();
+		this.emergencyLenses?.geometry.dispose();
+		const lamps = scene.boxes.filter((b) => b.lightId?.startsWith("emergency/"));
+		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0x5a0d0a, roughness: 0.35, emissive: 0xff2010, emissiveIntensity: 0 });
+		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.emergencyMat, lamps.length);
+		const m = new THREE.Matrix4();
+		lamps.forEach(({ min, max }, i) => {
+			m.makeScale(max[0] - min[0], max[1] - min[1], max[2] - min[2]).setPosition((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
+			mesh.setMatrixAt(i, m);
+		});
+		mesh.name = "EmergencyLenses";
+		this.emergencyLenses = mesh;
+		this.arch?.group.add(mesh);
+	}
+
 	private setSignPower(level: number): void {
+		if (this.emergencyMat) this.emergencyMat.emissiveIntensity = level > 0 ? 0 : 2.4;
 		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
 		// The traced light of each door sign goes out with the sign itself.
 		for (const r of this.layout?.rooms ?? []) this.gi?.setLight(`sign/${r.id}`, level);
@@ -1941,6 +1963,8 @@ export class OfficeEngine {
 
 	dispose(): void {
 		this.disposed = true;
+		this.emergencyLenses?.geometry.dispose();
+		this.emergencyMat?.dispose();
 		cancelAnimationFrame(this.rafId);
 		window.removeEventListener("resize", this.handleResize);
 		this.resizeObserver.disconnect();

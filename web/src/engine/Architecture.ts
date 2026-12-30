@@ -398,7 +398,7 @@ export function buildArchitecture(
 		group.traverse((o) => {
 			const mats = (o as THREE.Mesh).material;
 			for (const m of (Array.isArray(mats) ? mats : [mats]) as Array<THREE.MeshStandardMaterial | undefined>) {
-				if (!m?.isMeshStandardMaterial || m.userData.giEmitter || m.emissive.getHex() === 0) continue;
+				if (!m?.isMeshStandardMaterial || m.userData.giEmitter || o.name === "EmergencyLenses" || m.emissive.getHex() === 0) continue;
 				glow(m, (m.userData.mainsGlow as number | undefined) ?? m.emissiveIntensity);
 			}
 		});

@@ -157,7 +157,7 @@ function buildFilletedPipeCurve(rawPoints: Vec3[], bendRadius = 0.34): THREE.Cur
 export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): PneumaticTubeSystem {
 	const group = new THREE.Group();
 	// These lights always exist: a new light would make the GPU recompile every lit shader (a 400 ms freeze at launch).
-	const capsuleLights = [0, 1].map(() => new THREE.PointLight(0xffffff, 0, 6, 1.8));
+	const capsuleLights = [0, 1].map(() => new THREE.PointLight(0xffffff, 0, 3.2, 2));
 	group.add(...capsuleLights);
 	group.name = "PneumaticTubes";
 
@@ -390,13 +390,13 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		pulseElapsed += dt;
 		capsuleLights.forEach((l, k) => {
 			const c = activeCapsules[activeCapsules.length - 1 - k];
-			l.intensity = c ? 5.2 : 0;
+			l.intensity = c ? 0.55 : 0;
 			if (!c) return;
 			l.position.copy(c.mesh.position);
 			l.color.setHex(c.color);
 		});
-		handoffMat.emissiveIntensity = 1.2 + Math.sin(pulseElapsed * 4.2) * 0.75;
-		handoffMat.opacity = 0.52 + Math.sin(pulseElapsed * 4.2) * 0.22;
+		handoffMat.emissiveIntensity = 0.5 + Math.sin(pulseElapsed * 4.2) * 0.2;
+		handoffMat.opacity = 0.3 + Math.sin(pulseElapsed * 4.2) * 0.1;
 		for (let i = activeCapsules.length - 1; i >= 0; i--) {
 			const c = activeCapsules[i]!;
 			c.progress += dt / c.duration;
