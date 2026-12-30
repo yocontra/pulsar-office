@@ -147,11 +147,17 @@ export class GlobalIllumination {
 		for (let z = 0; z < cd; z++) {
 			for (let x = 0; x < cw; x++) {
 				const start = flat.length;
+				// Every lamp of the own room, however far. Lamps of other rooms only when they are close to a doorway's reach.
+				const wx = ox + x + 0.5;
+				const wz = oz + z + 0.5;
+				const home = scene.zones.filter((q) => wx > q.minX - 1 && wx < q.maxX + 1 && wz > q.minZ - 1 && wz < q.maxZ + 1);
 				for (const i of panelIdx) {
 					const b = boxes[i]!;
-					const dx = (b.min[0] + b.max[0]) / 2 - (ox + x + 0.5);
-					const dz = (b.min[2] + b.max[2]) / 2 - (oz + z + 0.5);
-					if (dx * dx + dz * dz < 8.25 * 8.25) flat.push(i);
+					const bx = (b.min[0] + b.max[0]) / 2;
+					const bz = (b.min[2] + b.max[2]) / 2;
+					const own = home.some((q) => bx > q.minX && bx < q.maxX && bz > q.minZ && bz < q.maxZ);
+					const reach = own ? 16.75 : 6;
+					if ((bx - wx) ** 2 + (bz - wz) ** 2 < reach * reach) flat.push(i);
 				}
 				lightCells[(z * cw + x) * 2] = start;
 				lightCells[(z * cw + x) * 2 + 1] = flat.length - start;

@@ -529,7 +529,7 @@ export function buildArchitecture(
 
 	/**
 	 * Lay-in ceiling on a 0.6 m module: mineral-fibre tiles and 24 mm T-bars (both in the ceiling shader) and troffers.
-	 * Room lamps are 1.2 x 0.6 m, five modules apart along x and four along z: about a tenth of the ceiling, as in real offices. The corridor is luminous from end to end.
+	 * Room lamps are 1.2 x 0.6 m, five modules apart along x and four along z: about a tenth of the ceiling, as in real offices. The corridor has one unbroken strip of light down its middle.
 	 */
 	const buildCeiling = (minX: number, maxX: number, minZ: number, maxZ: number, cy: number, zoneId: string, kind: "room" | "corridor", grilles = false) => {
 		const w = maxX - minX, d = maxZ - minZ;
@@ -552,7 +552,7 @@ export function buildArchitecture(
 			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
 		};
 		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
-		const xs = kind === "corridor" ? strip(nx) : starts(nx, spanX, 5);
+		const xs = kind === "corridor" ? [nx / 2 - 1] : starts(nx, spanX, 5);
 		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
 		for (const ix of xs) {
 			for (const iz of zs) {
