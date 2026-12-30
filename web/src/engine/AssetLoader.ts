@@ -25,6 +25,10 @@ export interface OfficeAssets {
 		weaponGun: GLTF | null;
 		fpArms: GLTF | null;
 		refiners: Array<GLTF | null>;
+		/** Poly Haven models, see scripts/blender/build_scans.py. Without them the built-in shapes stay. */
+		scanPlant: GLTF | null;
+		scanCoffee: GLTF | null;
+		scanLoungeChair: GLTF | null;
 	};
 	textures: {
 		/** Packed maps of the large planes, see assets-src/scripts/build_surface_maps.py. */
@@ -93,8 +97,8 @@ export async function loadOfficeAssets(
 	const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
 	let completed = 0;
-	// 1 HDRI + 17 GLBs + 3 PBR texture sets + 4 paintings
-	const total = 25;
+	// 1 HDRI + 20 GLBs + 3 PBR texture sets + 4 paintings
+	const total = 28;
 	const tick = (label: string) => {
 		completed++;
 		onProgress?.(Math.min(100, Math.round((completed / total) * 100)), label);
@@ -109,6 +113,14 @@ export async function loadOfficeAssets(
 					m.castShadow = true;
 					m.receiveShadow = true;
 					paintDeskFrame(m.material);
+					// One transmissive material in view makes three.js draw the whole scene twice. Tinted, half-clear glass looks the same here.
+					const glass = m.material as THREE.MeshPhysicalMaterial;
+					if (glass.transmission > 0) {
+						glass.transmission = 0;
+						glass.thickness = 0;
+						glass.transparent = true;
+						glass.opacity = 0.82;
+					}
 				}
 			});
 			tick(rel);
@@ -199,6 +211,9 @@ export async function loadOfficeAssets(
 		p1,
 		p2,
 		p3,
+		scanPlant,
+		scanCoffee,
+		scanLoungeChair,
 	] = await Promise.all([
 		loadEnv(),
 		loadGlb("models/dasher-terminal.glb"),
@@ -237,6 +252,9 @@ export async function loadOfficeAssets(
 			tick("painting-still-life");
 			return t ?? null;
 		}),
+		loadGlb("models/scan-plant.glb"),
+		loadGlb("models/scan-coffee.glb"),
+		loadGlb("models/scan-lounge-chair.glb"),
 	]);
 
 	draco.dispose();
@@ -255,6 +273,9 @@ export async function loadOfficeAssets(
 			weaponGun,
 			fpArms,
 			refiners: [refiner0, refiner1, refiner2, refiner3, refiner4, refiner5, refiner6, refiner7],
+			scanPlant,
+			scanCoffee,
+			scanLoungeChair,
 		},
 		textures: {
 			surfaces,

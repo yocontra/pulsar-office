@@ -15,6 +15,7 @@ import {
 	type RoomSpec,
 	WALL_THICKNESS,
 } from "./FloorLayout.ts";
+import { COUNTER_TOP_Y } from "./props/PropPlan.ts";
 import {
 	SURFACE_ALBEDO,
 	applySurface,
@@ -24,7 +25,7 @@ import {
 	type SurfaceAlbedoKind,
 	wallGeometry,
 } from "./materials/index.ts";
-import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, roundTop, rubberPlant } from "./materials/props.ts";
+import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, roundTop, rubberPlant } from "./materials/props.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -364,7 +365,7 @@ export function buildArchitecture(
 	// --- Shared Severance PBR Materials ---
 	const surf = assets.textures.surfaces;
 	const albedo = (kind: SurfaceAlbedoKind) => new THREE.Color().setRGB(...SURFACE_ALBEDO[kind], THREE.LinearSRGBColorSpace);
-	const wallMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("wall"), roughness: 0.62 }), "wall", surf);
+	const wallMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("wall"), roughness: 0.42 }), "wall", surf);
 	const corrCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("corridorCarpet"), roughness: 0.97 }), "carpetTile", surf);
 	const roomCarpetMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("roomCarpet"), roughness: 0.97 }), "carpetTile", surf);
 	const terrazzoMat = applySurface(new THREE.MeshStandardMaterial({ color: albedo("terrazzo"), roughness: 0.2 }), "terrazzo", surf);
@@ -551,6 +552,7 @@ export function buildArchitecture(
 			const first = Math.max(0, Math.round((n - (count - 1) * pitch - span) / 2));
 			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
 		};
+		// The unbroken light spine of the Severance corridors.
 		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
 		const xs = kind === "corridor" ? [nx / 2 - 1] : starts(nx, spanX, 5);
 		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
@@ -828,13 +830,20 @@ export function buildArchitecture(
 	group.add(counterTop);
 
 	// Vintage brushed-chrome espresso machine on counter (multi-part hero silhouette)
-	const espZ = coffee.counterPos.z - 0.85;
+	const espZ = coffee.counterPos.z - 1.6;
 	const espX = coffee.counterPos.x;
 	const espTopMat = new THREE.MeshStandardMaterial({ color: 0x1c2221, roughness: 0.65, metalness: 0.35 });
 	const tapRedMat = new THREE.MeshStandardMaterial({ color: 0xc92c38, roughness: 0.35 });
 	const tapBlueMat = new THREE.MeshStandardMaterial({ color: 0x2674c4, roughness: 0.35 });
 	disposables.push(espTopMat, tapRedMat, tapBlueMat);
 
+	const brewer = assets.models.scanCoffee?.scene.clone(true);
+	if (brewer) {
+		// Office drip brewer with glass pots and tins; its front faces the room.
+		brewer.position.set(espX + 0.1, COUNTER_TOP_Y, espZ + 0.3);
+		brewer.rotation.y = -Math.PI / 2;
+		group.add(brewer);
+	} else {
 	const espBody = new THREE.Mesh(chamferBox(0.38, 0.38, 0.58, 0.016), coffeeChromeMat);
 	espBody.position.set(espX + 0.06, 1.155, espZ);
 	espBody.castShadow = true;
@@ -872,6 +881,7 @@ export function buildArchitecture(
 	espLed.scale.set(0.02, 0.025, 0.05);
 	espLed.position.set(espX - 0.135, 1.29, espZ - 0.18);
 	group.add(espLed);
+	}
 
 	// 42 soft GPU rising steam wisps tightly clustered above espresso machine group heads (zero texture allocations)
 	const steamCount = 42;
@@ -921,6 +931,7 @@ export function buildArchitecture(
 	const espressoSteam = new THREE.Points(steamGeo, steamMat);
 	espressoSteam.name = "EspressoSteam";
 	espressoSteam.frustumCulled = false;
+	espressoSteam.visible = !brewer;
 	group.add(espressoSteam);
 
 	// Severance Melon Bar serving platter (dark walnut-rimmed plate seated cleanly above cream counter)
@@ -973,7 +984,7 @@ export function buildArchitecture(
 	crCtx.fillText("COFFEE BAR", 384, 86);
 	crCtx.fillStyle = "#9fe6cb";
 	crCtx.font = '500 22px "SF Mono", Menlo, monospace';
-	crCtx.fillText("ESPRESSO · BREAK LOUNGE", 384, 134);
+	crCtx.fillText("FILTER COFFEE · BREAK LOUNGE", 384, 134);
 	const crTex = configureCanvasTex(new THREE.CanvasTexture(crCanvas), maxAniso);
 	disposables.push(crTex);
 	const crMat = new THREE.MeshStandardMaterial({
@@ -1784,6 +1795,9 @@ export function buildArchitecture(
 	const loadedArtTextures = new Map<string, THREE.Texture>();
 	const loadingArtUrls = new Set<string>();
 
+	/** The brass lamps over the paintings. The light tracer reads them, so they light the canvas and the wall for real. */
+	const pictureLamps: Array<{ x: number; y: number; z: number; halfX: number; halfZ: number }> = [];
+	(group.userData as Record<string, unknown>).pictureLamps = pictureLamps;
 	const mountPainting = (
 		pos: { x: number; y: number; z: number },
 		yaw: number,
@@ -1807,6 +1821,8 @@ export function buildArchitecture(
 		art.position.z = 0.028;
 		pGroup.add(art);
 		group.add(pGroup);
+		const px = Math.sin(yaw), pz = Math.cos(yaw);
+		pictureLamps.push({ x: pos.x + px * 0.17, y: pos.y + h / 2 + 0.12, z: pos.z + pz * 0.17, halfX: Math.abs(pz) * w * 0.28 + 0.015, halfZ: Math.abs(px) * w * 0.28 + 0.015 });
 		if (roomId) {
 			const list = roomArtSlots.get(roomId) ?? [];
 			list.push({
@@ -2000,11 +2016,12 @@ export function buildArchitecture(
 		bossDeskGroup.add(bLampShade);
 	}
 	// Boss chair behind desk
-	if (assets.models.officeChair) {
-		const bChair = assets.models.officeChair.scene.clone(true);
-		bChair.position.set(0.95, 0, 0);
+	const bossChair = assets.models.scanLoungeChair ?? assets.models.officeChair;
+	if (bossChair) {
+		const bChair = bossChair.scene.clone(true);
+		bChair.position.set(assets.models.scanLoungeChair ? 1.14 : 0.95, 0, 0);
 		bChair.rotation.y = -Math.PI / 2;
-		bChair.scale.setScalar(1.06);
+		if (!assets.models.scanLoungeChair) bChair.scale.setScalar(1.06);
 		bossDeskGroup.add(bChair);
 	}
 	// Engraved brass Boss desk nameplate facing visitor doorway
@@ -2530,15 +2547,33 @@ export function buildArchitecture(
 		});
 	}
 
-	const plant = rubberPlant();
-	const leafTex = leafTexture();
-	const potMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
-	const leafMat = new THREE.MeshStandardMaterial({ color: albedo("foliage").multiplyScalar(1.7), map: leafTex, vertexColors: true, roughness: 0.34, side: THREE.DoubleSide });
-	disposables.push(plant.pot, plant.leaves, leafTex, potMat, leafMat);
-	for (const inst of [addInstances(plant.pot, potMat, plantMatrices), addInstances(plant.leaves, leafMat, plantMatrices)]) {
-		if (!inst) continue;
-		inst.castShadow = true;
-		inst.receiveShadow = true;
+	const scanned = assets.models.scanPlant?.scene;
+	if (scanned) {
+		// The clay pot stands in a walnut ring on four legs.
+		const STAND_H = 0.2;
+		const standGeo = plantStand(STAND_H, 0.325);
+		disposables.push(standGeo);
+		const stands = addInstances(standGeo, coffeeWalnutMat, plantMatrices);
+		if (stands) stands.castShadow = stands.receiveShadow = true;
+		scanned.updateMatrixWorld(true);
+		scanned.traverse((o) => {
+			const m = o as THREE.Mesh;
+			if (!m.isMesh) return;
+			const grow = new THREE.Matrix4().makeScale(1.22, 1.22, 1.22).setPosition(0, STAND_H, 0).multiply(m.matrixWorld);
+			const inst = addInstances(m.geometry, m.material as THREE.Material, plantMatrices.map((p) => p.clone().multiply(grow)));
+			if (inst) inst.castShadow = inst.receiveShadow = true;
+		});
+	} else {
+		const plant = rubberPlant();
+		const leafTex = leafTexture();
+		const potMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
+		const leafMat = new THREE.MeshStandardMaterial({ color: albedo("foliage").multiplyScalar(1.7), map: leafTex, vertexColors: true, roughness: 0.34, side: THREE.DoubleSide });
+		disposables.push(plant.pot, plant.leaves, leafTex, potMat, leafMat);
+		for (const inst of [addInstances(plant.pot, potMat, plantMatrices), addInstances(plant.leaves, leafMat, plantMatrices)]) {
+			if (!inst) continue;
+			inst.castShadow = true;
+			inst.receiveShadow = true;
+		}
 	}
 
 	const fleetBoard: FleetBoardController = {

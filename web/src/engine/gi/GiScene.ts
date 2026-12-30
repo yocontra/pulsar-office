@@ -67,7 +67,7 @@ const scale = (c: Rgb, k: number): Rgb => [c[0] * k, c[1] * k, c[2] * k];
 /** A luminous ceiling lens as the architecture really built it (world space, w along x, d along z). */
 export interface LightLens { x: number; y: number; z: number; w: number; d: number }
 
-export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]): GiScene {
+export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], pictureLamps: ReadonlyArray<{ x: number; y: number; z: number; halfX: number; halfZ: number }> = []): GiScene {
 	const boxes: GiBox[] = [];
 	const zones: GiZone[] = [];
 	const panels: GiPanel[] = [];
@@ -97,7 +97,7 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 	};
 
 	zone("lobby", layout.lobby, layout.lobby.ceilingY, GI_ALBEDO.stone, scale(COOL, 8.3));
-	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 3.6));
+	zone("corridor", layout.corridor, CORRIDOR_CEILING_Y, GI_ALBEDO.carpetCorridor, scale(COOL, 3.3));
 	for (const r of layout.rooms) zone(r.id, r, ROOM_CEILING_Y, GI_ALBEDO.carpetGreen, scale(COOL, 8.0));
 	zone("boss", layout.bossOffice, layout.bossOffice.ceilingY, GI_ALBEDO.carpetGreen, scale(WARM, 7.8));
 	zone("weapons", layout.weaponsRoom, layout.weaponsRoom.ceilingY, GI_ALBEDO.slate, scale(WARM, 8.3));
@@ -162,6 +162,9 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 		});
 	}
 
+	pictureLamps.forEach((l, i) => {
+		box(l.x - l.halfX, l.y, l.z - l.halfZ, l.x + l.halfX, l.y + 0.03, l.z + l.halfZ, GI_ALBEDO.white, { emit: scale(WARM, 42), lightId: `sign/picture-${i}`, facing: "-y" });
+	});
 	// Battery egress lamps: dark until the power fails, then dim red pools along the corridor and at the lobby doors.
 	const red: Rgb = [5.2, 0.32, 0.18];
 	const c = layout.corridor;
