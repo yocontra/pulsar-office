@@ -856,6 +856,7 @@ export class OfficeEngine {
 			this.tubes.launchMessage({
 				fromPos,
 				toPos: toDesk.tubeDropTop,
+				toDesk,
 				fromName: msg.fromName,
 				toLabel: msg.toLabel || tid,
 				body: msg.body,
