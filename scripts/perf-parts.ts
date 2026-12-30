@@ -7,7 +7,7 @@ import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView, s
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const [w, h] = arg("size", "3440x1440").split("x").map(Number) as [number, number];
-const PARTS: Array<[string, number]> = [["everything", 0], ["- contact occlusion", 1], ["- reflections", 2], ["- AO pass", 8], ["- set dressing", 16], ["- people", 32], ["- workstations", 128], ["- architecture", 64], ["- first three", 11]];
+const PARTS: Array<[string, number]> = [["everything", 0], ["- contact occlusion", 1], ["- reflections", 2], ["- AO pass", 8], ["- set dressing", 16], ["- people", 32], ["- room culling", 256]];
 const side = serveWeb(resolve(arg("web", "dist/web")));
 const errors: string[] = [];
 await gpuLock();
@@ -25,6 +25,8 @@ try {
 			got[i]!.push(...(await page.evaluate(() => (window as any).__H.sample(24))));
 		}
 		console.log(name);
+		const draws = await page.evaluate(() => { const d = (window as any).__PULSAR_OFFICE_DEBUG__; const out: number[] = []; for (const b of [0, 256]) { d.setDisabled(b); (window as any).__H.pump(3); out.push(d.getStats().drawCalls, d.getStats().triangles); } d.setDisabled(0); return out; });
+		console.log(`draw calls ${draws[0]} (without culling ${draws[2]}), triangles ${draws[1]} (${draws[3]})`);
 		console.table(PARTS.map(([part], i) => ({ part, p10: q(got[i]!, 0.1), p50: q(got[i]!, 0.5) })));
 	}
 } finally {

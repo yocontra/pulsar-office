@@ -47,6 +47,7 @@ import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
+import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
@@ -123,6 +124,8 @@ export class OfficeEngine {
 	private contrastEffect: BrightnessContrastEffect | null = null;
 	private power: PowerGrid | null = null;
 	private dressing: SetDressing | null = null;
+	private culling: RoomCulling | null = null;
+	private cullingOff = false;
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -758,6 +761,9 @@ export class OfficeEngine {
 			this.weapons.prewarm(this.renderer, this.scene, this.camera);
 		}
 		this.hasLoadedWorld = true;
+		this.culling = new RoomCulling(layout);
+		for (const part of [this.arch, this.dressing, this.workstations]) if (part) this.culling.addStatic(part.group);
+		this.culling.setMovers(this.characters.group.children);
 
 		this.tubes = buildPneumaticTubes(layout, maxAniso);
 		this.scene.add(this.tubes.group);
@@ -1459,9 +1465,10 @@ export class OfficeEngine {
 		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
 	}
 
-	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations. */
+	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
 	setDisabled(bits: number): void {
 		this.gi?.setDisabled(bits);
+		this.cullingOff = Boolean(bits & 256);
 		for (const p of this.composer.passes) if (p instanceof N8AOPostPass) p.enabled = !(bits & 8);
 		if (this.dressing) this.dressing.group.visible = !(bits & 16);
 		if (this.characters) this.characters.group.visible = !(bits & 32);
@@ -1865,6 +1872,8 @@ export class OfficeEngine {
 			this.renderer.shadowMap.needsUpdate = true;
 		}
 		this.renderer.info.reset();
+		this.camera.updateMatrixWorld();
+		this.culling?.update(this.camera, this.overviewActive || this.cullingOff);
 		if (this.gi) {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
 			this.gi.setOccluders(this.collectOccluders());
