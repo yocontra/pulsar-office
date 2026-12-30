@@ -1,3 +1,4 @@
+import { serviceGaps } from "../WallDamage.ts";
 import { breakerPosition } from "../MainBreaker.ts";
 import { SURFACE_ALBEDO } from "../materials/albedo.ts";
 import { CORRIDOR_CEILING_Y, DESK_HEIGHT, ROOM_CEILING_Y, type FloorLayout } from "./../FloorLayout.ts";
@@ -105,14 +106,16 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 	layout.conferenceRooms.forEach((c, i) => zone(`conf-${i}`, c, c.ceilingY, GI_ALBEDO.carpetGreen, scale(COOL, 8.7)));
 	zone("coffee", layout.coffeeRoom, layout.coffeeRoom.ceilingY, GI_ALBEDO.stone, scale(WARM, 7.8));
 
+	for (const g of serviceGaps(layout)) {
+		zones.push({ id: g.id, minX: g.minX, maxX: g.maxX, minZ: g.minZ, maxZ: g.maxZ, ceilingY: g.ceilingY });
+		box(g.minX, -0.2, g.minZ, g.maxX, 0, g.maxZ, GI_ALBEDO.slate);
+		box(g.minX, g.ceilingY + 0.02, g.minZ, g.maxX, g.ceilingY + 0.2, g.maxZ, GI_ALBEDO.slate);
+		for (const c of g.caps) box(c.minX, c.minY, c.minZ, c.maxX, g.ceilingY + 0.2, c.maxZ, GI_ALBEDO.slate);
+	}
+
 	const b = layout.bounds;
 	// Slab under everything, so doorway thresholds are not holes.
 	box(b.minX - 1, -0.4, b.minZ - 1, b.maxX + 1, -0.002, b.maxZ + 1, GI_ALBEDO.carpetCorridor);
-
-	for (const w of layout.walls) {
-		const y0 = w.baseY ?? 0;
-		box(w.cx - w.width / 2, y0, w.cz - w.depth / 2, w.cx + w.width / 2, y0 + w.height, w.cz + w.depth / 2, GI_ALBEDO.wall);
-	}
 
 	for (const c of layout.colliders) {
 		const l = c.label ?? "";
@@ -201,6 +204,12 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 	for (const s of [-1, 1]) {
 		const z = layout.lobby.minZ + 0.16;
 		box(s * 1.95 - 0.25, 2.86, z - 0.03, s * 1.95 + 0.25, 2.96, z + 0.03, GI_ALBEDO.white, { emit: scale(red, 5), lightId: `emergency/l${s}`, facing: "+z" });
+	}
+
+	// Last, so that the numbers of all other boxes stay when a wall breaks.
+	for (const w of layout.walls) {
+		const y0 = w.baseY ?? 0;
+		box(w.cx - w.width / 2, y0, w.cz - w.depth / 2, w.cx + w.width / 2, y0 + w.height, w.cz + w.depth / 2, GI_ALBEDO.wall);
 	}
 
 	return {

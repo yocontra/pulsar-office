@@ -141,6 +141,7 @@ export class Wrecks {
 		// What was broken before the floor was built again.
 		const seats = arch.userData.brokenLaptops as Set<string>;
 		for (const k of smashed) if (k.startsWith("laptop:")) seats.add(k);
+		for (const f of fixtures) if (f.kind === "hang" && smashed.has(`${f.key}:off`)) f.kind = "fall";
 		for (const f of fixtures) if (smashed.has(f.key)) this.wreck(f, null, true);
 		for (const { mesh } of this.targets) {
 			if (mesh.userData.fixture?.kind !== "bits") continue;
@@ -190,6 +191,37 @@ export class Wrecks {
 		if (normal.dot(caster.ray.direction) > 0) normal.negate();
 		const look = lookOf(mesh, best.face!);
 		return { dist: best.distance, pos: best.point.clone(), normal, mesh, instance, ...look, fixture: (instance >= 0 ? this.instances.get(mesh as THREE.InstancedMesh)?.get(instance) : undefined) ?? this.owner.get(mesh) ?? null };
+	}
+
+	/** A mesh that came later, such as the inside of a broken wall. */
+	addTarget(mesh: THREE.Mesh): void { this.targets.push({ mesh, box: this.boundsOf(mesh) }); }
+	/** Its shape changed. */
+	refresh(mesh: THREE.Mesh): void { const t = this.targets.find((q) => q.mesh === mesh); if (t) t.box = this.boundsOf(mesh); else this.addTarget(mesh); }
+
+	/** `lost` tells for a box if the wall behind it is gone. What hung there falls or breaks. */
+	wallGone(lost: (box: THREE.Box3) => boolean, dir: XYZ): void {
+		for (const f of new Set([...this.owner.values(), ...[...this.instances.values()].flatMap((m) => [...m.values()])])) {
+			// A picture that only hung askew falls as well, once it has no wall.
+			const off = f.kind === "hang" ? `${f.key}:off` : f.key;
+			if (this.smashed.has(off) || !lost(this.boxOf(f))) continue;
+			if (f.kind === "hang") { f.kind = "fall"; this.smashed.add(off); }
+			this.wreck(f, dir, false);
+		}
+		for (const o of this.breakables.objects) if (!o.broken && lost(o.box)) this.breakObject(o, dir);
+		for (const p of this.breakables.takeDown(lost)) {
+			const c = p.box.getCenter(new THREE.Vector3()), s = p.box.getSize(new THREE.Vector3());
+			if (p.flat || Math.max(s.x, s.y, s.z) < 0.1) { if (p.material === "paper" && s.y > 0.05) this.props.chips(c, { x: -dir.x, y: 0.1, z: -dir.z }, [p.color], 2, 0.9, 0.5); } else this.props.burst(p.box, [p.color], dir, p.material);
+		}
+		for (const { mesh } of this.targets) {
+			if (mesh.userData.fixture?.kind !== "bits") continue;
+			const inst = mesh as THREE.InstancedMesh, colors: number[] = [], area = new THREE.Box3();
+			for (let i = 0; i < inst.count; i++) {
+				const b = this.instanceBox(inst, i);
+				if (b.isEmpty() || !lost(b)) continue;
+				this.smashed.add(bitKey(b)); hideInstance(inst, i); area.union(b); colors.push(0xd8d6cf);
+			}
+			if (colors.length) this.props.chips(area.getCenter(new THREE.Vector3()), { x: -dir.x, y: 0.2, z: -dir.z }, colors, 4);
+		}
 	}
 
 	private live(): Fixture[] { return (this.arch.userData.liveFixtures as () => Fixture[])(); }

@@ -43,6 +43,8 @@ export type SampleKey =
 	| `${"key" | "bigkey" | "lamp"}:${number}`
 	| `hurt:${"f" | "m"}:${number}`
 	| `batcrack:${number}`
+	| `wallbreak:${number}`
+	| `wallfall:${number}`
 	| `life:${synth.LifeKind}:${number}`
 	| `hann:${number}:${number}`
 	| "tick" | "compressor" | "cloth" | "elevator" | "power:up" | "power:down";
@@ -77,7 +79,7 @@ export class SampleLibrary {
 		for (const m of ["ceramic", "paper", "plastic", "metal", "wood", "glass"] as const) for (let i = 0; i < synth.IMPACT_VARIANTS; i++) keys.push(`impact:${m}:${i}`);
 		for (let i = 0; i < 3; i++) keys.push(`breath:in:${i}`, `breath:out:${i}`, `creak:${i}`, `glug:${i}`, `handling:${i}`, `relay:${i}`, `lightfail:${i}`);
 		for (const k of ["door", "cough", "phone", "capsule", "chair"] as const) for (let i = 0; i < synth.LIFE_VARIANTS; i++) keys.push(`life:${k}:${i}`);
-		for (let i = 0; i < 3; i++) keys.push(`lamp:${i}`, `batcrack:${i}`);
+		for (let i = 0; i < 3; i++) keys.push(`lamp:${i}`, `batcrack:${i}`, `wallbreak:${i}`, `wallfall:${i}`);
 		for (let i = 0; i < synth.HURT_VARIANTS; i++) keys.push(`hurt:f:${i}`, `hurt:m:${i}`);
 		keys.push("tick", "elevator", "power:down", "power:up");
 		for (const k of keys) { this.get(k); yield; }
@@ -101,6 +103,8 @@ export class SampleLibrary {
 			case "lamp": return synth.lampRelay(sr, 9800 + n * 7);
 			case "life": return synth.distantLife(p[1] as synth.LifeKind, sr, 9900 + n * 19);
 			case "batcrack": return synth.batCrack(sr, 10200 + n * 23);
+			case "wallbreak": return synth.wallBreak(sr, 11300 + n * 29);
+			case "wallfall": return synth.wallFall(sr, 11900 + n * 31);
 			case "hurt": return synth.hurt(p[1] === "f", sr, 10400 + n * 7919);
 			case "tick": return synth.clockTick(sr);
 			case "compressor": return synth.compressorLoop(sr);

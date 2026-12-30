@@ -176,6 +176,13 @@ export class SolidWorld {
 		this.grid.lower({ minX, maxX, minZ, maxZ }, floor ? 0 : minY);
 	}
 
+	/** Walls changed. `lost`: places where a wall is now only as high as `top`. */
+	setWalls(walls: readonly AABB[], lost: ReadonlyArray<{ minX: number; maxX: number; minZ: number; maxZ: number; top: number }>): void {
+		for (let i = this.boxes.length - 1; i >= 0; i--) if (this.boxes[i]!.label?.startsWith("wall-")) this.boxes.splice(i, 1);
+		this.boxes.unshift(...walls);
+		for (const l of lost) this.grid.lower(l, l.top);
+	}
+
 	support(x: number, z: number, reach: number): number { return this.grid.support(x, z, reach); }
 
 	/** What is in the way of a body with its feet at this height. The list is reused. */

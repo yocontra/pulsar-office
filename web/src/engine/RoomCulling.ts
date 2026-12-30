@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import type { FloorLayout } from "./FloorLayout.ts";
+import { serviceGaps } from "./WallDamage.ts";
 
 interface Zone { id: string; minX: number; maxX: number; minZ: number; maxZ: number; portals: Portal[] }
-interface Portal { ax: number; az: number; bx: number; bz: number; to: Zone }
+interface Portal { ax: number; az: number; bx: number; bz: number; to: Zone; breach?: boolean }
 
 /** Objects may stand this far into a wall and still belong to the room (door frames, wall lamps). */
 const EDGE = 0.05;
@@ -39,6 +40,19 @@ export class RoomGraph {
 		const outside = (d: { pos: { x: number; z: number }; normalX: number; normalZ: number }) => this.zoneAt(d.pos.x + d.normalX * 0.6, d.pos.z + d.normalZ * 0.6) ?? corridor;
 		behindDoor("boss", layout.bossOffice, outside(layout.bossOffice.door));
 		behindDoor("weapons", layout.weaponsRoom, outside(layout.weaponsRoom.door));
+		// No door leads there: only a hole does.
+		for (const g of serviceGaps(layout)) add(g.id, g);
+	}
+
+	/** Holes in walls are openings like doors. Replaces the holes of the last call. */
+	setBreaches(list: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; from: string; to: string }>): void {
+		for (const z of this.zones) z.portals = z.portals.filter((p) => !p.breach);
+		for (const { ax, az, bx, bz, from, to } of list) {
+			const a = this.zones.find((z) => z.id === from), b = this.zones.find((z) => z.id === to);
+			if (!a || !b) continue;
+			a.portals.push({ ax, az, bx, bz, to: b, breach: true });
+			b.portals.push({ ax, az, bx, bz, to: a, breach: true });
+		}
 	}
 
 	zoneAt(x: number, z: number, pad = 0): Zone | null {
@@ -88,7 +102,7 @@ export class RoomGraph {
  * sets `visible`. Objects that reach across rooms stay drawn.
  */
 export class RoomCulling {
-	private readonly graph: RoomGraph;
+	readonly graph: RoomGraph;
 	private readonly fixed = new Map<string, Array<{ o: THREE.Object3D; x: number; z: number; r: number; on: boolean }>>();
 	private moverGroups: readonly THREE.Object3D[] = [];
 	private readonly hidden = new WeakSet<THREE.Object3D>();
@@ -104,6 +118,8 @@ export class RoomCulling {
 		root.updateMatrixWorld(true);
 		root.traverse((o) => {
 			const m = o as THREE.Mesh;
+			// Broken walls grow into other rooms.
+			if (o.userData.everyRoom) return;
 			if (!m.isMesh && !(o as THREE.Sprite).isSprite && !(o as THREE.Points).isPoints) return;
 			if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).computeBoundingBox();
 			this.box.setFromObject(o, false);

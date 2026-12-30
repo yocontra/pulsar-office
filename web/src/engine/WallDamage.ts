@@ -1,5 +1,5 @@
 import type { AABB, FloorLayout, WallSegment } from "./FloorLayout.ts";
-import { CORRIDOR_CEILING_Y, ROOM_CEILING_Y } from "./FloorLayout.ts";
+import { CORRIDOR_CEILING_Y, ROOM_CEILING_Y, WALL_THICKNESS } from "./FloorLayout.ts";
 
 /**
  * What is left of every wall. Drawing, collision, bullets, room visibility and light all read this one model, so a hole
@@ -53,6 +53,27 @@ export const roomsOf = (l: FloorLayout): Room[] => [
 	...l.rooms.map((r) => ({ id: r.id, ...pick(r), ceilingY: ROOM_CEILING_Y })), ...l.conferenceRooms.map((c, i) => ({ id: `conf-${i}`, ...pick(c), ceilingY: c.ceilingY })),
 	{ id: "coffee", ...pick(l.coffeeRoom), ceilingY: l.coffeeRoom.ceilingY }, { id: "boss", ...pick(l.bossOffice), ceilingY: l.bossOffice.ceilingY }, { id: "weapons", ...pick(l.weaponsRoom), ceilingY: l.weaponsRoom.ceilingY },
 ];
+export interface ServiceGap extends Room { caps: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; minY: number }> }
+/**
+ * The space between two rooms that stand back to back: bare slab above and below, no light. Nobody sees it until a wall
+ * breaks, and then it leads from room to room. `caps` close its ends where no wall stands.
+ */
+export function serviceGaps(l: FloorLayout, walls: readonly WallSegment[] = l.walls): ServiceGap[] {
+	const rooms = roomsOf(l), out: ServiceGap[] = [], W = WALL_THICKNESS;
+	/** Height of the wall that closes an end. */
+	const wallAt = (x: number, z: number) => Math.max(0, ...walls.filter((w) => (w.baseY ?? 0) === 0 && Math.abs(x - w.cx) < w.width / 2 + 0.01 && Math.abs(z - w.cz) < w.depth / 2 + 0.01).map((w) => w.height));
+	for (const a of rooms) for (const b of rooms) for (const alongX of [true, false]) {
+		// alongX: b lies behind a in z, so the space between them runs along x.
+		const near = alongX ? a.maxZ : a.maxX, far = alongX ? b.minZ : b.minX, from = alongX ? Math.max(a.minX, b.minX) : Math.max(a.minZ, b.minZ), to = alongX ? Math.min(a.maxX, b.maxX) : Math.min(a.maxZ, b.maxZ);
+		if (a === b || far - near < 2 * W + 0.2 || far - near > 4 || to - from < 1) continue;
+		const r = alongX ? { minX: from, maxX: to, minZ: near + W, maxZ: far - W } : { minX: near + W, maxX: far - W, minZ: from, maxZ: to };
+		if (rooms.some((q) => q.minX < r.maxX && q.maxX > r.minX && q.minZ < r.maxZ && q.maxZ > r.minZ)) continue;
+		const mid = (near + far) / 2, top = Math.min(a.ceilingY, b.ceilingY), caps = ([[from, -1], [to, 1]] as const).map(([e, s]) => [e, s, alongX ? wallAt(e + s * 0.11, mid) : wallAt(mid, e + s * 0.11)] as const).filter(([, , y]) => y < top - 0.01)
+			.map(([e, s, minY]) => { const p = Math.min(e, e + s * 0.2), q = Math.max(e, e + s * 0.2); return alongX ? { minX: p, maxX: q, minZ: near, maxZ: far, minY } : { minX: near, maxX: far, minZ: p, maxZ: q, minY }; });
+		out.push({ id: `gap-${out.length}`, ...r, ceilingY: Math.min(a.ceilingY, b.ceilingY), caps });
+	}
+	return out;
+}
 const pick = (r: { minX: number; maxX: number; minZ: number; maxZ: number }) => ({ minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ });
 const keyOf = (w: WallSegment) => `${w.cx.toFixed(2)}|${(w.baseY ?? 0).toFixed(2)}|${w.cz.toFixed(2)}|${w.width.toFixed(2)}x${w.depth.toFixed(2)}`;
 /** Fixed noise per cell, so that the same blow leaves the same edge after a rebuild. */
@@ -72,7 +93,7 @@ export class WallDamage {
 
 	/** Takes a new plan of the floor and rewrites its walls to what still stands. All that reads the plan then sees the holes. */
 	adopt(layout: FloorLayout): void {
-		this.setPlan(layout.walls, roomsOf(layout));
+		this.setPlan(layout.walls, [...roomsOf(layout), ...serviceGaps(layout)]);
 		this.apply(layout);
 	}
 
@@ -91,7 +112,11 @@ export class WallDamage {
 	/** Collision of all walls. A wall without damage gives the same box each time, so that physics keeps it. */
 	colliders(): AABB[] {
 		return this.walls.flatMap((w, i) => {
-			if (this.damaged(w)) return this.boxes(w).filter((b) => b.minY < 2.3).map((b) => ({ ...b, label: `wall-${this.segments[i]!.kind}` }));
+			if (this.damaged(w)) {
+				let c = this.torn.get(w.key);
+				if (!c) this.torn.set(w.key, (c = this.boxes(w).filter((b) => b.minY < 2.3).map((b) => ({ ...b, label: `wall-${this.segments[i]!.kind}` }))));
+				return c;
+			}
 			if (w.y0 > 0) return [];
 			const s = this.segments[i]!;
 			let c = this.whole.get(w.key);
@@ -100,11 +125,13 @@ export class WallDamage {
 		});
 	}
 	private readonly whole = new Map<string, AABB>();
+	/** Kept until the next blow against that wall. */
+	private readonly torn = new Map<string, AABB[]>();
 
 	/** Openings between two rooms, for the choice of what to draw. */
 	openings(): Breach[] {
 		const at = (w: Wall, u: number, side: number) => roomAt(this.rooms, w.alongX ? u : w.mid + side * (w.thick / 2 + 0.12), w.alongX ? w.mid + side * (w.thick / 2 + 0.12) : u);
-		return this.walls.filter((w) => this.damaged(w)).flatMap((w) => this.breaches(w).flatMap(({ from, to }): Breach[] => {
+		return this.walls.filter((w) => w.y0 === 0 && this.damaged(w)).flatMap((w) => this.breaches(w).flatMap(({ from, to }): Breach[] => {
 			const out: Breach[] = [];
 			// A long opening can pass more than one room.
 			for (let u = from; u < to - 1e-3; u += w.su) {
@@ -204,6 +231,7 @@ export class WallDamage {
 		}
 		if (!out.length) return [];
 		for (const k of out) w.open[k] = 1;
+		this.torn.delete(w.key);
 		this.version++;
 		return [{ wall: w, cells: out, fell: false }, ...this.collapse()];
 	}
@@ -218,6 +246,7 @@ export class WallDamage {
 				for (const part of this.parts(w)) {
 					if (this.held(w, part)) continue;
 					for (const k of part) w.open[k] = 1;
+					this.torn.delete(w.key);
 					fallen.push({ wall: w, cells: part, fell: true });
 					again = true;
 				}
@@ -259,7 +288,8 @@ export class WallDamage {
 			if (i === w.nu - 1 && !right) right = this.solidAt(w, w.u0 + w.length + 0.06, y);
 		}
 		if (w.y0 > 0) return left && right;
-		if (left || right) return foot > 0 || (left && right);
+		// Side walls keep a narrow piece up. A wide one needs at least a corner on the floor.
+		if (left || right) return foot > 0 || (left && right && (maxI - minI + 1) * w.su < 1.3);
 		return foot >= Math.max(1, (maxI - minI + 1) * FOOTING);
 	}
 

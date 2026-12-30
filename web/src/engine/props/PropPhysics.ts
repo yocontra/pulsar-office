@@ -270,6 +270,13 @@ export class PropPhysics {
 		this.putDecal(kind, this.m, tint);
 	}
 
+	/** The walls as they stand now. */
+	setWalls(walls: ReadonlyArray<{ cx: number; cz: number; width: number; depth: number; height: number; baseY?: number }>): void {
+		this.solver.setWalls(walls.map((w) => ({
+			minX: w.cx - w.width / 2, maxX: w.cx + w.width / 2, minZ: w.cz - w.depth / 2, maxZ: w.cz + w.depth / 2, minY: w.baseY ?? 0, maxY: (w.baseY ?? 0) + w.height, material: "plaster" as const, wall: true,
+		})));
+	}
+
 	/** Takes away the marks on a thing that moves or goes. */
 	clearDecals(box: THREE.Box3): void {
 		for (const { mesh } of this.decals.values()) for (let i = 0; i < mesh.count; i++) {

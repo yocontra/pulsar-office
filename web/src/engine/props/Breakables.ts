@@ -140,9 +140,27 @@ export const falls = (o: Breakable) => /^(frame|easel|dial)/.test(o.unit ?? "");
 /** The small things on tables, shelves and walls. A hit removes the thing; the caller throws the pieces. */
 export class Breakables {
 	readonly objects: Breakable[];
+	/** What belongs to no object: papers and stains on a wall, long banners, boards. They go only with the wall behind them. */
+	readonly fixed: Array<{ key: string; box: THREE.Box3; parts: BreakPart[] }>;
 	constructor(parts: readonly BreakPart[], private readonly broken: Set<string>) {
 		this.objects = groupParts(parts);
+		const taken = new Set(this.objects.flatMap((o) => o.parts));
+		// Parts that touch hang together: a cabinet with its door and frame.
+		const sets: Array<{ box: THREE.Box3; parts: BreakPart[] }> = [];
+		for (const p of parts) {
+			if (taken.has(p) || p.box.min.y < 0.25) continue;
+			const mine = sets.filter((s) => near(s.box, p.box, TOUCH)), all = { box: p.box.clone(), parts: [p] };
+			for (const s of mine) { all.box.union(s.box); all.parts.push(...s.parts); sets.splice(sets.indexOf(s), 1); }
+			sets.push(all);
+		}
+		this.fixed = sets.map((s) => { const c = s.box.getCenter(new THREE.Vector3()); return { ...s, key: `fixed:${[c.x, c.y, c.z].map((q) => Math.round(q * 200)).join()}` }; });
+		for (const { key, parts: list } of this.fixed) if (broken.has(key)) for (const p of list) p.hide();
 		for (const o of this.objects) if (broken.has(o.key)) { if (falls(o)) o.broken = true; else this.hide(o); }
+	}
+
+	/** Takes down the fixed parts whose wall is gone, and tells which. */
+	takeDown(lost: (box: THREE.Box3) => boolean): BreakPart[] {
+		return this.fixed.filter(({ key, box }) => !this.broken.has(key) && lost(box)).flatMap(({ key, parts }) => { this.broken.add(key); for (const p of parts) p.hide(); return parts; });
 	}
 
 	/** What stands on a thing that has just gone. */

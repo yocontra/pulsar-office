@@ -180,6 +180,7 @@ export function planProps(layout: FloorLayout): PropPlan {
 	}
 
 	for (const w of layout.walls) box(w.cx, w.cz, w.width / 2, w.depth / 2, w.baseY ?? 0, (w.baseY ?? 0) + w.height, "plaster");
+	for (const s of statics.slice(-layout.walls.length)) s.wall = true;
 
 	for (const room of layout.rooms) {
 		const zone = room.id;

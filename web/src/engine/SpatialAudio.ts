@@ -847,6 +847,12 @@ export class SpatialAudio {
 		this.playBuffer(`batcrack:${this.variant("batcrack", 3)}`, pos, { gain: heavy ? 0.85 : 0.66, ref: 2.2, max: 34, priority: 5, rate: (heavy ? 0.92 : 1) * (0.96 + Math.random() * 0.08) });
 	}
 
+	/** A wall gives way. `size` 0..1: from one board to a whole section. */
+	playWallBreak(pos: Vec3, size: number, fell: boolean): void {
+		const kind = fell ? "wallfall" : "wallbreak";
+		this.playBuffer(`${kind}:${this.variant(kind, 3)}`, pos, { gain: (fell ? 0.5 : 0.42) + size * 0.4, ref: 2.6, max: 42, priority: 5, rate: 1.12 - size * 0.24 });
+	}
+
 	/** The cry of somebody who is hit. `id` gives each person a pitch of their own. */
 	playHurt(id: string, voiceId: string, pos: Vec3, hard: boolean): void {
 		const now = performance.now();

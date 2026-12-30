@@ -15,6 +15,8 @@ export interface StaticShape {
 	material: SurfaceMaterial;
 	/** Upright disc inscribed in the box (round table tops, planters). */
 	round?: boolean;
+	/** Part of a wall of the building, which can change. */
+	wall?: boolean;
 }
 
 export interface BodyDef {
@@ -206,10 +208,10 @@ export class PropSolver {
 	awakeCount = 0;
 	onImpact: ((b: Body, speed: number, material: SurfaceMaterial) => void) | null = null;
 	onBreak: ((b: Body) => void) | null = null;
-	private readonly statics: StaticShape[];
+	private statics: StaticShape[];
 	private readonly floorAt: (x: number, z: number) => SurfaceMaterial;
 	private readonly grid = new Map<number, number[]>();
-	private readonly stamp: Int32Array;
+	private stamp = new Int32Array(0);
 	private stampId = 0;
 	private readonly contacts: Contact[] = [];
 	private contactCount = 0;
@@ -218,8 +220,20 @@ export class PropSolver {
 	constructor(statics: StaticShape[], floorAt: (x: number, z: number) => SurfaceMaterial = () => "carpet") {
 		this.statics = statics;
 		this.floorAt = floorAt;
-		this.stamp = new Int32Array(statics.length);
-		statics.forEach((s, i) => {
+		this.index();
+	}
+
+	/** Walls that changed. Loose things then fly and roll through the holes. */
+	setWalls(walls: StaticShape[]): void {
+		this.statics = [...this.statics.filter((s) => !s.wall), ...walls];
+		this.index();
+	}
+
+	private index(): void {
+		this.stamp = new Int32Array(this.statics.length);
+		this.stampId = 0;
+		this.grid.clear();
+		this.statics.forEach((s, i) => {
 			for (let cx = Math.floor(s.minX - 0.05); cx <= Math.floor(s.maxX + 0.05); cx++) {
 				for (let cz = Math.floor(s.minZ - 0.05); cz <= Math.floor(s.maxZ + 0.05); cz++) {
 					const k = cx * 8192 + cz;

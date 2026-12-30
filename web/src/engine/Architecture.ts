@@ -514,6 +514,7 @@ export function buildArchitecture(
 		return inst;
 	};
 
+	const wallMeshes: THREE.Mesh[] = [], baseIndex: number[] = [];
 	layout.walls.forEach((w, wi) => {
 		const baseY = w.baseY ?? 0;
 		const mesh = new THREE.Mesh(wallGeometry(w.width, w.height, w.depth, baseY, wi), wallMat);
@@ -521,6 +522,8 @@ export function buildArchitecture(
 		mesh.castShadow = true;
 		mesh.receiveShadow = true;
 		group.add(mesh);
+		wallMeshes.push(mesh);
+		baseIndex.push(baseY > 0 ? -1 : baseboardMatrices.length);
 		if (baseY > 0) return;
 		// Vinyl cove base. The two directions differ by 4 mm in height so that corners do not z-fight.
 		if (w.width >= w.depth) pushBox(baseboardMatrices, w.cx, 0.052, w.cz, Math.max(0.05, w.width - 0.004), 0.104, w.depth + 0.018);
@@ -528,7 +531,8 @@ export function buildArchitecture(
 	});
 	const baseGeo = coveBase();
 	disposables.push(baseGeo);
-	addInstances(baseGeo, baseboardMat, baseboardMatrices);
+	const baseboards = addInstances(baseGeo, baseboardMat, baseboardMatrices);
+	group.userData.wallParts = { meshes: wallMeshes, baseboards, baseIndex, group };
 
 	// --- Suspended ceilings (grouped so Overview Cutaway mode toggles them cleanly) ---
 	const ceilingGroup = new THREE.Group();

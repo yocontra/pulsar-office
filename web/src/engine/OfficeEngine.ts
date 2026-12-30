@@ -40,7 +40,7 @@ import {
 	resolvePlayerCollision,
 	slugifyProject,
 	type FloorLayout,
-	type Vec3, type AABB } from "./FloorLayout.ts";
+	type Vec3, type AABB, PLAYER_EYE_HEIGHT } from "./FloorLayout.ts";
 import { buildGiScene, type LightLens, type GiScene } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
@@ -50,6 +50,10 @@ import { FilmContrastEffect } from "./FilmContrastEffect.ts";
 import { breakerPosition, buildMainBreaker, outageRemark, readOutages, TRIP_AFTER, writeOutages, type MainBreaker, type OutageRow } from "./MainBreaker.ts";
 import { QUALITY_STEPS, QualityGovernor, START_STEP } from "./QualityGovernor.ts";
 import { RoomCulling } from "./RoomCulling.ts";
+import { Rubble } from "./props/Rubble.ts";
+import { WALL_DUST, WallBreaker } from "./WallBreaker.ts";
+import type { Breach, Wall } from "./WallDamage.ts";
+import type { WallParts } from "./WallView.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
@@ -165,6 +169,19 @@ export class OfficeEngine {
 	private wrecks: Wrecks | null = null;
 	/** What the player broke stays broken when the floor is rebuilt. */
 	private readonly smashed = new Set<string>();
+	/** Large broken pieces, and what is left of the walls. Both outlive a rebuild of the floor. */
+	private readonly rubble = new Rubble();
+	private readonly walls = new WallBreaker(this.rubble, {
+		changed: (walls, colliders, openings) => this.wallsChanged(walls, colliders, openings),
+		bare: (lost, dir) => this.wrecks?.wallGone(lost, dir),
+		clearMarks: (box) => this.props?.clearDecals(box),
+		chips: (at, n, count, speed) => this.rubble.scatter(at, n, [0xd9d6cb, 0xc4c0b4, 0xe8e6de, 0xd9d6cb, 0x8f8371], count, speed, count > 20 ? 0.6 : 0.25),
+		dust: (at, dir, big) => this.weapons.debrisFx.dust(at, dir, WALL_DUST, big),
+		sound: (at, size, fell) => this.audio.playWallBreak(at, size, fell),
+	});
+	/** Places where the light must be traced again, and the time since the last time that was done. */
+	private wallLight: Array<{ x: number; z: number }> = [];
+	private wallLightWait = 0;
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -278,6 +295,7 @@ export class OfficeEngine {
 		this.camera = new THREE.PerspectiveCamera(62, w / h, 0.15, 120);
 		this.scene.add(this.camera);
 
+		this.scene.add(this.rubble.group);
 		this.audio = new SpatialAudio();
 		this.weapons = new WeaponSystem(this.scene, this.camera);
 		this.weapons.setTracedLighting(this.gi !== null);
@@ -643,6 +661,7 @@ export class OfficeEngine {
 			return;
 		}
 		// Fast live update without tearing down the 3D scene
+		this.walls.adopt(nextLayout);
 		this.layout = nextLayout;
 		this.workstations?.desks.forEach((di) => {
 			const updated = nextLayout.desksByKey.get(di.slot.key);
@@ -743,6 +762,9 @@ export class OfficeEngine {
 		this.dressing = buildSetDressing(layout, this.assets, maxAniso, new Map(agents.map((a) => [a.id, a.name])));
 		layout.colliders.push(...this.dressing.colliders);
 		this.props = buildPropPhysics(layout, this.assets, this.dressing.atlas, this.dressing.plan);
+		// Everything above is placed by the whole plan. From here on the plan has the holes.
+		this.walls.build(layout, this.arch.group.userData.wallParts as WallParts, (m) => this.wrecks?.refresh(m));
+		this.props.setWalls(layout.walls);
 		if (propState) this.props.restoreState(propState);
 		this.props.onImpact = (e) => this.audio.playImpact(e.pos, e.speed, propSound(e));
 		this.scene.add(this.dressing.group, this.props.group);
@@ -848,12 +870,15 @@ export class OfficeEngine {
 		});
 		this.solids = buildSolidWorld([this.arch.group, this.dressing.group, ...(this.workstations ? [this.workstations.group] : [])], layout.bounds, open, layout.colliders);
 		this.player.solids = this.solids;
+		this.culling.graph.setBreaches(this.walls.damage.openings());
 		const gone = ({ box: { min, max } }: { box: THREE.Box3 }) => this.solids?.remove(min.x, max.x, min.z, max.z, min.y);
 		if (this.breakables) {
 			for (const o of this.breakables.objects) if (o.broken) gone(o);
 			for (const box of this.breakables.cleared) gone({ box });
-			this.breakables.onGone = gone;
+			this.breakables.onGone = (o) => { gone(o); if (this.solids) this.rubble.setSolids(this.solids.boxes); };
 		}
+		this.rubble.setSolids(this.solids.boxes);
+		this.rubble.support = (x, z, y) => this.solids?.support(x, z, y) ?? 0;
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
@@ -1458,10 +1483,19 @@ export class OfficeEngine {
 			const d = bestHitPos ? bestDist : targets[0] ? targets[0].box.distanceToPoint(origin) : (first?.dist ?? (wall < reach ? wall : null));
 			if (d !== null) { const p = origin.clone().addScaledVector(fwd, d); this.audio.playBatCrack({ x: p.x, y: p.y, z: p.z }, heavy); }
 		}
+		let shotLamp = false;
 		if (eq === "gun" && !bestHitPos && !targets.length) {
 			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
 			if (lamp) this.weapons.breakLamp(lamp, origin, fwd);
+			shotLamp = Boolean(lamp);
 			if (lamp && this.power?.isPowered && ++this.lampsShot >= TRIP_AFTER && this.tripIn === null) this.tripIn = 0.7;
+		}
+		// The building itself. What stands in front of a wall takes the blow instead.
+		if (!bestHitPos && !shotLamp) {
+			const tool = eq === "gun" ? "gun" : eq === "saw" ? "saw" : heavy ? "heavy" : "bat", wall = this.walls.aim(origin, fwd, eq === "gun" ? 40 : reach, tool);
+			const before = skin && skin.dist < (wall?.dist ?? 0) - 0.04;
+			if (wall && !before && !(eq === "gun" && (targets.length || (first && first.dist < wall.dist)))) this.walls.strike(wall, fwd, tool);
+			this.rubble.push(wall?.point ?? origin.clone().addScaledVector(fwd, 1.2), fwd, 0.5, eq === "gun" ? 0.6 : heavy ? 2.4 : 1.3);
 		}
 		if (eq === "gun") {
 			const muzzleWorld = this.weapons.getMuzzleWorldPos();
@@ -1656,6 +1690,28 @@ export class OfficeEngine {
 		this.callbacks.onPowerEvent?.(e.type);
 	}
 
+	private wallsChanged(walls: readonly Wall[], colliders: AABB[], openings: Breach[]): void {
+		if (!this.layout || !this.solids) return;
+		this.solids.setWalls(colliders, WallBreaker.sills(walls));
+		this.rubble.setSolids(this.solids.boxes);
+		this.props?.setWalls(this.layout.walls);
+		this.culling?.graph.setBreaches(openings);
+		if (!this.gi) { this.renderer.shadowMap.needsUpdate = true; return; }
+		for (const w of walls) {
+			const open = [...w.open.keys()].filter((k) => w.open[k]).map((k) => k % w.nu), a = Math.min(...open), b = Math.max(...open);
+			for (let i = a; i <= b + 3; i += 16) { const u = w.u0 + Math.min(i, b) * w.su; this.wallLight.push(w.alongX ? { x: u, z: w.mid } : { x: w.mid, z: u }); }
+		}
+	}
+
+	/** Light goes through a new hole. Several blows in a row are one change. */
+	private retraceWalls(): void {
+		this.wallLightWait++;
+		if (!this.wallLight.length || this.wallLightWait < 24 || !this.gi || !this.layout || !this.arch) return;
+		this.wallLightWait = 0;
+		this.gi.updateWalls(buildGiScene(this.layout, this.arch.group.userData.lightPanels as LightLens[], this.arch.group.userData.pictureLamps), this.wallLight);
+		this.wallLight = [];
+	}
+
 	/** Distance along a ray to the first wall, so that nobody shoots a lamp in the next room. */
 	private distanceToWall(o: THREE.Vector3, d: THREE.Vector3, maxDist: number): number {
 		let best = maxDist;
@@ -1738,7 +1794,7 @@ export class OfficeEngine {
 		}
 		const { x, z } = this.player.pos, layout = this.layout;
 		if (!layout || !this.metered?.size) return 1;
-		const e = this.metered.get(this.gi?.zoneAt(x, z) ?? "") ?? METER_REFERENCE;
+		const zone = this.gi?.zoneAt(x, z) ?? "", e = (zone.startsWith("gap-") ? null : this.metered.get(zone)) ?? METER_REFERENCE;
 		return Math.max(0.85, Math.min(1.6, (METER_REFERENCE / Math.max(e, 1e-3)) ** 0.75));
 	}
 
@@ -1891,6 +1947,8 @@ export class OfficeEngine {
 				isSprinting: !this.overviewActive && this.player.isSprinting,
 			});
 			this.dressing?.update(dt);
+			this.walls.update(dt);
+			this.rubble.update(dt, { x: this.player.pos.x, y: this.player.pos.y - PLAYER_EYE_HEIGHT, z: this.player.pos.z });
 			if (this.props && dt > 0) {
 				const p = this.player.pos;
 				const v = this.lastPropPlayerPos.sub(p).multiplyScalar(-1 / dt);
@@ -2233,6 +2291,7 @@ export class OfficeEngine {
 		this.culling?.update(this.camera, this.overviewActive || this.cullingOff);
 		if (this.gi) {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
+			this.retraceWalls();
 			this.gi.setOccluders(this.collectOccluders(), this.camera.position.x, this.camera.position.z);
 			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
@@ -2259,6 +2318,8 @@ export class OfficeEngine {
 		this.timer.dispose();
 		this.player.dispose();
 		this.audio.dispose();
+		this.walls.dispose();
+		this.rubble.dispose();
 		this.arch?.dispose();
 		this.workstations?.dispose();
 		this.characters?.dispose();

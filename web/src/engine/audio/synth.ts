@@ -166,6 +166,28 @@ export function batCrack(sr: number, seed: number): Float32Array {
 	return finish(out, sr);
 }
 
+/** A plaster board breaks: the skin snaps, the core crunches, and crumbs run down inside the wall. */
+export function wallBreak(sr: number, seed: number): Float32Array {
+	const rnd = makeRng(seed), out = alloc(sr, 0.95), at = 0.0004;
+	burst(out, sr, at, 0.0002, 0.004, 700, 6200, 1.5, rnd);
+	burst(out, sr, at, 0.001, 0.045, 60, 240, 3, rnd);
+	burst(out, sr, at + 0.002, 0.002, 0.03, 260, 1500, 1.5, rnd);
+	for (let i = 0; i < 16; i++) burst(out, sr, 0.012 + rnd() * rnd() * 0.24, 0.0004, 0.003 + rnd() * 0.012, 350 + rnd() * 500, 2200 + rnd() * 3200, 0.75 * (1 - i / 26), rnd);
+	for (let i = 0; i < 22; i++) burst(out, sr, 0.16 + rnd() * 0.6, 0.0005, 0.002 + rnd() * 0.005, 900 + rnd() * 1500, 3600 + rnd() * 3000, 0.12 + 0.12 * rnd(), rnd);
+	return finish(out, sr);
+}
+
+/** A section of wall lands: a deep blow, boards clap on the floor, and rubble settles. */
+export function wallFall(sr: number, seed: number): Float32Array {
+	const rnd = makeRng(seed), out = alloc(sr, 1.5), at = 0.0005;
+	burst(out, sr, at, 0.003, 0.11, 32, 130, 3.4, rnd);
+	burst(out, sr, at, 0.001, 0.035, 120, 900, 2, rnd);
+	burst(out, sr, 0.03 + rnd() * 0.05, 0.001, 0.05, 90, 700, 1.4, rnd);
+	for (let i = 0; i < 26; i++) burst(out, sr, 0.03 + rnd() * rnd() * 0.75, 0.0006, 0.004 + rnd() * 0.018, 200 + rnd() * 500, 1500 + rnd() * 3000, 0.55 * (1 - i / 40), rnd);
+	for (let i = 0; i < 24; i++) burst(out, sr, 0.35 + rnd() * 0.95, 0.0006, 0.003 + rnd() * 0.006, 800 + rnd() * 1300, 3200 + rnd() * 2600, 0.1 * (0.4 + rnd()), rnd);
+	return finish(out, sr);
+}
+
 export const HURT_VARIANTS = 4;
 
 /** "Eugh": air driven out through a tight throat. The pitch jumps and falls, the vowel closes, and it ends as breath. */

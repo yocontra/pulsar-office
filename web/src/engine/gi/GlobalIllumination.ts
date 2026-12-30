@@ -132,79 +132,8 @@ export class GlobalIllumination {
 
 	setScene(scene: GiScene): void {
 		this.releaseScene();
-		const { bounds, boxes } = scene;
-		// --- Column grid: which boxes touch each 1 m column
-		const cw = Math.ceil(bounds.maxX - bounds.minX) + 2;
-		const cd = Math.ceil(bounds.maxZ - bounds.minZ) + 2;
-		const ox = bounds.minX - 1;
-		const oz = bounds.minZ - 1;
-		const cols: number[][] = Array.from({ length: cw * cd }, () => []);
-		boxes.forEach((b, i) => {
-			const x0 = Math.max(0, Math.floor(b.min[0] - ox));
-			const x1 = Math.min(cw - 1, Math.floor(b.max[0] - ox));
-			const z0 = Math.max(0, Math.floor(b.min[2] - oz));
-			const z1 = Math.min(cd - 1, Math.floor(b.max[2] - oz));
-			for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cols[z * cw + x]!.push(i);
-		});
-		// Floors, ceilings and lamps come last in each list: a ray only meets them where it leaves the height of the room.
-		const isCeiling = (b: GiBox) => b.facing === "-y" || (b.min[1] > 2.3 && b.max[0] - b.min[0] > 1 && b.max[2] - b.min[2] > 1);
-		const isFlat = (b: GiBox) => b.max[1] <= 0.001 || isCeiling(b);
-		const cellData = new Float32Array(cw * cd * 4);
-		const flat: number[] = [];
-		cols.forEach((c, i) => {
-			const solid = c.filter((k) => !isFlat(boxes[k]!));
-			const planes = c.filter((k) => isFlat(boxes[k]!));
-			const top = Math.min(100, ...planes.filter((k) => isCeiling(boxes[k]!)).map((k) => boxes[k]!.min[1]));
-			cellData.set([flat.length, c.length, solid.length, top], i * 4);
-			flat.push(...solid, ...planes);
-		});
-		// Panels that can light each column, sorted by nothing: the shader applies the exact radius.
-		const lightCells = new Float32Array(cw * cd * 2);
-		const panelIdx = boxes.flatMap((b, i) => (b.facing ? [i] : []));
-		for (let z = 0; z < cd; z++) {
-			for (let x = 0; x < cw; x++) {
-				const start = flat.length;
-				// Every lamp of the own room, however far. Lamps of other rooms only when they are close to a doorway's reach.
-				const wx = ox + x + 0.5;
-				const wz = oz + z + 0.5;
-				const home = scene.zones.filter((q) => wx > q.minX - 1 && wx < q.maxX + 1 && wz > q.minZ - 1 && wz < q.maxZ + 1);
-				for (const i of panelIdx) {
-					const b = boxes[i]!;
-					const bx = (b.min[0] + b.max[0]) / 2;
-					const bz = (b.min[2] + b.max[2]) / 2;
-					const own = home.some((q) => bx > q.minX - 0.3 && bx < q.maxX + 0.3 && bz > q.minZ - 0.3 && bz < q.maxZ + 0.3);
-					const reach = own ? 16.75 : 8.25;
-					if ((bx - wx) ** 2 + (bz - wz) ** 2 < reach * reach) flat.push(i);
-				}
-				lightCells[(z * cw + x) * 2] = start;
-				lightCells[(z * cw + x) * 2 + 1] = flat.length - start;
-			}
-		}
-		const idx = new Float32Array(INDEX_ROW * Math.max(1, Math.ceil(flat.length / INDEX_ROW)));
-		idx.set(flat);
-		const rows = Math.max(1, Math.ceil(boxes.length / BOX_ROW));
-		const data = new Float32Array(BOX_ROW * 4 * rows * 4);
-		boxes.forEach((b, i) => {
-			const o = i * 16;
-			data.set(b.min, o);
-			data.set(b.max, o + 4);
-			data[o + 3] = b.facing ? FACING[b.facing] : 0;
-			data.set(b.albedo, o + 8);
-			if (b.emit) data.set(b.emit, o + 12);
-			if (b.emit && b.lightId) {
-				this.lights.set(b.lightId, { index: i, base: b.emit, x: (b.min[0] + b.max[0]) / 2, z: (b.min[2] + b.max[2]) / 2 });
-				const lv = this.levels.get(b.lightId);
-				if (lv !== undefined) for (let k = 0; k < 3; k++) data[o + 12 + k] = b.emit[k]! * lv;
-			}
-		});
-		this.boxData = data;
-		this.boxTex = dataTexture(data, BOX_ROW * 4, rows, THREE.RGBAFormat);
-		shared.uGiBoxes.value = this.boxTex;
-		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGBAFormat);
-		shared.uGiLightCells.value = dataTexture(lightCells, cw, cd, THREE.RGFormat);
-		shared.uGiIndex.value = dataTexture(idx, INDEX_ROW, idx.length / INDEX_ROW, THREE.RedFormat);
-		shared.uGiCellInfo.value.set(ox, oz, cw, cd);
-
+		this.uploadBoxes(scene);
+		const { bounds } = scene;
 		// --- Irradiance volume
 		const w = bounds.maxX - bounds.minX;
 		const d = bounds.maxZ - bounds.minZ;
@@ -251,6 +180,100 @@ export class GlobalIllumination {
 		this.jobs = [{ region: this.fullRegion(), epochs: [48, 24, 24].map((rays, i) => ({ rays, bounce: i > 0 })), epoch: 0, batch: 0, tile: 0 }];
 	}
 
+	/** The whole floor was traced once. From then on the light that is there is the first guess for what bounces, so no change makes a ceiling dark for a moment. */
+	private complete = false;
+	/** Which lamps reach which column. Lamps do not move when a wall breaks. */
+	private lampLists: { key: string; cells: Float32Array; flat: number[] } | null = null;
+
+	private lampsPerColumn(scene: GiScene, panelIdx: readonly number[], ox: number, oz: number, cw: number, cd: number): { cells: Float32Array; flat: number[] } {
+		const cells = new Float32Array(cw * cd * 2), flat: number[] = [];
+		for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+			const start = flat.length;
+			// Every lamp of the own room, however far. Lamps of other rooms only when they are close to a doorway's reach.
+			const wx = ox + x + 0.5, wz = oz + z + 0.5;
+			const home = scene.zones.filter((q) => wx > q.minX - 1 && wx < q.maxX + 1 && wz > q.minZ - 1 && wz < q.maxZ + 1);
+			for (const i of panelIdx) {
+				const b = scene.boxes[i]!, bx = (b.min[0] + b.max[0]) / 2, bz = (b.min[2] + b.max[2]) / 2;
+				const own = home.some((q) => bx > q.minX - 0.3 && bx < q.maxX + 0.3 && bz > q.minZ - 0.3 && bz < q.maxZ + 0.3);
+				const reach = own ? 16.75 : 8.25;
+				if ((bx - wx) ** 2 + (bz - wz) ** 2 < reach * reach) flat.push(i);
+			}
+			cells[(z * cw + x) * 2] = start;
+			cells[(z * cw + x) * 2 + 1] = flat.length - start;
+		}
+		return { cells, flat };
+	}
+
+	/** What the rays meet. */
+	private uploadBoxes(scene: GiScene): void {
+		const { bounds, boxes } = scene;
+		// --- Column grid: which boxes touch each 1 m column
+		const cw = Math.ceil(bounds.maxX - bounds.minX) + 2;
+		const cd = Math.ceil(bounds.maxZ - bounds.minZ) + 2;
+		const ox = bounds.minX - 1;
+		const oz = bounds.minZ - 1;
+		const cols: number[][] = Array.from({ length: cw * cd }, () => []);
+		boxes.forEach((b, i) => {
+			const x0 = Math.max(0, Math.floor(b.min[0] - ox));
+			const x1 = Math.min(cw - 1, Math.floor(b.max[0] - ox));
+			const z0 = Math.max(0, Math.floor(b.min[2] - oz));
+			const z1 = Math.min(cd - 1, Math.floor(b.max[2] - oz));
+			for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cols[z * cw + x]!.push(i);
+		});
+		// Floors, ceilings and lamps come last in each list: a ray only meets them where it leaves the height of the room.
+		const isCeiling = (b: GiBox) => b.facing === "-y" || (b.min[1] > 2.3 && b.max[0] - b.min[0] > 1 && b.max[2] - b.min[2] > 1);
+		const isFlat = (b: GiBox) => b.max[1] <= 0.001 || isCeiling(b);
+		const cellData = new Float32Array(cw * cd * 4);
+		const panelIdx = boxes.flatMap((b, i) => (b.facing ? [i] : []));
+		const lampKey = `${cw}x${cd}|${ox}|${oz}|${scene.zones.length}|${panelIdx.join()}`;
+		if (this.lampLists?.key !== lampKey) this.lampLists = { key: lampKey, ...this.lampsPerColumn(scene, panelIdx, ox, oz, cw, cd) };
+		// The lamp lists come first, so that they stay the same when only walls change.
+		const lightCells = this.lampLists.cells.slice(), flat = this.lampLists.flat.slice();
+		cols.forEach((c, i) => {
+			const solid = c.filter((k) => !isFlat(boxes[k]!));
+			const planes = c.filter((k) => isFlat(boxes[k]!));
+			const top = Math.min(100, ...planes.filter((k) => isCeiling(boxes[k]!)).map((k) => boxes[k]!.min[1]));
+			cellData.set([flat.length, c.length, solid.length, top], i * 4);
+			flat.push(...solid, ...planes);
+		});
+		const idx = new Float32Array(INDEX_ROW * Math.max(1, Math.ceil(flat.length / INDEX_ROW)));
+		idx.set(flat);
+		const rows = Math.max(1, Math.ceil(boxes.length / BOX_ROW));
+		const data = new Float32Array(BOX_ROW * 4 * rows * 4);
+		boxes.forEach((b, i) => {
+			const o = i * 16;
+			data.set(b.min, o);
+			data.set(b.max, o + 4);
+			data[o + 3] = b.facing ? FACING[b.facing] : 0;
+			data.set(b.albedo, o + 8);
+			if (b.emit) data.set(b.emit, o + 12);
+			if (b.emit && b.lightId) {
+				this.lights.set(b.lightId, { index: i, base: b.emit, x: (b.min[0] + b.max[0]) / 2, z: (b.min[2] + b.max[2]) / 2 });
+				const lv = this.levels.get(b.lightId);
+				if (lv !== undefined) for (let k = 0; k < 3; k++) data[o + 12 + k] = b.emit[k]! * lv;
+			}
+		});
+		this.boxData = data;
+		this.boxTex = dataTexture(data, BOX_ROW * 4, rows, THREE.RGBAFormat);
+		shared.uGiBoxes.value = this.boxTex;
+		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGBAFormat);
+		shared.uGiLightCells.value = dataTexture(lightCells, cw, cd, THREE.RGFormat);
+		shared.uGiIndex.value = dataTexture(idx, INDEX_ROW, idx.length / INDEX_ROW, THREE.RedFormat);
+		shared.uGiCellInfo.value.set(ox, oz, cw, cd);
+	}
+
+	/**
+	 * Walls changed near these places: the rays meet the new boxes, and only the light around them is traced again.
+	 * Until then the old light stays, so nothing goes dark.
+	 */
+	updateWalls(scene: GiScene, places: ReadonlyArray<{ x: number; z: number }>): void {
+		if (!this.accum || !places.length) return;
+		for (const t of [shared.uGiBoxes, shared.uGiCells, shared.uGiIndex, shared.uGiLightCells]) t.value?.dispose();
+		this.lights.clear();
+		this.uploadBoxes(scene);
+		for (const p of places) this.touch(p.x, p.z, 7);
+	}
+
 	/** Scales a light's emission. 0 is off. The surroundings are re-traced over the next frames. */
 	setLight(lightId: string, level: number): void {
 		const l = this.lights.get(lightId);
@@ -261,9 +284,14 @@ export class GlobalIllumination {
 		// Nothing traced yet: the pending bake already picks up the new value.
 		const j = this.jobs[0];
 		if (j && j.epoch === 0 && j.batch === 0 && j.tile === 0) return;
-		const r = 13 / shared.uGiVoxel.value.x;
-		const cx = (l.x - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x;
-		const cz = (l.z - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
+		this.touch(l.x, l.z, 13);
+	}
+
+	/** The light within this many metres has to be traced again. */
+	private touch(x: number, z: number, reach: number): void {
+		const r = reach / shared.uGiVoxel.value.x;
+		const cx = (x - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x;
+		const cz = (z - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
 		const f = this.fullRegion();
 		const n = { x0: Math.max(0, Math.floor(cx - r)), x1: Math.min(f.x1, Math.ceil(cx + r)), z0: Math.max(0, Math.floor(cz - r)), z1: Math.min(f.z1, Math.ceil(cz + r)) };
 		const q = this.dirty;
@@ -428,7 +456,7 @@ export class GlobalIllumination {
 		// A new change restarts only after the running quick pass, so a flickering light still converges.
 		if (this.dirty && (!this.jobs[0] || this.jobs[0].fine)) {
 			const d = this.dirty;
-			this.jobs = [{ region: d, epochs: [16, 16, 16].map((rays, i) => ({ rays, bounce: i > 0 || this.primed })), epoch: 0, batch: 0, tile: 0 }];
+			this.jobs = [{ region: d, epochs: [16, 16, 16].map((rays, i) => ({ rays, bounce: i > 0 || this.primed || this.complete })), epoch: 0, batch: 0, tile: 0 }];
 			for (const z of this.zones) if (z.x0 < d.x1 && z.x1 > d.x0 && z.z0 < d.z1 && z.z1 > d.z0) this.coarse.add(z);
 			this.dirty = null;
 			this.primed = false;
@@ -484,7 +512,7 @@ export class GlobalIllumination {
 				this.draw(this.resolve, this.display!, 0, tiles);
 				job.batch = 0;
 				job.epoch++;
-				if (job.epoch >= job.epochs.length) this.jobs.shift();
+				if (job.epoch >= job.epochs.length) { this.jobs.shift(); this.complete = true; }
 			}
 		}
 		return n * area * RAYS_COST;
@@ -511,7 +539,7 @@ export class GlobalIllumination {
 		this.rest?.dispose();
 		this.levelMap?.dispose();
 		this.full = this.rest = this.levelMap = null;
-		this.switching = this.primed = false;
+		this.switching = this.primed = this.complete = false;
 		shared.uGiBoxes.value?.dispose();
 		shared.uGiCells.value?.dispose();
 		shared.uGiIndex.value?.dispose();
