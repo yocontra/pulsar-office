@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { chamferBox, mergeParts } from "./materials/geometry.ts";
 import type { HandoffLink } from "../../../src/shared/types.ts";
 import {
 	buildMessageTubeSpline,
@@ -106,14 +107,21 @@ function makeMemoTexture(
 	return tex;
 }
 
+/** Radius of the glass bends, and of the hidden turn inside a diverter box. */
+const BEND = 0.5;
+const DIVERTER_TURN = 0.15;
+const PIPE = 0.052;
+
 /** Build a smooth pipe centerline with swept quadratic-bezier elbows at every corner (no sharp kinks). */
-function buildFilletedPipeCurve(rawPoints: Vec3[], bendRadius = 0.34): THREE.CurvePath<THREE.Vector3> {
+function buildFilletedPipeCurve(rawPoints: Vec3[], radiusAt: (p: THREE.Vector3) => number = () => BEND): THREE.CurvePath<THREE.Vector3> {
 	const pts: THREE.Vector3[] = [];
 	for (const p of rawPoints) {
 		const v = new THREE.Vector3(p.x, p.y, p.z);
-		if (pts.length === 0 || pts[pts.length - 1]!.distanceTo(v) > 0.05) {
-			pts.push(v);
-		}
+		if (pts.length && pts[pts.length - 1]!.distanceTo(v) <= 0.05) continue;
+		// A point in the middle of a straight run would shorten the bend beside it.
+		const a = pts[pts.length - 2], b = pts[pts.length - 1];
+		if (a && b && b.clone().sub(a).normalize().dot(v.clone().sub(b).normalize()) > 0.995) pts.pop();
+		pts.push(v);
 	}
 	const path = new THREE.CurvePath<THREE.Vector3>();
 	if (pts.length < 2) return path;
@@ -138,7 +146,7 @@ function buildFilletedPipeCurve(rawPoints: Vec3[], bendRadius = 0.34): THREE.Cur
 			// Nearly straight — skip fillet
 			continue;
 		}
-		const r = Math.min(bendRadius, lenIn * 0.42, lenOut * 0.42);
+		const r = Math.min(radiusAt(curr), lenIn * 0.46, lenOut * 0.46);
 		const pIn = curr.clone().addScaledVector(dIn, -r);
 		const pOut = curr.clone().addScaledVector(dOut, r);
 		if (cursor.distanceTo(pIn) > 0.02) {
@@ -162,11 +170,11 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 	group.name = "PneumaticTubes";
 
 	const glassMat = new THREE.MeshPhysicalMaterial({
-		color: 0x7fdcc0,
+		color: 0xa9d8c8,
 		roughness: 0.04,
 		metalness: 0.24,
 		transparent: true,
-		opacity: 0.44,
+		opacity: 0.3,
 		clearcoat: 1.0,
 		clearcoatRoughness: 0.04,
 		depthWrite: false,
@@ -178,82 +186,107 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 	});
 	const disposables: Array<{ dispose: () => void }> = [glassMat, brassMat];
 
-	// Sleek continuous overhead glass pipes (no hanging ceiling rings or hanger rods)
-	const teeGeo = new THREE.CylinderGeometry(0.068, 0.068, 0.16, 14);
-	teeGeo.rotateX(Math.PI / 2);
-	disposables.push(teeGeo);
+	// The network as a graph: straight edges between nodes. A corner of two pipes is a glass bend; where three or more
+	// meet, the pipes end in a steel diverter box, as in a real pneumatic post.
+	const nodes = new Map<string, { p: Vec3; to: Set<string> }>();
+	const keyOf = (p: Vec3) => `${Math.round(p.x * 20)},${Math.round(p.y * 20)},${Math.round(p.z * 20)}`;
+	const node = (p: Vec3) => {
+		const k = keyOf(p);
+		if (!nodes.has(k)) nodes.set(k, { p, to: new Set() });
+		return k;
+	};
+	const chain = (points: Vec3[]) => {
+		for (let i = 1; i < points.length; i++) {
+			const a = node(points[i - 1]!), b = node(points[i]!);
+			if (a === b) continue;
+			nodes.get(a)!.to.add(b);
+			nodes.get(b)!.to.add(a);
+		}
+	};
+	const served = layout.rooms.filter((r) => r.clusterCenters.length > 0);
+	const at = (x: number, z: number, y = TUBE_Y): Vec3 => ({ x, y, z });
+	const doorZs = [...new Set(served.map((r) => r.door.pos.z))];
+	chain([layout.lobby.minZ - 0.15, ...doorZs, layout.corridor.minZ + 1.4].sort((a, b) => b - a).map((z) => at(0, z)));
+	for (const room of served) {
+		const doorZ = room.door.pos.z, side = Math.sign(room.door.pos.x) || 1;
+		const cols = new Map<number, Vec3[]>();
+		for (const cc of room.clusterCenters) {
+			const k = Math.round(cc.x * 10);
+			cols.set(k, [...(cols.get(k) ?? []), cc]);
+		}
+		const xs = [...cols.values()].map((l) => l[0]!.x);
+		chain([0, ...xs].sort((a, b) => (a - b) * side).map((x) => at(x, doorZ)));
+		for (const list of cols.values()) {
+			const x = list[0]!.x;
+			chain([doorZ, ...list.map((c) => c.z)].sort((a, b) => a - b).map((z) => at(x, z)));
+			for (const c of list) chain([at(x, c.z), at(x, c.z, DESK_HEIGHT + 0.56)]);
+		}
+	}
+	const collinear = (k: string) => {
+		const n = nodes.get(k)!, [a, b] = [...n.to].map((t) => nodes.get(t)!.p);
+		if (!a || !b) return false;
+		const u = new THREE.Vector3(a.x - n.p.x, a.y - n.p.y, a.z - n.p.z).normalize(), v = new THREE.Vector3(b.x - n.p.x, b.y - n.p.y, b.z - n.p.z).normalize();
+		return u.dot(v) < -0.995;
+	};
+	const isDiverter = (k: string) => (nodes.get(k)?.to.size ?? 0) > 2;
+	const turnAt = (p: THREE.Vector3) => (isDiverter(keyOf(p)) ? DIVERTER_TURN : BEND);
 
-	const addTubeRun = (points: Vec3[], radius = 0.052) => {
-		const curve = buildFilletedPipeCurve(points, 0.34);
-		if (curve.curves.length === 0) return;
-		const totalLen = curve.getLength();
-		const segs = Math.max(48, Math.round(totalLen * 14));
-		const geo = new THREE.TubeGeometry(curve, segs, radius, 14, false);
-		const mesh = new THREE.Mesh(geo, glassMat);
+	const glassParts: THREE.BufferGeometry[] = [], steelParts: THREE.BufferGeometry[] = [], ringParts: THREE.BufferGeometry[] = [];
+	const zAxis = new THREE.Vector3(0, 0, 1);
+	const coupling = (p: THREE.Vector3, dir: THREE.Vector3, len = 0.05) => {
+		// A ring with thickness and an open bore: the carrier passes through it.
+		const r = PIPE + 0.009, h = len / 2, ring = [[PIPE, -h], [r - 0.002, -h], [r, -h + 0.002], [r, h - 0.002], [r - 0.002, h], [PIPE, h]].map(([x, y]) => new THREE.Vector2(x, y));
+		const g = new THREE.LatheGeometry(ring, 28).rotateX(Math.PI / 2);
+		g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(zAxis, dir));
+		ringParts.push(g.translate(p.x, p.y, p.z));
+	};
+	const run = (keys: string[]) => {
+		const curve = buildFilletedPipeCurve(keys.map((k) => nodes.get(k)!.p), turnAt);
+		for (const c of curve.curves) {
+			const bend = c instanceof THREE.QuadraticBezierCurve3;
+			glassParts.push(new THREE.TubeGeometry(c, bend ? 22 : 1, PIPE, 26, false));
+			// Glass comes in lengths: a coupling at both ends of each bend and every 2.4 m on a straight.
+			if (bend) { coupling(c.getPoint(0), c.getTangent(0)); coupling(c.getPoint(1), c.getTangent(1)); }
+			else for (let i = 1, n = Math.round(c.getLength() / 2.4); i < n; i++) coupling(c.getPoint(i / n), c.getTangent(0));
+		}
+	};
+	const done = new Set<string>();
+	const edge = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+	for (const [k, n] of nodes) {
+		if (n.to.size === 2) continue; // a run starts at an end or at a diverter
+		for (const first of n.to) {
+			if (done.has(edge(k, first))) continue;
+			const keys = [k];
+			let prev = k, cur: string | undefined = first;
+			while (cur) {
+				done.add(edge(prev, cur));
+				if (nodes.get(cur)!.to.size !== 2 || !collinear(cur)) keys.push(cur);
+				if (nodes.get(cur)!.to.size !== 2) break;
+				const next: string | undefined = [...nodes.get(cur)!.to].find((t) => t !== prev);
+				prev = cur;
+				cur = next;
+			}
+			run(keys);
+		}
+	}
+	for (const [k, n] of nodes) {
+		if (!isDiverter(k)) continue;
+		const { x, y, z } = n.p;
+		steelParts.push(chamferBox(0.34, 0.15, 0.34, 0.006).translate(x, y, z), chamferBox(0.3, 0.012, 0.3, 0.003).translate(x, y - 0.079, z));
+		for (const t of n.to) {
+			const q = nodes.get(t)!.p, d = new THREE.Vector3(q.x - x, q.y - y, q.z - z).normalize();
+			coupling(new THREE.Vector3(x, y, z).addScaledVector(d, d.y ? 0.095 : 0.19), d, 0.06);
+		}
+	}
+	const steelMat = new THREE.MeshStandardMaterial({ color: 0xc3c7c2, roughness: 0.42, metalness: 0.2 });
+	disposables.push(steelMat);
+	for (const [parts, mat] of [[glassParts, glassMat], [ringParts, brassMat], [steelParts, steelMat]] as const) {
+		if (!parts.length) continue;
+		const geo = mergeParts(parts.map((g) => g));
+		const mesh = new THREE.Mesh(geo, mat);
+		mesh.castShadow = false;
 		group.add(mesh);
 		disposables.push(geo);
-	};
-
-	// Main corridor spine running overhead down the corridor (starts clear of lobby archSign)
-	addTubeRun([
-		{ x: 0, y: TUBE_Y, z: layout.lobby.minZ - 0.15 },
-		{ x: 0, y: TUBE_Y, z: layout.corridor.minZ + 1.4 },
-	]);
-
-	// Branch clean orthogonal overhead glass manifold into every project room & down to each cluster
-	for (const room of layout.rooms) {
-		if (room.clusterCenters.length === 0) continue;
-		const doorZ = room.door.pos.z;
-		const tee = new THREE.Mesh(teeGeo, brassMat);
-		tee.position.set(0, TUBE_Y, doorZ);
-		group.add(tee);
-
-		// Group clusters by column X so multi-row rooms share one room header and one sub-header per column
-		const byCol = new Map<number, { x: number; clusters: Vec3[] }>();
-		let farX = 0;
-		for (const cc of room.clusterCenters) {
-			if (Math.abs(cc.x) > Math.abs(farX)) farX = cc.x;
-			const key = Math.round(cc.x * 10);
-			let col = byCol.get(key);
-			if (!col) {
-				col = { x: cc.x, clusters: [] };
-				byCol.set(key, col);
-			}
-			col.clusters.push(cc);
-		}
-
-		// Single horizontal header from corridor spine to farthest column X
-		if (Math.abs(farX) > 0.1) {
-			addTubeRun([
-				{ x: 0, y: TUBE_Y, z: doorZ },
-				{ x: farX, y: TUBE_Y, z: doorZ },
-			]);
-		}
-
-		for (const col of byCol.values()) {
-			let minZ = doorZ;
-			let maxZ = doorZ;
-			for (const cc of col.clusters) {
-				if (cc.z < minZ) minZ = cc.z;
-				if (cc.z > maxZ) maxZ = cc.z;
-			}
-			if (maxZ - minZ > 0.2) {
-				const colTee = new THREE.Mesh(teeGeo, brassMat);
-				colTee.rotation.y = Math.PI / 2;
-				colTee.position.set(col.x, TUBE_Y, doorZ);
-				group.add(colTee);
-				addTubeRun([
-					{ x: col.x, y: TUBE_Y, z: minZ },
-					{ x: col.x, y: TUBE_Y, z: maxZ },
-				]);
-			}
-			for (const cc of col.clusters) {
-				addTubeRun([
-					{ x: cc.x, y: TUBE_Y, z: cc.z },
-					{ x: cc.x, y: DESK_HEIGHT + 0.56, z: cc.z },
-				]);
-			}
-		}
 	}
 
 	// The carrier: a clear barrel with a rolled sheet inside, felt rings that seal against the pipe, and brass end caps.
@@ -317,7 +350,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			const b = desksByAgent.get(link.toId);
 			if (!a || !b) continue;
 			const pts = buildMessageTubeSpline(layout, a.tubeDropTop, b.tubeDropTop);
-			const curve = buildFilletedPipeCurve(pts, 0.34);
+			const curve = buildFilletedPipeCurve(pts, turnAt);
 			if (curve.curves.length === 0) continue;
 			const geo = new THREE.TubeGeometry(curve, Math.max(48, Math.round(curve.getLength() * 14)), 0.018, 8, false);
 			handoffGroup.add(new THREE.Mesh(geo, handoffMat));
@@ -356,7 +389,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		priority,
 	}) => {
 		const pts = buildMessageTubeSpline(layout, fromPos, toPos);
-		const curve = buildFilletedPipeCurve(pts, 0.34);
+		const curve = buildFilletedPipeCurve(pts, turnAt);
 		if (curve.curves.length === 0) return;
 		const urgent = priority === "urgent";
 		const color = urgent ? 0xff2f42 : priority === "fyi" ? 0x70f0c8 : 0xffbe5c;
@@ -378,6 +411,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			add(carrier.knob, brassMat, side * 0.168, side > 0);
 		}
 
+		cap.scale.setScalar(0.72); // short and slim enough for the bends
 		const startPt = curve.getPoint(0);
 		cap.position.copy(startPt);
 		group.add(cap);
@@ -387,7 +421,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			curve,
 			mesh: cap,
 			progress: 0,
-			duration: Math.max(2.6, Math.min(5.0, len / 4.2)),
+			duration: Math.max(2.6, Math.min(9, len / 5.2)),
 			toPos,
 			toDesk,
 			fromName,

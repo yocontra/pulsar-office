@@ -231,7 +231,7 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 	{
 		vec4 under = texture2D( map, vec2( vMapUv.x, 0.325 ) );
 		// The atlas paints an open eye socket where a lowered lid lies. The lid gets the skin from below the eye.
-		float lid = uAmount * ( 1.0 - smoothstep( 0.13, 0.20, length( ( fp.xy - vec2( 0.5, 0.0 ) ) * vec2( 0.46, 1.0 ) ) ) );
+		float lid = uAmount * ( 1.0 - smoothstep( 0.13, 0.20, length( ( fp.xy - vec2( 0.5, 0.0 ) ) * vec2( 0.46, 1.0 ) ) ) ) * smoothstep( - 1.1, - 0.7, fp.z ); // the front of the head only
 		float dark = 1.0 - smoothstep( 0.5, 0.92, chLum( diffuseColor.rgb ) / max( chLum( under.rgb ), 0.01 ) );
 		diffuseColor.rgb = mix( diffuseColor.rgb, under.rgb * vec3( 0.92, 0.80, 0.76 ), lid * dark );
 		chLid = lid;

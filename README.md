@@ -44,7 +44,7 @@ bun run preview
 
 ## Screenshots
 
-| Reception Lobby & Live Fleet Board | Hallway Status Blade Signs (Red / Green / Grey) |
+| Reception Lobby & Live Fleet Board | Hallway Status Blade Signs |
 | --- | --- |
 | ![Reception Lobby](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/01-lobby.jpg) | ![Hallway Status Blade Signs](https://raw.githubusercontent.com/yocontra/pulsar-office/main/docs/media/02-hallway-status.jpg) |
 
@@ -72,7 +72,7 @@ bun run preview
 | `L` | Call a cross-project **Project Leads Sync** |
 | `G` | Jump straight to the next blocked agent |
 | `O` | Toggle cutaway roof-off floor overview |
-| `B` | Open or close the main breaker (emergency lighting) |
+| `B` | Cut the power. Only the lever at the far end of the corridor (`E`) brings it back, and the batteries run flat |
 | `H` / `?` | Tap to show the toolbar and all controls, hold to look at them |
 | `Esc` | Free the pointer and show the toolbar |
 | `U` | Hide or show the whole interface |
@@ -83,8 +83,11 @@ bun run preview
 
 ## Highlights
 
+- **Real light**: A path tracer runs in the browser and bakes the light of every lamp while you play. Shoot a lamp and that part of the room goes dark. Cut the power and the building falls back to red battery lamps that go flat one by one.
+- **A solid, breakable world**: Mugs, glasses and the small things on tables and shelves shatter. Lamps burst and drop their glass. Bullets must hit the body, and furniture, plants and people stop you.
+- **Full native resolution**: The picture never renders below your display. When the machine is busy, effects step down and the resolution does not.
 - **Dynamic 1..100+ agent floor**: Each project gets its own wing that automatically scales into a balanced 2D cluster grid as agents join, with curated landscape showcase art on the walls and original oil paintings in common spaces.
-- **Unmistakable hallway status blade signs**: Protruding double-sided backlit signs let you scan the whole corridor at a glance — **red** (needs attention), **green** (working), **grey** (all idle), **dark** (vacant).
+- **Hallway status blade signs**: Double-sided signs let you scan the whole corridor at a glance: a **red plate** (someone needs you), a **green dot** (working), a **white dot** (idle), a **dark dot** (vacant).
 - **Dedicated Boardroom + side huddle rooms**: **Conference Room A** stays reserved exclusively for your meetings (`[M]` wing meeting, `[L]` project leads sync), while every agent leading active subagents gets its own side room (`B`, `C`, ...) with subagent NPCs typing on laptops and spatial coordination audio.
 - **Boss's Office & executive reports**: Agents hand-deliver finished manila folders to your walnut desk. Open a folder for an enlarged report dossier, or sit in the executive leather chair (`[F]` / `[E]`) to open the embedded Manager Web Console.
 - **Spatial audio & in-browser neural TTS**: Zero-config natural speech via **Kokoro-82M** (WebGPU / WASM fallback) with HRTF 3D panning, wall occlusion, mechanical keystrokes, listening animations, and jaw lip-sync. No external API keys required (optional Cartesia / ElevenLabs / OpenAI keys supported).

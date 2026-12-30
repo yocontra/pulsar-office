@@ -40,20 +40,21 @@ import {
 	resolvePlayerCollision,
 	slugifyProject,
 	type FloorLayout,
-	type Vec3,
-} from "./FloorLayout.ts";
+	type Vec3, type AABB } from "./FloorLayout.ts";
 import { buildGiScene, type LightLens, type GiScene } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
 import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { FilmContrastEffect } from "./FilmContrastEffect.ts";
-import { TRIP_AFTER, breakerPosition, buildMainBreaker, type MainBreaker } from "./MainBreaker.ts";
+import { breakerPosition, buildMainBreaker, outageRemark, readOutages, TRIP_AFTER, writeOutages, type MainBreaker, type OutageRow } from "./MainBreaker.ts";
 import { QualityGovernor } from "./QualityGovernor.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
+import { Breakables, type BreakPart, instanceParts } from "./props/Breakables.ts";
+import { solidBoxes } from "./SolidMap.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
 import { WeaponOverlayPass } from "./WeaponOverlayPass.ts";
@@ -80,6 +81,7 @@ export interface EngineCallbacks {
 	onPowerEvent?: (kind: PowerEvent["type"]) => void;
 	/** The old wiring gave up: too many lamps were shot out. */
 	onBreakerTrip?: () => void;
+	onOutageLogged?: (row: OutageRow) => void;
 }
 
 export interface EngineStats {
@@ -102,7 +104,7 @@ export interface EngineStats {
 const PROP_SOUND: Partial<Record<PropImpact["kind"], "ceramic" | "paper" | "metal">> = {
 	mug: "ceramic", shard: "ceramic", paper: "paper", leaf: "paper", bin: "metal", stool: "metal", stapler: "metal", casing: "metal",
 };
-const propSound = (e: PropImpact) => PROP_SOUND[e.kind] ?? "plastic";
+const propSound = (e: PropImpact) => e.sound ?? PROP_SOUND[e.kind] ?? "plastic";
 
 /** Incident light (see `GlobalIllumination.meter`) that needs no correction: the corridor. */
 const METER_REFERENCE = 1.8;
@@ -155,6 +157,11 @@ export class OfficeEngine {
 	private smaaPass: EffectPass | null = null;
 	private emergencyLenses: THREE.InstancedMesh | null = null;
 	private emergencyMat: THREE.MeshStandardMaterial | null = null;
+	private emergencyIds: string[] = [];
+	private solids: AABB[] = [];
+	private breakables: Breakables | null = null;
+	/** What the player broke stays broken when the floor is rebuilt. */
+	private readonly smashed = new Set<string>();
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -202,7 +209,6 @@ export class OfficeEngine {
 	private readonly container: HTMLElement;
 	private readonly callbacks: EngineCallbacks;
 	private resizeObserver: ResizeObserver;
-	private hitStopTimer = 0;
 	private bossDeskArrivedAt = new Map<string, number>();
 	private coffeeBanterTimer = 6;
 	private coffeeBanterIdx = 0;
@@ -737,6 +743,13 @@ export class OfficeEngine {
 		if (propState) this.props.restoreState(propState);
 		this.props.onImpact = (e) => this.audio.playImpact(e.pos, e.speed, propSound(e));
 		this.scene.add(this.dressing.group, this.props.group);
+		const glasses: BreakPart[] = [];
+		this.arch.group.updateMatrixWorld(true);
+		this.arch.group.traverse((o) => {
+			const m = o as THREE.InstancedMesh;
+			if (m.isInstancedMesh && m.userData.breaks) glasses.push(...instanceParts(m, "glass", 0xdfeae8));
+		});
+		this.breakables = new Breakables([...this.dressing.breakParts(), ...glasses], this.smashed);
 		if (this.overviewActive) {
 			this.arch.setCeilingsVisible(false);
 			this.dressing.ceiling.visible = false;
@@ -821,6 +834,14 @@ export class OfficeEngine {
 			this.breaker = buildMainBreaker(layout, maxAniso);
 			this.arch.group.add(this.breaker.group);
 		}
+		// What you can see, you cannot walk through.
+		const doors = [layout.coffeeRoom.door, layout.bossOffice.door, layout.weaponsRoom.door, ...layout.rooms.map((r) => r.door), ...layout.conferenceRooms.map((r) => r.door)];
+		const open = doors.map(({ pos, normalX, width }) => {
+			const alongZ = Math.abs(normalX) > 0.5, hx = alongZ ? 0.7 : width / 2 - 0.04, hz = alongZ ? width / 2 - 0.04 : 0.7;
+			return { minX: pos.x - hx, maxX: pos.x + hx, minZ: pos.z - hz, maxZ: pos.z + hz };
+		});
+		this.solids = [...layout.colliders, ...solidBoxes([this.arch.group, this.dressing.group], layout.bounds, open, layout.colliders)];
+		layout.playerColliders = [...this.solids];
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
@@ -868,7 +889,7 @@ export class OfficeEngine {
 					const dz = this.player.pos.z - prevRoom.door.pos.z;
 					const clampedX = Math.max(nextRoom.minX + 0.65, Math.min(nextRoom.maxX - 0.65, nextRoom.door.pos.x + dx));
 					const clampedZ = Math.max(nextRoom.minZ + 0.65, Math.min(nextRoom.maxZ - 0.65, nextRoom.door.pos.z + dz));
-					const safe = resolvePlayerCollision({ x: clampedX, y: this.player.pos.y, z: clampedZ }, PLAYER_RADIUS, layout.colliders);
+					const safe = resolvePlayerCollision({ x: clampedX, y: this.player.pos.y, z: clampedZ }, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
 					this.player.pos.set(safe.x, safe.y, safe.z);
 				} else {
 					this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
@@ -882,7 +903,7 @@ export class OfficeEngine {
 				);
 				this.player.pos.set(safe.x, safe.y, safe.z);
 			} else {
-				const safe = resolvePlayerCollision(this.player.pos, PLAYER_RADIUS, layout.colliders);
+				const safe = resolvePlayerCollision(this.player.pos, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
 				this.player.pos.set(safe.x, safe.y, safe.z);
 			}
 		} else if (!prevLayout && this.player.pos.lengthSq() < 15 && this.player.pos.z === 3.4) {
@@ -1379,6 +1400,17 @@ export class OfficeEngine {
 
 			const hit = rayToCap <= rayRadius || (eq !== "gun" && centerDist <= maxDist && dot >= minDot);
 			if (!hit) continue;
+			if (eq === "gun" && !isDown) {
+				// A bullet must meet the head, the trunk or a limb. The wide capsule above only finds the candidates.
+				const z = this.characters?.raycastAgentHitZone(ap.agentId, origin, fwd, maxDist, 1);
+				if (z && z.dist < bestDist) {
+					bestDist = z.dist;
+					bestId = ap.agentId;
+					bestHeadshot = z.headshot;
+					bestHitPos = new THREE.Vector3(z.hitPos.x, z.hitPos.y, z.hitPos.z);
+				}
+				continue;
+			}
 			if (tRay < bestDist) {
 				bestDist = tRay;
 				bestId = ap.agentId;
@@ -1395,8 +1427,17 @@ export class OfficeEngine {
 
 		// Impulse in N s: an 8 g bullet at 350 m/s, a 0.9 kg bat at 12 m/s, a saw stroke.
 		const reach = bestHitPos ? bestDist : eq === "gun" ? 40 : eq === "bat" ? 1.7 : 1.3;
-		this.props?.applyImpulseRay(origin, fwd, reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
-		if (eq === "gun" && !bestHitPos) {
+		const clear = Math.min(reach, this.distanceToWall(origin, fwd, reach) + 0.12);
+		const thing = eq === "gun" ? this.breakables?.raycast(origin, fwd, clear) : null;
+		const first = this.props?.applyImpulseRay(origin, fwd, thing ? thing.dist : reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
+		// A bullet breaks the first thing it meets; a swing clears what stands in its way.
+		const targets = eq === "gun" ? (thing && !(first && first.dist < thing.dist - 0.06) ? [thing.object] : []) : (this.breakables?.sweep(origin, fwd, clear, eq === "bat" ? 0.24 : 0.14).slice(0, heavy ? 6 : 3) ?? []);
+		for (const o of targets) {
+			this.breakables!.smash(o);
+			this.props?.burst(o.box, [...new Set(o.parts.map((p) => p.color))], fwd, o.material);
+			if (eq === "gun") { bestId = null; bestHitPos = null; }
+		}
+		if (eq === "gun" && !bestHitPos && !targets.length) {
 			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
 			if (lamp) this.weapons.breakLamp(lamp, origin, fwd);
 			if (lamp && this.power?.isPowered && ++this.lampsShot >= TRIP_AFTER && this.tripIn === null) this.tripIn = 0.7;
@@ -1425,9 +1466,6 @@ export class OfficeEngine {
 			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 3 : 2) : 0.8, 1.2);
 			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy, hitZone);
 			if (res) {
-				if (heavy || bestHeadshot || res.ko) {
-					this.hitStopTimer = res.ko ? 0.055 : heavy ? 0.048 : 0.036;
-				}
 				if (eq === "bat" || res.knockedDown || res.ko) {
 					this.props?.scatterPages(bestHitPos, heavy ? 7 : eq === "bat" ? 5 : 3);
 					this.player.addCameraKick(heavy ? 0.055 : 0.036, (Math.random() - 0.5) * (heavy ? 0.06 : 0.04));
@@ -1499,19 +1537,70 @@ export class OfficeEngine {
 		this.emergencyLenses?.removeFromParent();
 		this.emergencyLenses?.geometry.dispose();
 		const lamps = scene.boxes.filter((b) => b.lightId?.startsWith("emergency/"));
-		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0x5a0d0a, roughness: 0.35, emissive: 0xff1206, emissiveIntensity: 0 });
+		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0xcfd1cb, roughness: 0.4, emissive: 0xff1206, emissiveIntensity: 0 });
+		// The instance colour carries the charge of each lamp, so only its glow changes and not its white housing.
+		this.emergencyMat.onBeforeCompile = (shader) => {
+			shader.fragmentShader = shader.fragmentShader
+				.replace("#include <color_fragment>", "")
+				.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.r;");
+		};
 		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.emergencyMat, lamps.length);
+		this.emergencyIds = lamps.map((b) => b.lightId!);
 		const m = new THREE.Matrix4();
-		lamps.forEach(({ min, max }, i) => {
+		lamps.forEach(({ min: lo, max: hi, facing, lightId }, i) => {
+			// The light source hangs clear of the wall for the tracer. The visible housing reaches back to the wall.
+			const min = [...lo], max = [...hi], back = /emergency\/(c\d|breaker|l-?1)/.test(lightId ?? "") ? 0 : 0.125;
+			if (facing === "-x") max[0]! += back;
+			else if (facing === "+x") min[0]! -= back;
+			else if (facing === "-z") max[2]! += back;
+			else if (facing === "+z") min[2]! -= back;
 			m.makeScale(max[0] - min[0], max[1] - min[1], max[2] - min[2]).setPosition((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
 			mesh.setMatrixAt(i, m);
+			mesh.setColorAt(i, new THREE.Color().setScalar(this.power?.isFlat(this.emergencyIds[i]!) ? 0 : 1));
 		});
 		mesh.name = "EmergencyLenses";
 		this.emergencyLenses = mesh;
 		this.arch?.group.add(mesh);
 	}
 
+	/** People and desk chairs near the player stop them too. Everything else is in `solids` since the build. */
+	private refreshPeopleColliders(layout: FloorLayout): void {
+		const list = layout.playerColliders;
+		if (!list) return;
+		list.length = this.solids.length;
+		const { x, z } = this.player.pos;
+		for (const p of this.getAgentPositions()) {
+			const d = Math.hypot(p.x - x, p.z - z);
+			// Somebody who already stands inside the player (a teleport, a narrow door) does not push.
+			if (d > 2.5 || d < 0.34 || p.locomotion === "dying") continue;
+			list.push({ minX: p.x - 0.12, maxX: p.x + 0.12, minZ: p.z - 0.12, maxZ: p.z + 0.12, label: "person" });
+		}
+	}
+
+	private dimEmergencyLens(id: string): void {
+		const i = this.emergencyIds.indexOf(id);
+		if (i < 0 || !this.emergencyLenses?.instanceColor) return;
+		this.emergencyLenses.setColorAt(i, new THREE.Color(0, 0, 0));
+		this.emergencyLenses.instanceColor.needsUpdate = true;
+	}
+
+	/** The mains are back: the length of the outage goes on the card beside the breaker. */
+	private logOutage(): void {
+		if (!this.power) return;
+		const rows = readOutages(), seconds = this.power.outage;
+		const record = rows.length > 0 && rows.every((r) => r.seconds > seconds);
+		const row = { no: (rows.at(-1)?.no ?? 0) + 1, seconds, remark: outageRemark(seconds, this.power.batteries, record) };
+		rows.push(row);
+		writeOutages(rows);
+		this.breaker?.setLog(rows);
+		this.callbacks.onOutageLogged?.(row);
+	}
+
 	private setSignPower(level: number): void {
+		if (level === 0 && this.emergencyLenses?.instanceColor) {
+			for (let i = 0; i < this.emergencyIds.length; i++) this.emergencyLenses.setColorAt(i, new THREE.Color(1, 1, 1));
+			this.emergencyLenses.instanceColor.needsUpdate = true;
+		}
 		if (this.emergencyMat) this.emergencyMat.emissiveIntensity = level > 0 ? 0 : 0.3;
 		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
 		// The traced light of each door sign goes out with the sign itself.
@@ -1522,8 +1611,14 @@ export class OfficeEngine {
 
 	private onPowerEvent(e: PowerEvent): void {
 		if (e.type === "tube-fail") this.audio.playLightFail(e);
-		else if (e.type === "relay") this.audio.playRelayClunk(e);
-		else if (e.type === "power-down") this.audio.playPowerDown();
+		else if (e.type === "relay") {
+			this.audio.playRelayClunk(e);
+			this.characters?.startle(!e.on, e.x, e.z);
+		}
+		else if (e.type === "battery-fail") {
+			this.audio.playRelayClunk(e);
+			this.dimEmergencyLens(e.lightId);
+		} else if (e.type === "power-down") this.audio.playPowerDown();
 		else this.audio.playPowerUp();
 		// Signs, beacons and picture lamps hang on the same mains.
 		if (e.type === "power-down" || e.type === "power-up") {
@@ -1588,7 +1683,7 @@ export class OfficeEngine {
 		}
 		// Office chair: seat, and the five-star base close to the carpet.
 		for (const d of near(this.layout?.desksByKey.values() ?? [], (s) => s.seatPos, 9, 5)) {
-			const { x, z } = d.seatPos;
+			const { x, z } = this.workstations?.chairAt(d.key) ?? d.seatPos;
 			out.push([x, 0.46, z, 0.23, 0.04, 0.23], [x, 0.07, z, 0.2, 0.03, 0.2]);
 		}
 		// Meeting chairs, and the round tables of the coffee room: top and foot plate.
@@ -1616,11 +1711,16 @@ export class OfficeEngine {
 	}
 
 	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
+	isPowered(): boolean {
+		return this.power?.isPowered ?? true;
+	}
+
 	togglePower(): boolean | null {
 		if (!this.power) return null;
 		this.lampsShot = 0;
 		this.tripIn = null;
 		this.power.setPower(!this.power.isPowered, this.player.pos.x, this.player.pos.z);
+		if (this.power.isPowered) this.logOutage();
 		if (this.layout) this.audio.playRelayClunk(breakerPosition(this.layout));
 		return this.power.isPowered;
 	}
@@ -1706,12 +1806,8 @@ export class OfficeEngine {
 		}
 		const fullDt = Math.min(0.05, Math.max(0.001, rawDt));
 		const elapsed = this.timer.getElapsed();
-		let simDt = fullDt;
-		if (this.hitStopTimer > 0) {
-			this.hitStopTimer = Math.max(0, this.hitStopTimer - fullDt);
-			simDt = fullDt * 0.12;
-		}
-		const dt = simDt;
+		// Only the weapon stops on contact (Weapons.weaponHold). The struck person and the room go on.
+		const dt = fullDt;
 
 		if (rawDt > 0.0001) {
 			const instMs = rawDt * 1000;
@@ -1721,7 +1817,7 @@ export class OfficeEngine {
 
 		if (this.layout) {
 			if (!this.overviewActive) {
-				// Hit-stop belongs to the weapon and the target. Look and movement never freeze.
+				this.refreshPeopleColliders(this.layout);
 				this.player.update(fullDt, this.layout);
 				const isAimingGun = this.weapons.isAiming() && this.weapons.getEquipped() === "gun";
 				const targetFov = isAimingGun ? 50 : this.player.isSprinting ? 66 : 62;
@@ -1800,7 +1896,7 @@ export class OfficeEngine {
 				(pos) => this.audio.playChairKick(pos),
 			);
 			if (this.characters) {
-				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
+				this.workstations?.syncChairs(this.characters.getChairPoses());
 			}
 			this.tubes?.update(dt);
 			if (this.power) {
@@ -2090,7 +2186,7 @@ export class OfficeEngine {
 		this.culling?.update(this.camera, this.overviewActive || this.cullingOff);
 		if (this.gi) {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
-			this.gi.setOccluders(this.collectOccluders());
+			this.gi.setOccluders(this.collectOccluders(), this.camera.position.x, this.camera.position.z);
 			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
 		}

@@ -68,20 +68,20 @@ function loopable(x: Float32Array, n: number): Float32Array {
 export function footstep(surface: FloorSurface, part: "heel" | "toe", sr: number, seed: number): Float32Array {
 	const rnd = makeRng(seed), out = alloc(sr, 0.2), heel = part === "heel";
 	if (surface === "carpet") {
-		// The pile takes the click away. What remains is weight and a brush of fibres.
-		modes(out, sr, 0, [[62, 0.11, 1], [118, 0.07, 0.6], [205, 0.045, 0.28]], heel ? 1 : 0.55, 0.006, rnd, 0.12);
-		burst(out, sr, 0, 0.004, heel ? 0.014 : 0.02, 90, 620, heel ? 1.5 : 1.0, rnd);
-		burst(out, sr, 0.004, 0.012, heel ? 0.016 : 0.034, 1300, 4200, heel ? 0.16 : 0.24, rnd);
+		// The pile takes the click away. What remains is weight: a short, dull thud. Noise above 1 kHz here sounds like snow.
+		modes(out, sr, 0, [[72, 0.08, 0.5], [128, 0.06, 0.8], [215, 0.045, 0.8], [340, 0.03, 0.5]], heel ? 1 : 0.5, 0.006, rnd, 0.12);
+		burst(out, sr, 0, 0.003, heel ? 0.009 : 0.011, 120, 520, heel ? 1.1 : 0.7, rnd);
+		burst(out, sr, 0, 0.002, 0.005, 350, 1100, heel ? 0.12 : 0.06, rnd);
 	} else if (surface === "terrazzo") {
 		// Thick, dense, no ring: a short click from the heel and the slab below it.
 		modes(out, sr, 0, [[84, 0.06, 0.32], [240, 0.035, 0.4], [610, 0.03, 0.7], [1350, 0.024, 0.95], [2450, 0.018, 0.85]], heel ? 1 : 0.45, heel ? 0.0004 : 0.0011, rnd, 0.1);
-		burst(out, sr, 0, 0.0006, heel ? 0.0045 : 0.008, 900, heel ? 6500 : 4200, heel ? 1.5 : 0.9, rnd);
-		if (!heel) burst(out, sr, 0.006, 0.014, 0.022, 2200, 7000, 0.2, rnd);
+		burst(out, sr, 0, 0.0006, heel ? 0.0032 : 0.005, heel ? 700 : 400, heel ? 4200 : 1900, heel ? 0.9 : 0.5, rnd);
+		if (!heel) burst(out, sr, 0.004, 0.004, 0.008, 1200, 3600, 0.07, rnd);
 	} else {
 		// Thin glazed tile on a mortar bed: brighter, and it rings a little.
 		modes(out, sr, 0, [[128, 0.05, 0.24], [520, 0.045, 0.35], [1180, 0.055, 0.65], [2320, 0.055, 0.9], [3900, 0.045, 0.8]], heel ? 1 : 0.45, heel ? 0.0002 : 0.0007, rnd, 0.09);
-		burst(out, sr, 0, 0.0005, heel ? 0.0032 : 0.006, 1500, 9500, heel ? 0.9 : 0.6, rnd);
-		if (!heel) burst(out, sr, 0.005, 0.01, 0.018, 3000, 9000, 0.2, rnd);
+		burst(out, sr, 0, 0.0005, heel ? 0.0026 : 0.004, heel ? 1100 : 600, heel ? 6000 : 2600, heel ? 0.7 : 0.35, rnd);
+		if (!heel) burst(out, sr, 0.004, 0.004, 0.007, 1800, 5000, 0.06, rnd);
 	}
 	return finish(out, sr);
 }

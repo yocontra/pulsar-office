@@ -10,12 +10,14 @@ export class Batch {
 	private uv: number[] = [];
 	private col: number[] = [];
 	private idx: number[] = [];
+	/** Vertices and indices of each added part, so that one object can be taken out of the merged mesh later. */
+	readonly ranges: Array<{ from: number; to: number; start: number; end: number; color: number }> = [];
 	private readonly v = new THREE.Vector3();
 	private readonly n3 = new THREE.Matrix3();
 	private readonly c = new THREE.Color();
 
 	add(g: THREE.BufferGeometry, m: THREE.Matrix4 | null, color = 0xffffff, rect?: Rect): this {
-		const base = this.pos.length / 3;
+		const base = this.pos.length / 3, start = this.idx.length;
 		const p = g.attributes.position!, n = g.attributes.normal!, t = g.attributes.uv;
 		this.c.setHex(color);
 		if (m) this.n3.getNormalMatrix(m);
@@ -33,6 +35,7 @@ export class Batch {
 		const ix = g.index;
 		if (ix) for (let i = 0; i < ix.count; i++) this.idx.push(base + ix.getX(i));
 		else for (let i = 0; i < p.count; i++) this.idx.push(base + i);
+		this.ranges.push({ from: base, to: base + p.count, start, end: this.idx.length, color });
 		return this;
 	}
 
@@ -281,11 +284,19 @@ function storyCells(a: Atlas) {
 	const serving = a.cell(420, 210, (c, w, h) => { c.fillStyle = "#101312"; c.fillRect(-2, -2, w + 4, h + 4); c.fillStyle = "#e6dfc9"; c.textAlign = "center"; c.font = `700 30px ${SANS}`; c.fillText("NOW SERVING", w / 2, 46); for (let i = 0; i < 4; i++) { c.fillStyle = "#1f2423"; c.fillRect(52 + i * 81, 66, 74, 118); c.fillStyle = "#efe8d2"; c.font = `800 104px ${SANS}`; c.fillText("0003"[i]!, 89 + i * 81, 162); c.fillStyle = "#0b0d0c"; c.fillRect(52 + i * 81, 123, 74, 3); } });
 	const cake = a.cell(310, 200, (c, w, h) => { c.fillStyle = "#ece5d3"; c.fillRect(-2, -2, w + 4, h + 4); c.fillStyle = "#2f6b52"; c.textAlign = "center"; c.font = `700 38px ${HAND}`; c.fillText("WELL DONE", w / 2, 78); c.font = `600 25px ${HAND}`; c.fillText("everyone but one", w / 2, 122); c.fillStyle = "#8a5a34"; c.beginPath(); c.moveTo(w, h); c.lineTo(w - 74, h); c.lineTo(w - 70, h - 62); c.lineTo(w, h - 66); c.fill(); for (let i = 0; i < 40; i++) { c.fillStyle = i % 2 ? "#6f4426" : "#a06e42"; c.fillRect(w - 68 + (i * 37) % 66, h - 60 + (i * 23) % 58, 3, 3); } });
 	const envelope = a.cell(240, 120, (c, w, h) => { c.fillStyle = "#e9e2ce"; c.fillRect(-2, -2, w + 4, h + 4); c.strokeStyle = "#c3baa0"; c.lineWidth = 2; c.beginPath(); c.moveTo(0, 0); c.lineTo(w / 2, h * 0.56); c.lineTo(w, 0); c.stroke(); c.strokeRect(1, 1, w - 2, h - 2); c.fillStyle = "#2a2a28"; c.font = `600 15px ${TYPE}`; c.fillText("TO THE OCCUPANT", 52, 92); });
-	const dial = a.cell(200, 200, (c, w) => { const m = w / 2; c.fillStyle = "#efeadc"; c.beginPath(); c.arc(m, m, m + 2, 0, 7); c.fill(); c.fillStyle = "#222"; c.textAlign = "center"; c.font = `600 22px ${SANS}`; for (let i = 1; i <= 12; i++) c.fillText(String(i), m + Math.sin(i * 0.5236) * 78, m + 8 - Math.cos(i * 0.5236) * 78); const hand = (a2: number, l: number, t: number, col: string) => { c.strokeStyle = col; c.lineWidth = t; c.lineCap = "round"; c.beginPath(); c.moveTo(m - Math.sin(a2) * 12, m + Math.cos(a2) * 12); c.lineTo(m + Math.sin(a2) * l, m - Math.cos(a2) * l); c.stroke(); }; hand(5.0, 44, 7, "#1a1a1a"); hand(1.05, 68, 5, "#1a1a1a"); hand(3.6, 74, 1.6, "#a3271f"); });
+	/** Dials without hands: railway numerals, plain bars, and a yellowed face with a red inner ring for 24 hours. */
+	const dials = [0, 1, 2].map((k) => a.cell(200, 200, (c, w) => {
+		const m = w / 2; c.fillStyle = ["#efeadc", "#e4e6e0", "#e2d3ab"][k]!; c.fillRect(-2, -2, w + 4, w + 4); c.textAlign = "center";
+		for (let i = 0; i < 60; i++) { const big = i % 5 === 0, t = i * 0.10472, r1 = 94, r0 = big ? (k === 1 ? 72 : 86) : 89; c.strokeStyle = "#222"; c.lineWidth = big ? (k === 1 ? 7 : 3) : 1.2; c.beginPath(); c.moveTo(m + Math.sin(t) * r0, m - Math.cos(t) * r0); c.lineTo(m + Math.sin(t) * r1, m - Math.cos(t) * r1); c.stroke(); }
+		c.fillStyle = "#222"; c.font = k === 2 ? `700 21px ${SERIF}` : `600 23px ${SANS}`;
+		for (let i = 1; i <= 12 && k !== 1; i++) c.fillText(String(i), m + Math.sin(i * 0.5236) * 72, m + 8 - Math.cos(i * 0.5236) * 72);
+		if (k === 2) { c.fillStyle = "#a3271f"; c.font = `600 10px ${SANS}`; for (let i = 13; i <= 24; i++) c.fillText(String(i), m + Math.sin(i * 0.5236) * 51, m + 4 - Math.cos(i * 0.5236) * 51); }
+		c.fillStyle = "#4a4a46"; c.font = `600 9px ${SANS}`; c.fillText(["STANDARD", "SYNCHRON", "EIGHT DAY"][k]!, m, m + 34);
+	}));
 	const banner = a.cell(1600, 122, (c, w, h) => { c.fillStyle = "#e9e3d0"; c.fillRect(-2, -2, w + 4, h + 4); c.fillStyle = "#2f6b52"; c.fillRect(0, 0, w, 9); c.fillRect(0, h - 9, w, 9); c.textAlign = "center"; c.font = `800 66px ${SANS}`; fit(c, "CONGRATULATIONS ON YOUR CONTINUED ATTENDANCE", w / 2, 84, w - 60); });
 	const label = new Map<string, Rect>();
 	for (const t of LABELS) label.set(t, a.cell(220, 55, (c, w, h) => { const red = /DO NOT|ORDER|URGENT/.test(t); paper(c, w, h, "#ece6d3"); c.strokeStyle = red ? "#a3271f" : "#4a4a44"; c.lineWidth = 3; c.strokeRect(3, 3, w - 6, h - 6); c.fillStyle = red ? "#a3271f" : "#26302b"; c.textAlign = "center"; c.font = `800 ${t.length < 10 ? 32 : 22}px ${SANS}`; fit(c, t, w / 2, h / 2 + (t.length < 10 ? 12 : 8), w - 22); }));
-	return { vending, log, ledger, flip, fridge, target, serving, cake, envelope, dial, banner, label };
+	return { vending, log, ledger, flip, fridge, target, serving, cake, envelope, dials, banner, label };
 }
 
 export type PrintAtlas = ReturnType<typeof buildPrintAtlas>;
@@ -319,8 +330,9 @@ export function buildGrimeAtlas(aniso: number) {
 		for (let i = 0; i < 9; i++) { const t = rnd() * 6.28, d = w * (0.4 + rnd() * 0.07); c.beginPath(); c.arc(w / 2 + Math.cos(t) * d, w / 2 + Math.sin(t) * d, 1.5 + rnd() * 4, 0, 7); c.fillStyle = "rgba(80,36,8,0.7)"; c.fill(); }
 	};
 	const spills = [a.cell(256, 256, spill(0.4)), a.cell(256, 256, spill(2.3))];
-	const scuffs = [0, 1].map(() => a.cell(256, 96, (c, w, h) => {
-		for (let i = 0; i < 11; i++) { const x = 20 + rnd() * (w - 130), y = 14 + rnd() * (h - 28), l = 30 + rnd() * 80; const g = c.createLinearGradient(x, 0, x + l, 0); g.addColorStop(0, "rgba(18,18,17,0)"); g.addColorStop(0.3, `rgba(18,18,17,${0.12 + rnd() * 0.3})`); g.addColorStop(1, "rgba(18,18,17,0)"); c.strokeStyle = g; c.lineWidth = 1 + rnd() * 4; c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + l / 2, y + (rnd() - 0.5) * 16, x + l, y + (rnd() - 0.5) * 12); c.stroke(); }
+	// Six different ones, from a single heel mark to a cluster: the eye finds a copied mark at once.
+	const scuffs = [2, 3, 5, 7, 9, 12].map((marks) => a.cell(256, 96, (c, w, h) => {
+		for (let i = 0; i < marks; i++) { const x = 20 + rnd() * (w - 130), y = 14 + rnd() * (h - 28), l = 30 + rnd() * 80; const g = c.createLinearGradient(x, 0, x + l, 0); g.addColorStop(0, "rgba(18,18,17,0)"); g.addColorStop(0.3, `rgba(18,18,17,${0.12 + rnd() * 0.3})`); g.addColorStop(1, "rgba(18,18,17,0)"); c.strokeStyle = g; c.lineWidth = 1 + rnd() * 4; c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + l / 2, y + (rnd() - 0.5) * 16, x + l, y + (rnd() - 0.5) * 12); c.stroke(); }
 	}));
 	/** Five caster dents and the worn arc between them. */
 	const dents = a.cell(256, 256, (c, w) => {

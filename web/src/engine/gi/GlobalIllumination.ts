@@ -1,3 +1,4 @@
+import { OccluderGrid } from "./OccluderGrid.ts";
 import * as THREE from "three";
 import type { GiBox, GiScene, Rgb } from "./GiScene.ts";
 import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG, SWITCH_FRAG } from "./giShaders.ts";
@@ -17,6 +18,7 @@ interface Epoch { rays: number; bounce: boolean }
 interface Job { fine?: boolean; region: Region; epochs: Epoch[]; epoch: number; batch: number; tile: number }
 
 /** Uniforms shared by the baker and by every patched material. */
+const OCC_GRID = new OccluderGrid();
 const shared = {
 	uGiBoxes: { value: null as THREE.Texture | null },
 	uGiCells: { value: null as THREE.Texture | null },
@@ -29,7 +31,8 @@ const shared = {
 	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
 	uGiOcc: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
 	uGiOccHalf: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
-	uGiOccCount: { value: 0 },
+	uGiOccGrid: { value: OCC_GRID.texture },
+	uGiOccOrigin: { value: OCC_GRID.origin },
 	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
 	uGiUnlit: { value: 1 },
 	uGiOff: { value: 0 },
@@ -381,16 +384,16 @@ export class GlobalIllumination {
 		shared.uGiUnlit.value = level;
 	}
 
-	/** Bodies that block light this frame: x, y, z, radius per sphere. */
-	setOccluders(boxes: readonly OccluderBox[]): void {
+	/** Boxes that block light this frame, sorted into the cells of the floor around the camera. */
+	setOccluders(boxes: readonly OccluderBox[], camX: number, camZ: number): void {
 		const n = Math.min(boxes.length, shared.uGiOcc.value.length);
 		for (let i = 0; i < n; i++) {
 			const [x, y, z, hx, hy, hz] = boxes[i]!;
 			const size = 4 * Math.max(hx * hy, hy * hz, hx * hz);
-			shared.uGiOcc.value[i]!.set(x, y, z, size * 30);
+			shared.uGiOcc.value[i]!.set(x, y, z, size * 14);
 			shared.uGiOccHalf.value[i]!.set(hx, hy, hz, 0);
 		}
-		shared.uGiOccCount.value = n;
+		OCC_GRID.fill(shared.uGiOcc.value, n, camX, camZ);
 	}
 
 	/** Forces the GPU to finish, then returns milliseconds and rays for a fixed amount of tracing. Diagnostics only. */
@@ -566,8 +569,27 @@ const LIGHT = /* glsl */ `
 			ivec2 giB = ivec2( ( h.box & 255 ) * 4, h.box >> 8 );
 			vec3 giS = texelFetch( uGiBoxes, giB + ivec2( 1, 0 ), 0 ).xyz - texelFetch( uGiBoxes, giB, 0 ).xyz;
 			float giKeep = step( 0.05, min( giS.x, giS.z ) );
-			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
-			giSpec = mix( giSpec, L, giKeep * giSharp * ( 1.0 - smoothstep( giLamp ? 0.35 : 0.06, giLamp ? 1.1 : 0.5, giCone ) ) ); // the lamps are filtered already; box edges are not
+			// The same holds for a battery lamp or a sign: small, bright and with hard edges.
+			if ( ! giLamp && min( giS.y, min( giS.x, giS.z ) ) < 0.1 && dot( giE, giE ) > 0.0 ) giKeep = 0.0;
+			// With distance the shape of the scene blurs into the light that arrives there, and at last into the light of the room.
+			// Walls and ceiling take the same path (two different paths drew a seam across every glossy table), with one lookup.
+			float giSoft = smoothstep( 0.06, 0.5, giCone );
+			vec3 giN = h.n, giA = giAlbedo( h.box );
+			// A blurred joint of wall and ceiling: the wall turns into the ceiling within the width of the cone, so no line is drawn.
+			if ( ! giLamp && giS.y > 2.0 ) {
+				float giRoof = texelFetch( uGiBoxes, giB + ivec2( 1, 0 ), 0 ).y; // a wall ends at its ceiling
+				float giTop = smoothstep( giRoof - 0.04 - giCone, giRoof - 0.04, hp.y );
+				if ( giTop > 0.0 ) {
+					giN = mix( giN, vec3( 0.0, - 1.0, 0.0 ), giTop );
+					giA = mix( giA, vec3( 0.75 ), giTop );
+					giE = mix( giE, giCeilingGlow( hp, giCone ), giTop );
+				}
+			}
+			giN = normalize( mix( giN, - giR, giSoft ) + vec3( 0.0, 1e-4, 0.0 ) );
+			giA = mix( giA, vec3( 0.72 ), giSoft );
+			vec3 L = giA * giIrradiance( hp, giN, giN ) * RECIPROCAL_PI + ( giLamp ? giE : giE * ( 1.0 - giSoft ) );
+			L = mix( L, giSpec, smoothstep( 0.55, 1.08, giCone ) );
+			giSpec = mix( giSpec, L, giKeep * giSharp );
 		}
 	}
 	radiance += giSpec;

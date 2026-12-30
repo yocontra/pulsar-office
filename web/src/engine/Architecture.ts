@@ -29,7 +29,10 @@ import {
 	wallGeometry,
 } from "./materials/index.ts";
 import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, roundTop, rubberPlant } from "./materials/props.ts";
+import { roomCeilingGrid } from "./materials/ceilingGrid.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
+import { buildFurniture } from "./props/Furniture.ts";
+import { LOBBY_BENCH, LOBBY_TABLE, planFurniture } from "./props/PropPlan.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
 /** Mesh node of each weapon GLB that the rack pegs carry, and the two hold points in that mesh's frame. */
@@ -110,12 +113,13 @@ export interface OfficeArchitecture {
 type SignTone = "alert" | "active" | "idle" | "vacant" | "brass" | "amber";
 
 const SIGN_PALETTE: Record<SignTone, { bg0: string; bg1: string; bg2: string; stroke: string; dot: string; text: string; sub: string }> = {
-	alert: { bg0: "#7a0a16", bg1: "#b81224", bg2: "#630812", stroke: "#ff5c6c", dot: "#ff2a3c", text: "#ffffff", sub: "#ffd2d6" },
-	active: { bg0: "#0d5936", bg1: "#168550", bg2: "#0a472a", stroke: "#5ef2b0", dot: "#36ff9f", text: "#f2fff8", sub: "#c2fce0" },
-	idle: { bg0: "#4c555c", bg1: "#647078", bg2: "#3f474d", stroke: "#b8c4cc", dot: "#d4dde3", text: "#f5f8fa", sub: "#d0dae0" },
-	vacant: { bg0: "#1e2326", bg1: "#282f33", bg2: "#171b1e", stroke: "#556066", dot: "#6b7880", text: "#b8c2c7", sub: "#859299" },
-	brass: { bg0: "#1d1a10", bg1: "#2d2614", bg2: "#16130b", stroke: "#d4af62", dot: "#e5c372", text: "#fdf4dc", sub: "#d8bf84" },
-	amber: { bg0: "#2f1206", bg1: "#4a1b08", bg2: "#210c04", stroke: "#ff9248", dot: "#ff7b3b", text: "#ffece0", sub: "#f5b084" },
+	// One sign system: the same plate everywhere, and only the dot tells the state. A person who waits gets a red plate.
+	alert: { bg0: "#6b0f17", bg1: "#741119", bg2: "#640d14", stroke: "#a8545a", dot: "#ff3b48", text: "#fbf3ea", sub: "#e6c3bf" },
+	active: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#6f8d80", dot: "#4fe39a", text: "#f3f1e6", sub: "#b9c9bf" },
+	idle: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#6f8d80", dot: "#e9e4d2", text: "#f3f1e6", sub: "#b9c9bf" },
+	vacant: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#5b7268", dot: "#5b7268", text: "#d5d8cc", sub: "#94a69b" },
+	brass: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#a58f5c", dot: "#d9c07a", text: "#f3f1e6", sub: "#b9c9bf" },
+	amber: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#6f8d80", dot: "#e8a15c", text: "#f3f1e6", sub: "#b9c9bf" },
 };
 
 function roomSignTone(agentCount: number, busyCount: number, alertCount: number): SignTone {
@@ -539,8 +543,9 @@ export function buildArchitecture(
 		const w = maxX - minX, d = maxZ - minZ;
 		const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
 		const even = (v: number) => Math.max(2, Math.round(v / 1.2) * 2);
-		const nx = kind === "corridor" ? even(w) : Math.max(2, Math.round(w / 0.6));
-		const nz = kind === "corridor" ? even(d) : Math.max(2, Math.round(d / 0.6));
+		const grid = roomCeilingGrid(w, d);
+		const nx = kind === "corridor" ? even(w) : grid.nx;
+		const nz = kind === "corridor" ? even(d) : grid.nz;
 		const sx = w / nx, sz = d / nz;
 		const tiles = new THREE.Mesh(ceilingGeometry(w, d, nx, nz), ceilingTileMat);
 		tiles.rotation.x = Math.PI / 2;
@@ -549,16 +554,10 @@ export function buildArchitecture(
 		ceilingGroup.add(tiles);
 
 		const spanX = 2, spanZ = kind === "corridor" ? 2 : 1;
-		const starts = (n: number, span: number, pitch: number) => {
-			// At least one tile stays free along each wall.
-			const count = Math.max(1, Math.floor((n - 2 - span) / pitch) + 1);
-			const first = Math.max(0, Math.round((n - (count - 1) * pitch - span) / 2));
-			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
-		};
 		// The unbroken light spine of the Severance corridors.
 		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
-		const xs = kind === "corridor" ? [nx / 2 - 1] : starts(nx, spanX, 5);
-		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
+		const xs = kind === "corridor" ? [nx / 2 - 1] : grid.xs;
+		const zs = kind === "corridor" ? strip(nz) : grid.zs;
 		for (const ix of xs) {
 			for (const iz of zs) {
 				const x = minX + (ix + spanX / 2) * sx, z = minZ + (iz + spanZ / 2) * sz;
@@ -574,11 +573,7 @@ export function buildArchitecture(
 		}
 		if (!grilles) return;
 		// Return-air grilles take the place of single tiles between the troffers.
-		for (let gx = 0; gx < xs.length - 1; gx += 2) {
-			for (let gz = 0; gz < zs.length; gz += 2) {
-				pushBox(grilleMatrices, minX + (xs[gx]! + 2.5) * sx, cy - 0.012, minZ + (zs[gz]! + 0.5) * sz, sx - 0.024, 1, sz - 0.024);
-			}
-		}
+		for (const [ix, iz] of grid.grilles) pushBox(grilleMatrices, minX + (ix + 0.5) * sx, cy - 0.012, minZ + (iz + 0.5) * sz, sx - 0.024, 1, sz - 0.024);
 	};
 
 	const { lobby, corridor } = layout;
@@ -746,6 +741,18 @@ export function buildArchitecture(
 	pushContactShadow(layout.coffeeRoom.coolerPos.x, layout.coffeeRoom.coolerPos.z, 0.72, 0.72);
 	pushContactShadow(layout.coffeeRoom.maxX - 0.55, layout.coffeeRoom.minZ + 0.65, 0.85, 0.85);
 	pushContactShadow(layout.coffeeRoom.maxX - 0.55, layout.coffeeRoom.maxZ - 0.65, 0.85, 0.85);
+	// Lobby bench and side table: a wide soft patch, and a small dark one at each foot
+	pushContactShadow(LOBBY_BENCH.x, LOBBY_BENCH.z, 1.0, 2.3);
+	pushContactShadow(LOBBY_TABLE.x, LOBBY_TABLE.z, 0.85, 0.85);
+	for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+		pushContactShadow(LOBBY_BENCH.x + sx * 0.27, LOBBY_BENCH.z + sz * 0.8, 0.13, 0.13);
+		pushContactShadow(LOBBY_TABLE.x + sx * 0.215, LOBBY_TABLE.z + sz * 0.215, 0.1, 0.1);
+	}
+	for (const p of planFurniture(layout)) {
+		if (p.kind !== "sofa" && p.kind !== "archive" && p.kind !== "fridge" && p.kind !== "vending" && p.kind !== "coatStand") continue;
+		const turned = Math.abs(Math.sin(p.yaw)) > 0.7, hx = turned ? p.hz : p.hx, hz = turned ? p.hx : p.hz;
+		pushContactShadow(p.x, p.z, hx * 2 + 0.5, hz * 2 + 0.5);
+	}
 	if (contactPlacements.length > 0) {
 		const aoCanvas = document.createElement("canvas");
 		aoCanvas.width = 128;
@@ -2125,9 +2132,9 @@ export function buildArchitecture(
 
 	// --- Severance Armory / Weapons Room (Steel pegboard, workbench, gallery track light & 3 pickable weapons) ---
 	// Grey linoleum bench top, enamelled steel legs and stands, light perforated steel board behind the weapons.
-	const benchMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x6f7a74, roughness: 0.5 }), "enamel", surf);
+	const benchMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x6f7a74, roughness: 0.36 }), "enamel", surf);
 	const pegMat = applySurface(new THREE.MeshStandardMaterial({ color: 0x59635e, roughness: 0.42 }), "enamel", surf);
-	const pegBoardMat = applySurface(new THREE.MeshStandardMaterial({ color: 0xc6cbc3, roughness: 0.44 }), "perforated", surf);
+	const pegBoardMat = applySurface(new THREE.MeshStandardMaterial({ color: 0xc6cbc3, roughness: 0.33 }), "perforated", surf);
 	const redAccentMat = new THREE.MeshStandardMaterial({
 		color: 0xd93a49,
 		emissive: 0xff2a3c,
@@ -2283,6 +2290,11 @@ export function buildArchitecture(
 		const pm = weaponPlaqueMats.get(kind);
 		if (pm) glow(pm, visible ? 0.72 : 0.18);
 	};
+
+	// Upholstery, sheet metal, cartons and the coat: props/Furniture.ts, one mesh per room
+	const furniture = buildFurniture(layout, surf);
+	disposables.push(furniture);
+	group.add(furniture.group);
 
 	// Physical 3D Work Folder container on the Boss's walnut desk
 	const folderGroup = new THREE.Group();
@@ -2464,7 +2476,7 @@ export function buildArchitecture(
 		const beaconBulb = new THREE.MeshStandardMaterial({
 			color: hasAlert ? 0xff1e32 : busyCount > 0 ? 0x2c9c78 : 0x4b585e,
 			emissive: hasAlert ? 0xff1e32 : busyCount > 0 ? 0x166a50 : 0x22292d,
-			emissiveIntensity: hasAlert ? 3.0 : busyCount > 0 ? 0.5 : 0.15,
+			emissiveIntensity: hasAlert ? 1.4 : busyCount > 0 ? 0.5 : 0.15,
 			roughness: 0.12,
 		});
 
@@ -2689,7 +2701,7 @@ export function buildArchitecture(
 			if (target && target.dist < 28) {
 				const d = target.dc.spec;
 				light.position.set(d.pos.x + d.normalX * 0.85, 2.58, d.pos.z + d.normalZ * 0.85);
-				light.intensity = 4.6 + pulse * 2.8;
+				light.intensity = 0.5 + pulse * 0.4; // a hint on the door frame, not a red corridor
 			} else {
 				light.intensity = 0;
 			}

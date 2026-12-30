@@ -1,3 +1,4 @@
+import { rayCapsule } from "./rayCapsule.ts";
 import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { OfficeAgent } from "../../../src/shared/types.ts";
@@ -25,6 +26,7 @@ import {
 	type RagdollHitZone,
 	type RagdollInstance,
 } from "./RagdollPhysics.ts";
+import { chairMoves, makeChair, pushChair, rollChair, type ChairBody } from "./ChairBody.ts";
 
 export type ActorLocomotion =
 	| "seated"
@@ -146,15 +148,9 @@ interface AgentActor {
 	getUpFromQuats: Map<string, THREE.Quaternion> | null;
 	getUpFromPos: THREE.Vector3;
 	contactShadow: THREE.Mesh;
-	chairKickSpin: number;
-	/** Where the chair rolled to when its owner fell off it, from the seat position. */
-	chairShift: THREE.Vector3;
-	chairKicked: boolean;
-	chairVel: THREE.Vector3;
 	/** 1 just after a hit, 0 when the pain is gone: hunched, a hand on the wound, slower. */
 	hurt: number;
 	woundZone: RagdollHitZone;
-	chairKickYaw: number;
 	onDeathComplete: (() => void) | null;
 	lastAgent: OfficeAgent;
 	/** Baked-clip playback; null when the GLB has no usable clips (procedural fallback). */
@@ -173,6 +169,9 @@ interface AgentActor {
 	gaze: "work" | "keys" | "player" | "peer" | "away" | "ahead";
 	gazeTimer: number;
 	gazeAway: THREE.Vector3;
+	/** Seconds until the person looks up at the lamps, and how long they stay with it. */
+	startleIn: number;
+	startleFor: number;
 	/** Real ground speed in m/s: ramps up, slows for corners, brakes before the goal. */
 	groundSpeed: number;
 	breathPhase: number;
@@ -261,9 +260,8 @@ export interface AgentCharacterSystem {
 	getCoffeeSocialAgents(): Array<{ agentId: string; tableIndex: number }>;
 	setCoffeeSpeaker(speakerId: string | null): void;
 	engageAgent(agentId: string, durationSec?: number): void;
-	getSeatedChairYaws(): Map<string, number>;
-	/** Chairs that rolled away from their desks, as an offset from the seat position. */
-	getChairShifts(): Map<string, { x: number; z: number }>;
+	/** Chairs that are not in their home pose: turned by the person on them, or rolled away. */
+	getChairPoses(): Map<string, { x: number; z: number; yaw: number }>;
 	triggerHitReaction(agentId: string, weapon: WeaponKind, hitFromPos: Vec3, onDeathComplete: () => void): boolean;
 	raycastAgentHitZone(
 		agentId: string,
@@ -287,6 +285,8 @@ export interface AgentCharacterSystem {
 	moveToConferenceSeats(agentIds: string[], layout: FloorLayout, immediate?: boolean): void;
 	returnFromConference(agentIds: string[], layout: FloorLayout): void;
 	setMeetingSpeaker(speakerId: string | null, lookAtPlayer: boolean): void;
+	/** The lamps of one circuit changed: people stop typing and look up at the lamps, each after their own delay. */
+	startle(dark: boolean, x: number, z: number): void;
 	syncSubagentHuddles(
 		assignments: Array<{ roomIndex: number; lead: OfficeAgent }>,
 		layout: FloorLayout,
@@ -771,7 +771,13 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	const viewDir = new THREE.Vector3(0, 0, -1);
 	const tagEye = new THREE.Vector3();
 	/** A name appears over a head only when the player looks at that person from up to 5 m. */
-	const stepTag = (actor: Pick<AgentActor, "headPos" | "tagFade" | "badgeSprite" | "root">, dt: number, dist: number) => {
+	const stepTag = (actor: Pick<AgentActor, "headPos" | "tagFade" | "badgeSprite" | "root">, dt: number, dist: number, down = false) => {
+		// A person on the floor is a person, not an entry in a list.
+		if (down) {
+			actor.tagFade = 0;
+			actor.badgeSprite.visible = false;
+			return;
+		}
 		tagEye.copy(actor.headPos).sub(viewFrom);
 		// Aim at the head or at the chest: use the nearest point of the body axis.
 		const along = Math.hypot(tagEye.x, tagEye.z);
@@ -790,6 +796,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	};
 	let coffeeSpeakerId: string | null = null;
 	let liveLayoutRef: FloorLayout | null = null;
+	/** Chairs that left their home pose, by desk key. */
+	const chairs = new Map<string, ChairBody>();
+	const chairKicks: Vec3[] = [];
 
 	// Reusable temp math objects (zero per-frame GC allocations!)
 	const tmpVec = new THREE.Vector3();
@@ -1108,13 +1117,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			getUpFromQuats: null,
 			getUpFromPos: new THREE.Vector3(),
 			contactShadow,
-			chairKickSpin: 0,
-			chairShift: new THREE.Vector3(),
-			chairKicked: false,
-			chairVel: new THREE.Vector3(),
 			hurt: 0,
 			woundZone: "chest",
-			chairKickYaw: 0,
 			onDeathComplete: null,
 			lastAgent: agent,
 			mixer,
@@ -1127,6 +1131,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			gaze: "work",
 			gazeTimer: (seededHash(agent.id) % 20) * 0.1,
 			gazeAway: new THREE.Vector3(),
+			startleIn: 0,
+			startleFor: 0,
 			groundSpeed: 0,
 			breathPhase: (seededHash(agent.id) % 628) / 100,
 			lookYawVel: 0,
@@ -1288,22 +1294,41 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		engagedUntil.set(agentId, performance.now() + durationSec * 1000);
 	};
 
-	const getSeatedChairYaws: AgentCharacterSystem["getSeatedChairYaws"] = () => {
-		const map = new Map<string, number>();
-		for (const actor of actors.values()) {
-			if (actor.locomotion === "seated" && (actor.combatState === "none" || actor.combatState === "flinch")) {
-				map.set(actor.deskKey, actor.currentYaw);
-			} else if (Math.abs(actor.chairKickSpin) > 0.05 || Math.abs(actor.chairKickYaw) > 0.001) {
-				map.set(actor.deskKey, actor.slot.facingYaw + actor.chairKickYaw);
-			}
-		}
+	const onChair = (actor: AgentActor) => actor.locomotion === "seated" && (actor.combatState === "none" || actor.combatState === "flinch");
+	const getChairPoses: AgentCharacterSystem["getChairPoses"] = () => {
+		const map = new Map<string, { x: number; z: number; yaw: number }>();
+		for (const [key, c] of chairs) if (!key.startsWith("meeting")) map.set(key, c);
+		for (const actor of actors.values()) if (onChair(actor) && !chairs.has(actor.deskKey)) map.set(actor.deskKey, { x: actor.slot.seatPos.x, z: actor.slot.seatPos.z, yaw: actor.currentYaw });
 		return map;
 	};
 
-	const getChairShifts: AgentCharacterSystem["getChairShifts"] = () => {
-		const map = new Map<string, { x: number; z: number }>();
-		for (const actor of actors.values()) if (actor.chairShift.lengthSq() > 1e-6) map.set(actor.deskKey, actor.chairShift);
-		return map;
+	/** The chairs that a falling body can reach. A chair with a person on it, or at a meeting table, stands firm. */
+	const chairsNear = (actor: AgentActor): ChairBody[] => {
+		const l = liveLayoutRef, at = actor.root.position;
+		if (!l) return [];
+		const near = (p: { x: number; z: number }) => Math.hypot(p.x - at.x, p.z - at.z) < 2.6;
+		const taken = new Map<string, AgentActor>();
+		for (const a of actors.values()) if (a !== actor && onChair(a)) taken.set(a.deskKey, a);
+		const out: ChairBody[] = [];
+		for (const slot of l.desksByKey.values()) {
+			const c = chairs.get(slot.key);
+			if (!near(c ?? slot.seatPos)) continue;
+			const sitter = taken.get(slot.key);
+			if (sitter) out.push(makeChair(slot.key, slot.seatPos.x, slot.seatPos.z, sitter.currentYaw, true));
+			else if (c) out.push(c);
+			else {
+				const made = makeChair(slot.key, slot.seatPos.x, slot.seatPos.z, slot.key === actor.deskKey && actor.locomotion === "seated" ? actor.currentYaw : slot.facingYaw);
+				chairs.set(slot.key, made);
+				out.push(made);
+			}
+		}
+		for (const room of l.conferenceRooms) for (const [i, s] of room.seatSlots.entries()) if (near(s.pos)) out.push(makeChair(`meeting-${room.id}-${i}`, s.pos.x, s.pos.z, s.facingYaw, true));
+		return out;
+	};
+	const startRagdoll = (actor: AgentActor): RagdollInstance => {
+		const rd = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
+		rd.chairs = chairsNear(actor);
+		return rd;
 	};
 
 	/** Cloth dust at the place of the hit: a few soft puffs, no colour on the person. */
@@ -1389,7 +1414,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.folderMesh.visible = false;
 		actor.mugMesh.visible = false;
 		if (!actor.ragdoll) {
-			actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
+			actor.ragdoll = startRagdoll(actor);
 		}
 		stopClips(actor);
 		applyRagdollImpulse(actor.ragdoll, actor.dyingHitDir, weapon === "bat" ? "bat-heavy" : weapon === "saw" ? "saw" : "headshot");
@@ -1419,8 +1444,6 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		) => {
 			const actor = actors.get(agentId);
 			if (!actor || actor.locomotion === "dying" || actor.combatState === "ko") return null;
-			const ox = rayOrigin.x, oy = rayOrigin.y, oz = rayOrigin.z;
-			const dx = rayDir.x, dy = rayDir.y, dz = rayDir.z;
 			const tmpB = new THREE.Vector3();
 			const bonePos = (name: string, fallbackY: number): Vec3 => {
 				const b = getBone(actor.bones, name);
@@ -1430,42 +1453,31 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 				return { x: actor.root.position.x, y: actor.root.position.y + fallbackY, z: actor.root.position.z };
 			};
-			const zones: Array<{ zone: RagdollHitZone; center: Vec3; r: number }> = [
-				{ zone: "head", center: bonePos("Bip01 Head", 1.54), r: 0.19 * radiusScale },
-				{ zone: "lShoulder", center: bonePos("Bip01 L UpperArm", 1.34), r: 0.17 * radiusScale },
-				{ zone: "rShoulder", center: bonePos("Bip01 R UpperArm", 1.34), r: 0.17 * radiusScale },
-				{ zone: "chest", center: bonePos("Bip01 Spine2", 1.24), r: 0.23 * radiusScale },
-				{ zone: "stomach", center: bonePos("Bip01 Pelvis", 0.96), r: 0.22 * radiusScale },
-				{ zone: "lLeg", center: bonePos("Bip01 L Calf", 0.45), r: 0.19 * radiusScale },
-				{ zone: "rLeg", center: bonePos("Bip01 R Calf", 0.45), r: 0.19 * radiusScale },
+			// The body as capsules between joints, so there is no hole between two zones and nothing outside the clothes.
+			const headAt = bonePos("Bip01 Head", 1.54), neck = bonePos("Bip01 Neck", 1.46), pelvis = bonePos("Bip01 Pelvis", 0.96);
+			const up = { x: headAt.x - neck.x, y: headAt.y - neck.y, z: headAt.z - neck.z }, ul = Math.hypot(up.x, up.y, up.z) || 1;
+			const skull = (d: number): Vec3 => ({ x: headAt.x + (up.x / ul) * d, y: headAt.y + (up.y / ul) * d, z: headAt.z + (up.z / ul) * d });
+			const limb = (zone: RagdollHitZone, side: "L" | "R", from: string, to: string, fy: number, ty: number, r: number) =>
+				({ zone, a: bonePos(`Bip01 ${side} ${from}`, fy), b: bonePos(`Bip01 ${side} ${to}`, ty), r });
+			const chest = bonePos("Bip01 Spine2", 1.24);
+			const zones: Array<{ zone: RagdollHitZone; a: Vec3; b: Vec3; r: number }> = [
+				{ zone: "head", a: skull(0.03), b: skull(0.11), r: 0.105 },
+				{ zone: "chest", a: neck, b: chest, r: 0.15 },
+				{ zone: "stomach", a: chest, b: pelvis, r: 0.155 },
+				limb("lShoulder", "L", "UpperArm", "Forearm", 1.34, 1.1, 0.07),
+				limb("rShoulder", "R", "UpperArm", "Forearm", 1.34, 1.1, 0.07),
+				limb("lShoulder", "L", "Forearm", "Hand", 1.1, 0.9, 0.055),
+				limb("rShoulder", "R", "Forearm", "Hand", 1.1, 0.9, 0.055),
+				limb("lLeg", "L", "Thigh", "Calf", 0.9, 0.5, 0.095),
+				limb("rLeg", "R", "Thigh", "Calf", 0.9, 0.5, 0.095),
+				limb("lLeg", "L", "Calf", "Foot", 0.5, 0.08, 0.075),
+				limb("rLeg", "R", "Calf", "Foot", 0.5, 0.08, 0.075),
 			];
-			// Also include upper thighs so leg-sweep hits register anywhere below the waist
-			zones.push(
-				{ zone: "lLeg", center: bonePos("Bip01 L Thigh", 0.72), r: 0.18 * radiusScale },
-				{ zone: "rLeg", center: bonePos("Bip01 R Thigh", 0.72), r: 0.18 * radiusScale },
-			);
 			let best: { zone: RagdollHitZone; hitPos: Vec3; dist: number; headshot: boolean } | null = null;
 			for (const z of zones) {
-				const vx = z.center.x - ox;
-				const vy = z.center.y - oy;
-				const vz = z.center.z - oz;
-				const t = vx * dx + vy * dy + vz * dz;
-				if (t < 0 || t > maxDist) continue;
-				const px = ox + dx * t - z.center.x;
-				const py = oy + dy * t - z.center.y;
-				const pz = oz + dz * t - z.center.z;
-				const distSq = px * px + py * py + pz * pz;
-				if (distSq <= z.r * z.r) {
-					const scoreDist = z.zone === "head" ? t - 0.08 : t;
-					if (!best || scoreDist < (best.zone === "head" ? best.dist - 0.08 : best.dist)) {
-						best = {
-							zone: z.zone,
-							hitPos: { x: z.center.x, y: z.center.y, z: z.center.z },
-							dist: t,
-							headshot: z.zone === "head",
-						};
-					}
-				}
+				const h = rayCapsule(rayOrigin, rayDir, z.a, z.b, z.r * radiusScale);
+				if (!h || h.t > maxDist || (best && h.t >= best.dist)) continue;
+				best = { zone: z.zone, hitPos: h.at, dist: h.t, headshot: z.zone === "head" };
 			}
 			return best;
 		};
@@ -1512,12 +1524,12 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const dz = actor.root.position.z - hitFromPos.z;
 			const len = Math.max(0.01, Math.hypot(dx, dz));
 			const hitDir = new THREE.Vector3(dx / len, 0, dz / len);
+			// A bat comes round from the right hand to the left: the blow goes across as much as away.
+			if (weapon === "bat") hitDir.multiplyScalar(0.68).add(tmpVec.set((dz / len) * 0.73, 0, (-dx / len) * 0.73));
 
-			if (wasSeated && (weapon !== "gun" || actor.hp <= 45)) {
-				actor.chairKickSpin = (Math.random() > 0.5 ? 1 : -1) * (weapon === "bat" ? 9.5 : 5.5);
-			}
+			if (wasSeated) liveLayoutRef = layout;
 
-			const blow = isHead ? "headshot" : weapon === "bat" ? (heavy || actor.hp <= 0 ? "bat-heavy" : "bat-light") : weapon === "saw" ? "saw" : "gun";
+			const blow = isHead && weapon === "gun" ? "headshot" : weapon === "bat" ? (heavy || actor.hp <= 0 ? "bat-heavy" : "bat-light") : weapon === "saw" ? "saw" : "gun";
 			const pushSpring = (push: number) => {
 				const front = hitDir.x * Math.sin(actor.currentYaw) + hitDir.z * Math.cos(actor.currentYaw);
 				const left = hitDir.x * Math.cos(actor.currentYaw) - hitDir.z * Math.sin(actor.currentYaw);
@@ -1534,7 +1546,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				stepRagdoll(rd, 1 / 60, layout);
 				applyRagdollToSkeleton(rd, actor.root, actor.bones);
 				actor.hitPitch = actor.hitRoll = actor.hitYaw = actor.hitPitchVel = actor.hitRollVel = actor.hitYawVel = 0;
-				pushSpring(weapon === "bat" ? (heavy ? 2.2 : 1.7) : weapon === "saw" ? 1.3 : 1);
+				pushSpring(weapon === "bat" ? (heavy ? 3 : 2.3) : weapon === "saw" ? 1.9 : 1.3);
 				stepHitSpring(actor, 1 / 60);
 				joltBones(actor);
 			};
@@ -1562,27 +1574,17 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 			const ko = actor.hp <= 0;
 			let knockedDown = false;
-			/** The chair rolls away under the push: the body starts in the pose it has and slides off the seat on the free side of the desk. */
+			/** The blow and the legs shove the chair away, so the body slides off it to the floor. */
 			const leaveSeat = (rd: RagdollInstance) => {
-				if (!wasSeated) return;
-				const hip = rd.pos[0]!;
-				rd.seat = { x: hip.x, y: hip.y - 0.01, z: hip.z };
-				const out = new THREE.Vector3(actor.slot.seatPos.x - actor.slot.terminalPos.x, 0, actor.slot.seatPos.z - actor.slot.terminalPos.z);
-				if (out.lengthSq() < 1e-4) return;
-				out.normalize();
-				const slide = hitDir.clone().addScaledVector(out, Math.max(0, -hitDir.dot(out)) + 0.35);
-				if (Math.abs(slide.x * out.z - slide.z * out.x) < 0.35) slide.addScaledVector(new THREE.Vector3(-out.z, 0, out.x), actor.chairKickSpin >= 0 ? 0.7 : -0.7);
-				slide.normalize().multiplyScalar(0.95);
-				for (const p of rd.prev) p.addScaledVector(slide, -RAGDOLL_STEP);
-				// The body goes one way and pushes the chair the other way.
-				const side = slide.x * -out.z + slide.z * out.x >= 0 ? -1 : 1;
-				actor.chairKickYaw = normalizeAngle(actor.currentYaw - actor.slot.facingYaw);
-				actor.chairVel.set(-out.z * side, 0, out.x * side).multiplyScalar(weapon === "bat" ? 2.3 : 1.7).addScaledVector(out, 0.5);
+				const own = wasSeated ? rd.chairs.find((c) => c.key === actor.deskKey) : undefined;
+				if (!own) return;
+				pushChair(own, hitDir, actor.slot.facingYaw, Math.random() > 0.5 ? 1 : -1, weapon === "bat");
+				chairKicks.push(actor.slot.seatPos);
 			};
 			if (ko) {
 				actor.combatState = "ko";
 				actor.combatTimer = 0;
-				actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
+				actor.ragdoll = startRagdoll(actor);
 				// After the ragdoll has read the pose: a stopped mixer puts every bone back in the bind pose.
 				stopClips(actor);
 				leaveSeat(actor.ragdoll);
@@ -1591,7 +1593,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			} else if (weapon === "bat" || rising || (weapon === "saw" && actor.hp <= 65) || (weapon === "gun" && (isLeg || isHead || actor.hp <= 50))) {
 				actor.combatState = "knocked-down";
 				actor.combatTimer = heavy ? 3.2 : isLeg ? 2.8 : 2.4;
-				actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
+				actor.ragdoll = startRagdoll(actor);
 				stopClips(actor);
 				leaveSeat(actor.ragdoll);
 				strikeBody(actor.ragdoll);
@@ -1608,6 +1610,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				pushSpring(push);
 			}
 
+			if (knockedDown) stepTag(actor, 0, 0, true);
 			// Immediately force badge refresh with updated HP / KO state
 			actor.lastBadgeKey = "";
 			return { hp: actor.hp, knockedDown, ko, hitZone: zone };
@@ -2257,36 +2260,30 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		let lodCount = 0;
 		stepDust(dt);
 
+		for (const p of chairKicks) onChairKick?.(p);
+		chairKicks.length = 0;
+		// A chair that no ragdoll moves rolls on by itself.
+		for (const c of chairs.values()) {
+			if (!c.driver && chairMoves(c)) rollChair(c, dt, liveLayoutRef?.colliders ?? null, chairs.values());
+			c.driver = null;
+		}
 		for (const actor of actors.values()) {
 			const agent = agentsById.get(actor.agentId) ?? actor.lastAgent;
 			actor.lastAgent = agent;
 			if (motion && motionWaiting.size > 0 && actor.combatState === "none" && motionWaiting.delete(actor)) installMotion(actor, motion);
 
 			actor.hurt = Math.max(0, actor.hurt - dt / 14);
-			if (actor.chairVel.lengthSq() > 1e-3) {
-				const nx = actor.slot.seatPos.x + actor.chairShift.x + actor.chairVel.x * dt;
-				const nz = actor.slot.seatPos.z + actor.chairShift.z + actor.chairVel.z * dt;
-				const safe = liveLayoutRef ? resolvePlayerCollision({ x: nx, y: 0, z: nz }, 0.3, liveLayoutRef.colliders) : { x: nx, z: nz };
-				actor.chairShift.set(safe.x - actor.slot.seatPos.x, 0, safe.z - actor.slot.seatPos.z);
-				actor.chairVel.multiplyScalar(Math.exp(-dt * 2.4));
-			} else if (actor.locomotion === "seated" && actor.combatState === "none" && actor.chairShift.lengthSq() > 0) {
+			const chair = chairs.get(actor.deskKey);
+			if (chair && actor.locomotion === "seated" && actor.combatState === "none") {
 				// Pulled back to the desk by the person who sits down.
-				actor.chairShift.multiplyScalar(Math.exp(-dt * 6));
-				if (actor.chairShift.lengthSq() < 1e-6) actor.chairShift.set(0, 0, 0);
-			}
-
-			// Kicked swivel chair
-			if (Math.abs(actor.chairKickSpin) > 0.05) {
-				if (Math.abs(actor.chairKickSpin) > 5.0 && !actor.chairKicked) {
-					actor.chairKicked = true;
-					onChairKick?.(actor.slot.seatPos);
-				}
-				actor.chairKickYaw += actor.chairKickSpin * dt;
-				actor.chairKickSpin *= Math.exp(-dt * 3.2);
-			} else if (Math.abs(actor.chairKickYaw) > 0.002) {
-				actor.chairKickSpin = 0;
-				actor.chairKicked = false;
-				if (actor.combatState === "none") actor.chairKickYaw *= Math.exp(-dt * 1.4);
+				const away = Math.hypot(actor.slot.seatPos.x - chair.x, actor.slot.seatPos.z - chair.z);
+				const k = Math.min(1 - Math.exp(-dt * 6), (2 * dt) / Math.max(1e-3, away));
+				chair.vx = chair.vz = chair.spin = 0;
+				chair.x += (actor.slot.seatPos.x - chair.x) * k;
+				chair.z += (actor.slot.seatPos.z - chair.z) * k;
+				const turn = normalizeAngle(actor.currentYaw - chair.yaw);
+				chair.yaw += turn * k;
+				if (Math.hypot(actor.slot.seatPos.x - chair.x, actor.slot.seatPos.z - chair.z) < 0.004 && Math.abs(turn) < 0.02) chairs.delete(actor.deskKey);
 			}
 
 			// Real Verlet/PBD ragdoll collapse + severance dissolve before removal!
@@ -2324,7 +2321,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 				const headBone = getBone(actor.bones, "Bip01 Head");
 				if (headBone) headBone.bone.getWorldPosition(actor.headPos);
-				stepTag(actor, dt, distD);
+				stepTag(actor, dt, distD, true);
 				if (t >= 1) {
 					const cb = actor.onDeathComplete;
 					actor.onDeathComplete = null;
@@ -2375,10 +2372,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 				if (actor.combatState === "knocked-down" || actor.combatState === "ko") {
 					if (!actor.ragdoll) {
-						actor.ragdoll = createRagdollFromActor(actor.root, actor.bones, bodyVelocity(actor));
+						actor.ragdoll = startRagdoll(actor);
 					}
 					stepRagdoll(actor.ragdoll, dt, liveLayoutRef, onBodyImpact);
 					applyRagdollToSkeleton(actor.ragdoll, actor.root, actor.bones);
+					if (!actor.ragdoll.settled) {
+						stepHitSpring(actor, Math.min(dt, 0.033));
+						joltBones(actor);
+					}
 					actor.body?.keepHandsUp(actor.root);
 				} else if (actor.combatState === "getting-up") {
 					const riseFrac = Math.max(0, Math.min(1, 1 - actor.combatTimer / 1.35));
@@ -2436,7 +2437,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					actor.badgeTex.needsUpdate = true;
 				}
 				const cDist = Math.hypot(playerPos.x - actor.root.position.x, playerPos.z - actor.root.position.z);
-				stepTag(actor, dt, cDist);
+				stepTag(actor, dt, cDist, true);
 
 				if (actor.combatState !== "ko") {
 					actor.combatTimer -= dt;
@@ -2830,7 +2831,17 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const clipDriven = playClip(actor, desired, firstFrame ? 0 : actor.rise > 0 ? RISE_SECONDS : CLIP_FADE[desired]);
 
 				// Organic desk typing burst / pause / think-pause rhythm
+				if (actor.startleFor > 0 && (actor.startleIn -= dt) <= 0) {
+					if (actor.gaze !== "away" || actor.gazeTimer <= 0) actor.gazeAway.set((Math.random() - 0.5) * 1.4, 1.5, 1.9);
+					actor.gaze = "away";
+					actor.gazeTimer = Math.max(actor.gazeTimer, 0.3);
+					actor.startleFor -= dt;
+				}
 				if (isSeated && isBusy && !isAlert && !isListeningToPlayer && !actor.waving) {
+					if (actor.startleFor > 0 && actor.startleIn <= 0) {
+						actor.deskMode = "pause";
+						actor.deskModeTimer = 0.8;
+					}
 					actor.deskModeTimer -= dt;
 					if (actor.deskModeTimer <= 0) {
 						if (actor.deskMode === "burst") {
@@ -2899,7 +2910,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 
 				// Look-at target in model space (+yaw = toward the character's left, +pitch = down)
 				let lookYawTarget = 0;
-				let lookPitchTarget = isSeated && !wantsLook ? 0.09 : 0;
+				let lookPitchTarget = actor.startleFor > 0 && actor.startleIn <= 0 ? -0.4 : isSeated && !wantsLook ? 0.09 : 0;
 				const activeLookActor = speakerActor ?? neighborActor;
 				const lookAngle = activeLookActor
 					? Math.atan2(activeLookActor.root.position.x - actor.root.position.x, activeLookActor.root.position.z - actor.root.position.z)
@@ -3407,6 +3418,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		}
 	};
 
+	const startle = (dark: boolean, x: number, z: number) => {
+		for (const a of actors.values()) {
+			if (Math.hypot(a.root.position.x - x, a.root.position.z - z) > 6.5) continue;
+			a.startleIn = 0.18 + Math.random() * 0.7;
+			a.startleFor = dark ? 2.6 + Math.random() * 3.5 : 0.9 + Math.random() * 1.2;
+		}
+	};
+
 	const setMeetingSpeaker = (speakerId: string | null, lookAtPlayer: boolean) => {
 		meetingSpeakerId = speakerId;
 		meetingLookAtPlayer = lookAtPlayer;
@@ -3727,8 +3746,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			coffeeSpeakerId = id;
 		},
 		engageAgent,
-		getSeatedChairYaws,
-		getChairShifts,
+		getChairPoses,
 		triggerHitReaction,
 		raycastAgentHitZone,
 		applyWeaponHit,
@@ -3738,6 +3756,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		moveToConferenceSeats,
 		returnFromConference,
 		setMeetingSpeaker,
+		startle,
 		syncSubagentHuddles,
 		getHuddleTeams: () => {
 			const byRoom = new Map<number, {

@@ -3,6 +3,7 @@ import type { GiPanel, GiScene } from "./GiScene.ts";
 export type PowerEvent =
 	| { type: "tube-fail"; x: number; y: number; z: number }
 	| { type: "relay"; x: number; y: number; z: number; on: boolean }
+	| { type: "battery-fail"; lightId: string; x: number; y: number; z: number }
 	| { type: "power-down" }
 	| { type: "power-up" };
 
@@ -15,6 +16,14 @@ interface Tube {
 	script: Array<{ at: number; level: number }>;
 	clock: number;
 }
+
+/** Seconds after the battery lamps come on until the first one is flat, and until the last one is. */
+export const BATTERY_FIRST = 40;
+export const BATTERY_LAST = 115;
+/** The lamp above the main breaker never goes out: it is the way back. */
+export const BEACON = "emergency/breaker";
+
+interface Battery { id: string; x: number; y: number; z: number; flat: boolean; dying: boolean }
 
 /** Small deterministic generator, so a replayed blackout looks the same on every client. */
 const rng = (seed: number) => () => {
@@ -30,7 +39,10 @@ const rng = (seed: number) => () => {
  */
 export class PowerGrid {
 	private tubes = new Map<string, Tube>();
-	private emergency: string[] = [];
+	/** Battery lamps, in the order in which they go flat: the dark walks from the lobby to the breaker. */
+	private emergency: Battery[] = [];
+	private batteryClock = -1;
+	private outageClock = 0;
 	/** Broken tubes survive a floor rebuild when the panel still exists. */
 	private broken = new Set<string>();
 	private brokenBefore = new Set<string>();
@@ -67,6 +79,20 @@ export class PowerGrid {
 		return this.powered;
 	}
 
+	/** Seconds since the power went, or the length of the last outage. */
+	get outage(): number {
+		return this.outageClock;
+	}
+
+	/** Battery lamps that still burn, without the one at the breaker. */
+	get batteries(): number {
+		return this.emergency.filter((b) => !b.flat && b.id !== BEACON).length;
+	}
+
+	isFlat(lightId: string): boolean {
+		return this.emergency.some((b) => b.id === lightId && b.flat);
+	}
+
 	get switching(): boolean {
 		return this.sweep;
 	}
@@ -80,14 +106,23 @@ export class PowerGrid {
 		this.queue = [];
 		this.sweep = false;
 		this.tubes.clear();
-		this.emergency = scene.boxes.flatMap((b) => (b.lightId?.startsWith("emergency/") ? [b.lightId] : []));
+		const flat = new Set(this.emergency.filter((b) => b.flat).map((b) => b.id));
+		this.emergency = scene.boxes.flatMap((b) => (b.lightId?.startsWith("emergency/")
+			? [{ id: b.lightId, x: (b.min[0] + b.max[0]) / 2, y: b.min[1], z: (b.min[2] + b.max[2]) / 2, flat: flat.has(b.lightId), dying: false }]
+			: []));
+		const goal = this.emergency.find((b) => b.id === BEACON);
+		if (goal) {
+			const d = (b: Battery) => Math.hypot(b.x - goal.x, b.z - goal.z);
+			this.emergency.sort((a, b) => d(b) - d(a));
+		}
+		if (!this.powered && this.batteryClock < 0) this.batteryClock = 0;
 		for (const panel of scene.panels) {
 			const broken = this.broken.has(panel.lightId);
 			const level = broken || !this.powered ? 0 : 1;
 			this.tubes.set(panel.lightId, { panel, broken, level, target: level, script: [], clock: 0 });
 			this.setLevel(panel.lightId, level);
 		}
-		for (const id of this.emergency) this.setLevel(id, this.powered ? 0 : 1);
+		for (const b of this.emergency) this.setLevel(b.id, this.powered || b.flat ? 0 : 1);
 	}
 
 	/** Breaks the panel that a ray meets first. The caller passes the distance of any wall in between. */
@@ -130,6 +165,8 @@ export class PowerGrid {
 		if (on === this.powered) return;
 		this.powered = on;
 		this.queue = [];
+		this.batteryClock = -1;
+		if (!on) this.outageClock = 0;
 		// The full light is stored when the power goes, so only lamps that break after that are missing from it.
 		if (!on && !this.sweep) this.brokenBefore = new Set(this.broken);
 		this.sweep = true;
@@ -168,7 +205,11 @@ export class PowerGrid {
 		this.queue.push({
 			at: on ? this.time + 0.2 : end + 0.45,
 			run: () => {
-				for (const id of this.emergency) this.setLevel(id, on ? 0 : 1);
+				for (const b of this.emergency) {
+					b.flat = b.dying = false;
+					this.setLevel(b.id, on ? 0 : 1);
+				}
+				if (!on) this.batteryClock = 0;
 			},
 		});
 	}
@@ -186,8 +227,28 @@ export class PowerGrid {
 		return s;
 	}
 
+	private drainBatteries(dt: number): void {
+		if (this.batteryClock < 0) return;
+		this.batteryClock += dt;
+		const mortal = this.emergency.filter((b) => b.id !== BEACON);
+		mortal.forEach((b, i) => {
+			if (b.flat) return;
+			const at = BATTERY_FIRST + ((BATTERY_LAST - BATTERY_FIRST) * i) / Math.max(1, mortal.length - 1);
+			if (this.batteryClock >= at) {
+				b.flat = true;
+				this.setLevel(b.id, 0);
+				this.emit({ type: "battery-fail", lightId: b.id, x: b.x, y: b.y, z: b.z });
+			} else if (!b.dying && this.batteryClock >= at - 3) {
+				b.dying = true;
+				this.setLevel(b.id, 0.45);
+			}
+		});
+	}
+
 	update(dt: number, px: number, pz: number): void {
 		this.time += dt;
+		if (!this.powered) this.outageClock += dt;
+		this.drainBatteries(dt);
 		for (let i = this.queue.length - 1; i >= 0; i--) {
 			if (this.queue[i]!.at <= this.time) this.queue.splice(i, 1)[0]!.run();
 		}

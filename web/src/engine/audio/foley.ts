@@ -52,7 +52,8 @@ export class PlayerFoley {
 		const p = planStep(speed, weight), level = STEP_LEVEL[surface], pan = this.left ? -0.16 : 0.16;
 		this.play(`step:${surface}:heel:${this.variant(`${surface}h`, STEP_VARIANTS)}`, { gain: level * p.heel * this.jitter(1.5), rate: 0.95 + Math.random() * 0.1, pan, lowpassHz: p.lowpassHz, priority: 3, wet: 1 });
 		this.play(`step:${surface}:toe:${this.variant(`${surface}t`, STEP_VARIANTS)}`, { gain: level * p.toe * this.jitter(1.5), rate: 0.95 + Math.random() * 0.1, delay: p.gap * (0.9 + Math.random() * 0.2), pan, lowpassHz: p.lowpassHz, priority: 2, wet: 1 });
-		this.rub = Math.min(1.2, this.rub + 0.12 + speed * 0.045);
+		// Cloth is heard when somebody runs or turns, not as a hiss on each step.
+		this.rub = Math.min(1.2, this.rub + Math.max(0, speed - 4) * 0.05);
 		if (this.held && Math.random() < 0.35 + speed * 0.06) this.handle(0.03 + speed * 0.006);
 	}
 
@@ -82,7 +83,7 @@ export class PlayerFoley {
 
 		const want = Math.min(1, Math.max(0, accel - 2) * 0.02 + Math.max(0, turn - 0.8) * 0.1);
 		this.rub = Math.max(want, this.rub * Math.exp(-dt / 0.13));
-		const level = this.rub < 0.02 ? 0 : 0.16 * Math.min(1, this.rub);
+		const level = this.rub < 0.02 ? 0 : 0.055 * Math.min(1, this.rub);
 		if (Math.abs(level - this.clothLevel) > 0.008 || (level === 0 && this.clothLevel !== 0)) {
 			this.clothLevel = level;
 			this.cloth.gain.cancelScheduledValues(now); this.cloth.gain.setTargetAtTime(level, now, 0.035);

@@ -46,7 +46,7 @@ export function QuickJumpModal({
 			{ id: "act-webui", label: "Open Web Console (/p/web/)", sub: "Full dashboard modal from anywhere", badge: "Web", run: () => onJumpSpecial("webui") },
 			{ id: "act-leads", label: "Call Project Leads Meeting [L]", sub: "Gather 1 lead from every project wing in the Boardroom", badge: "Leads", run: () => onCallLeadsMeeting() },
 			{ id: "act-overview", label: "Toggle Floor Overview (Cutaway)", sub: "Isometric roof-off view [O]", badge: "Camera", run: () => onJumpSpecial("overview") },
-			{ id: "act-breaker", label: "Main Breaker [B]", sub: "Cut or restore the power to the whole floor", badge: "Power", run: () => onJumpSpecial("breaker") },
+			{ id: "act-breaker", label: "Main Breaker [B]", sub: "Cut the power. Only the lever brings it back", badge: "Power", run: () => onJumpSpecial("breaker") },
 			{ id: "act-map", label: "Floor Plan [Tab]", sub: "Map of every wing and desk", badge: "Map", run: () => onJumpSpecial("map") },
 			{ id: "act-intercom", label: "Intercom [C]", sub: "Broadcast to a project or everyone, and read the message log", badge: "Comms", run: () => onJumpSpecial("intercom") },
 			{ id: "act-controls", label: "Show Controls [H]", sub: "Every key and what it does", badge: "Help", run: () => onJumpSpecial("controls") },

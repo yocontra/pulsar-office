@@ -21,9 +21,9 @@ try {
 			scene.updateMatrixWorld(true);
 			scene.traverse((o: any) => {
 				if (!o.isMesh) return;
-				const g = o.geometry, n = g.attributes.position.count, v = o.position.clone(), pos: number[] = [];
+				const g = o.geometry, n = g.userData.baseVertices ?? g.attributes.position.count, v = o.position.clone(), pos: number[] = [];
 				for (let k = 0; k < n; k++) { o.getVertexPosition(k, v).applyMatrix4(o.matrixWorld); pos.push(v.x, v.y, v.z); }
-				out.push({ name: o.name, mats: [o.material].flat().map((x: any) => x.name), pos, index: g.index ? Array.from(g.index.array) : pos.slice(0, n).map((_, k) => k) });
+				out.push({ name: o.name, mats: [o.material].flat().map((x: any) => x.name), pos, index: g.userData.baseIndex ?? g.index ? g.userData.baseIndex ?? Array.from(g.index.array) : pos.slice(0, n).map((_, k) => k) });
 			});
 			return out;
 		}, i));
