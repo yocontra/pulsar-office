@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 — 2026-12-29
+
+Initial public npm release of **pulsar-office** via Trusted Publishing (bump past staged `0.1.0` placeholder).
+
 ## 0.1.0 — 2026-12-29
 
 Initial release of **pulsar-office**, a hyper-realistic 3D office game plugin for Pulsar.
