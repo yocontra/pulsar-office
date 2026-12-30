@@ -3,7 +3,7 @@ import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { OfficeHumanPeer } from "../../../src/shared/types.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
 import { classifyMaterial, enhanceCharacterMaterial, measureFaceFrame } from "./characters/CharacterMaterials.ts";
-import type { CharacterClipName } from "./characterClips.generated.ts";
+import { CHARACTER_CLIPS, type CharacterClipName } from "./characterClips.generated.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
 interface PeerActor {
@@ -299,7 +299,7 @@ export class MultiplayerPeerSystem {
 			actor.root.rotation.y = actor.curYaw + Math.PI;
 
 			const nextClip: CharacterClipName =
-				moveSpeed > 4.2
+				moveSpeed > 3.1
 					? "SprintCarryFolder"
 					: moveSpeed > 0.35
 						? "WalkCarryFolder"
@@ -312,7 +312,9 @@ export class MultiplayerPeerSystem {
 					if (prev && prev !== next) prev.fadeOut(CLIP_FADE[nextClip] ?? 0.2);
 					actor.currentClip = nextClip;
 				}
-				actor.mixer.update(dt * (nextClip === "StandAtBossDesk" ? 1 : Math.min(1.45, Math.max(0.75, moveSpeed / 2.8))));
+				// Each clip was made for one ground speed; the ratio keeps the feet on the floor.
+				const made = nextClip === "WalkCarryFolder" ? CHARACTER_CLIPS.walkSpeed : CHARACTER_CLIPS.sprintSpeed;
+				actor.mixer.update(dt * (nextClip === "StandAtBossDesk" ? 1 : Math.min(2.2, Math.max(0.35, moveSpeed / made))));
 			}
 
 			const pulse = actor.speaking ? 0.55 + 0.3 * Math.sin(elapsed * 9.0) : 0.28;

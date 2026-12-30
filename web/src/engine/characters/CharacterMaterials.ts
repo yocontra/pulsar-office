@@ -14,6 +14,8 @@ export interface FaceFrame {
 	matrix: THREE.Matrix4;
 	/** Bind-pose forward direction in mesh space. */
 	forward: THREE.Vector3;
+	/** Top of the skull in mesh space, where the hair starts to fall. */
+	crown: THREE.Vector3;
 	/** Linear luminance that separates hair texels from skin texels in the head atlas. */
 	hairLum: number;
 }
@@ -130,6 +132,9 @@ let weave: THREE.DataTexture | null = null;
 
 const FRAG_PARS = /* glsl */ `
 varying vec3 vFace;
+#ifdef CH_STRAND
+varying vec3 vStrand;
+#endif
 uniform sampler2D uDetail;
 uniform float uDetailScale;
 uniform vec3 uTint;
@@ -157,23 +162,17 @@ vec3 chHairSpec( vec3 n, vec3 v, vec3 l, float broad ) {
 	// White reflection from the cuticle toward the root, tinted light that crossed the fibre toward the tip.
 	float r = chStrandLobe( n, v, l, - 0.10 + chShift, 90.0 * broad );
 	float trt = chStrandLobe( n, v, l, 0.16 + chShift, 26.0 * broad );
-	return vec3( 0.045 ) * r + ( chHairColor * 0.42 + 0.004 ) * trt;
+	return vec3( 0.030 ) * r + ( chHairColor * 0.45 + 0.002 ) * trt;
 }
 `;
 
-const STRAND = /* glsl */ `// Hair falls away from the crown: the surface gradient of the distance to it is the strand direction, on any card.
-		float along = distance( vFace, vec3( 0.0, 1.75, - 1.35 ) );
-		vec3 px = dFdx( - vViewPosition ), py = dFdy( - vViewPosition );
-		vec3 r1 = cross( py, normal ), r2 = cross( normal, px );
-		float det = dot( px, r1 );
-		vec3 g = ( dFdx( along ) * r1 + dFdy( along ) * r2 ) * sign( det );
-		chStrand = normalize( g + vec3( 1e-6, 0.0, 0.0 ) );`;
+const STRAND = /* glsl */ `chStrand = normalize( vStrand - normal * dot( vStrand, normal ) + vec3( 1e-6, 0.0, 0.0 ) );`;
 
 const hairCeiling = (amount: string) => /* glsl */ `// The luminous ceiling is one very wide light: a broad band across the strands, scaled by the light that arrives here.
 		vec3 up = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
 		vec3 incoming = ( irradiance + iblIrradiance * PI ) * RECIPROCAL_PI;
 		float open = saturate( dot( geometryNormal, up ) * 0.7 + 0.4 );
-		reflectedLight.indirectSpecular += incoming * open * 0.55 * ${amount} * chHairSpec( geometryNormal, geometryViewDir, up, 0.32 );`;
+		reflectedLight.indirectSpecular += incoming * open * 0.24 * ${amount} * chHairSpec( geometryNormal, geometryViewDir, up, 0.32 );`;
 
 interface KindSource {
 	/** After lights_physical_pars_fragment. */
@@ -198,7 +197,7 @@ ${HAIR_PARS}
 void RE_Direct_Skin( ${RE_ARGS} ) {
 	float nl = dot( geometryNormal, directLight.direction );
 	// Energy conserving wrap per channel: red light travels furthest under the skin, so the terminator turns red.
-	const vec3 w = vec3( 0.36, 0.13, 0.07 );
+	const vec3 w = vec3( 0.28, 0.12, 0.08 );
 	vec3 wrapped = saturate( ( nl + w ) / ( ( 1.0 + w ) * ( 1.0 + w ) ) );
 	reflectedLight.directDiffuse += wrapped * directLight.color * BRDF_Lambert( material.diffuseContribution );
 	PhysicalMaterial tight = material;
@@ -225,7 +224,7 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 	vec4 chDet = texture2D( uDetail, vMapUv * uDetailScale * 0.17 );
 	float mottle = ( chDet.a - 0.5 ) * 0.55;
 	blood = ( blood * uAmount + mottle * 0.35 + ( 1.0 - uAmount ) * 0.15 ) * chSkin;
-	diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.05, 0.86, 0.84 ), clamp( blood, - 0.4, 1.0 ) );
+	diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.02, 0.90, 0.885 ), clamp( blood, - 0.4, 1.0 ) );
 	diffuseColor.rgb *= 1.0 + mottle * 0.10 * chSkin;
 `,
 		surface: /* glsl */ `
@@ -247,7 +246,7 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 	{
 		// Same transport under pure irradiance: the band that turns away from the ceiling receives red light from its lit neighbours.
 		float up = inverseTransformDirection( nonPerturbedNormal, viewMatrix ).y;
-		vec3 bleed = vec3( 0.20, 0.005, - 0.045 ) * exp( - pow2( ( up + 0.12 ) / 0.42 ) ) * chSkin;
+		vec3 bleed = vec3( 0.10, 0.0, - 0.025 ) * exp( - pow2( ( up + 0.12 ) / 0.42 ) ) * chSkin;
 		// Nostrils, mouth line and lid creases: deep folds fill with red, never with grey.
 		vec3 fold = pow( vec3( 1.0 - 0.45 * uAmount * chBlob( fp, vec3( 0.13, - 0.74, 0.42 ), vec3( 0.10, 0.07, 0.4 ) ) ), vec3( 0.6, 1.1, 1.2 ) );
 		irradiance *= ( 1.0 + bleed ) * fold;
@@ -321,8 +320,10 @@ float chPanels( vec3 p, vec3 r ) {
 	float rim = length( eye.xy );
 	chCornea = 1.0 - smoothstep( 0.44, 0.56, rim );
 	// The lids and lashes shade the ball: most from above, then toward both corners.
-	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.02, 0.62, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.45 * smoothstep( 0.35, 0.95, abs( eye.x ) ) );
-	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.80, 0.76 ), smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.02, 0.62, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	// The painted ball turns brown behind the visible part; a side glance must still show white.
+	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
+	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
 	diffuseColor.rgb *= mix( sclera, vec3( 1.15 ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 `,
@@ -363,12 +364,12 @@ float chPanels( vec3 p, vec3 r ) {
 		chCloth = 1.0 - bare;
 		float suit = ( 1.0 - smoothstep( 0.10, 0.24, l ) ) * chCloth;
 		// Keep the painted folds, replace the near-black base with the dyed wool of this person.
-		vec3 dyed = uTint * ( 0.50 + 0.50 * min( l / 0.022, 2.4 ) );
+		vec3 dyed = uTint * ( 0.68 + 0.32 * min( l / 0.022, 2.2 ) );
 		diffuseColor.rgb = mix( diffuseColor.rgb, dyed, suit * uAmount );
 		diffuseColor.rgb = mix( diffuseColor.rgb, min( diffuseColor.rgb * 1.05, vec3( 0.74, 0.74, 0.72 ) ), chShirt );
 		vec4 cloth = texture2D( uDetail, vMapUv * uDetailScale );
 		float cloud = texture2D( uDetail, vMapUv * 5.0 ).a - 0.5;
-		diffuseColor.rgb *= 1.0 + chCloth * ( ( cloth.b - 0.58 ) * mix( 0.85, 0.25, chShirt ) + cloud * 0.10 );
+		diffuseColor.rgb *= 1.0 + chCloth * ( ( cloth.b - 0.58 ) * mix( 0.85, 0.25, chShirt ) + cloud * 0.05 * ( 1.0 - chShirt ) );
 	}
 `,
 		surface: /* glsl */ `
@@ -407,6 +408,19 @@ function buildVertex(source: string, kind: CharacterMaterialKind): string | null
 	const eyes = kind === "eyes";
 	let out = after(source, "common", `varying vec3 vFace;\nuniform mat4 uFace;\nuniform vec3 uForward;\n${eyes ? "varying vec3 vEyeWorld;" : ""}`);
 	out = out && after(out, "begin_vertex", "vFace = ( uFace * vec4( position, 1.0 ) ).xyz;");
+	if (kind === "skin" || kind === "hair") {
+		// Hair falls away from the crown. Solved per vertex in the bind pose, then skinned like the normal.
+		out = out && `#define CH_STRAND\nvarying vec3 vStrand;\nuniform vec3 uCrown;\n${out}`;
+		out = out && after(out, "defaultnormal_vertex", `
+	{
+		vec3 fall = position - uCrown;
+		fall = normalize( fall - normal * dot( fall, normal ) + vec3( 0.0, 1e-5, 0.0 ) );
+	#ifdef USE_SKINNING
+		fall = ( bindMatrixInverse * ( skinMatrix * ( bindMatrix * vec4( fall, 0.0 ) ) ) ).xyz;
+	#endif
+		vStrand = ( modelViewMatrix * vec4( fall, 0.0 ) ).xyz;
+	}`);
+	}
 	if (eyes) {
 		// The cornea is a tighter sphere than the ball, so its normals turn faster inside the limbus.
 		out = out && after(out, "beginnormal_vertex", `
@@ -491,7 +505,7 @@ export function measureFaceFrame(modelRoot: THREE.Object3D): FaceFrame | null {
 	});
 	// Dark hair is far below any skin tone. Fair hair is not: its own mean brightness sets the limit.
 	const mean = hairMap ? meanLuminance(hairMap) : 0;
-	return { matrix, forward: z, hairLum: mean > 0.1 ? mean * 1.25 : 0.055 };
+	return { matrix, forward: z, crown: new THREE.Vector3(0, 1.75, -1.35).applyMatrix4(matrix.clone().invert()), hairLum: mean > 0.1 ? mean * 1.25 : 0.055 };
 }
 
 const failed = new Set<string>();
@@ -533,13 +547,16 @@ export function enhanceCharacterMaterial(
 		uAmount: { value: kind === "fabric" ? tintAmount : isHead ? 1 : 0 },
 		uFace: { value: face?.matrix ?? IDENTITY },
 		uForward: { value: face?.forward ?? FORWARD },
+		uCrown: { value: face?.crown ?? FORWARD },
 		uHairLum: { value: isHead ? face!.hairLum : 0 },
 	};
 	const previous = mat.onBeforeCompile;
 	const previousKey = Object.prototype.hasOwnProperty.call(mat, "customProgramCacheKey") ? mat.customProgramCacheKey.call(mat) : previous.toString();
 	mat.onBeforeCompile = (shader, renderer) => {
 		previous.call(mat, shader, renderer);
-		const fragment = buildFragment(shader.fragmentShader, kind);
+		const strand = kind === "skin" || kind === "hair" ? "#define CH_STRAND\n" : "";
+		const body = buildFragment(shader.fragmentShader, kind);
+		const fragment = body && strand + body;
 		const vertex = buildVertex(shader.vertexShader, kind);
 		if (!fragment || !vertex) {
 			failed.add(kind);
@@ -550,5 +567,5 @@ export function enhanceCharacterMaterial(
 		shader.fragmentShader = fragment;
 		shader.vertexShader = vertex;
 	};
-	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-1`;
+	mat.customProgramCacheKey = () => `${previousKey}|character-${kind}-3`;
 }
