@@ -1,4 +1,4 @@
-import { type Bone, closeHand, type Grip, handleCentre, handleDistance } from "../web/src/engine/player/HandMesh.ts";
+import { type Bone, closeHand, type Grip, handleCentre, handleDistance } from "../web/src/engine/player/grip.ts";
 import { describe, expect, it } from "bun:test";
 import type { AABB } from "../web/src/engine/FloorLayout.ts";
 import { HeadMotion, type StepEvent } from "../web/src/engine/player/HeadMotion.ts";

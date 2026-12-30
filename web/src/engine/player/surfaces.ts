@@ -1,11 +1,11 @@
 import * as THREE from "three";
 
-type Detail = "wood-x" | "wood-y" | "skin" | "steel" | "leather" | "cloth";
+type Detail = "wood-x" | "wood-y" | "skin" | "steel" | "blued" | "leather" | "cloth";
 interface Surface { color: number; roughness: number; metalness: number; detail?: Detail; clearcoat?: number }
 
 /** Physically plausible surfaces by material name; the GLB keeps its normal maps. */
 const SURFACES: Record<string, Surface> = {
-	GunSlate: { color: 0x7d848b, roughness: 0.42, metalness: 1, detail: "steel" },
+	GunSlate: { color: 0x646b73, roughness: 0.46, metalness: 1, detail: "blued" },
 	GunChrome: { color: 0xc4c8ca, roughness: 0.26, metalness: 1, detail: "steel" },
 	GunBrass: { color: 0xd8b066, roughness: 0.34, metalness: 1, detail: "steel" },
 	GunWalnut: { color: 0x5c3d2a, roughness: 0.55, metalness: 0, detail: "wood-y", clearcoat: 0.1 },
@@ -41,9 +41,14 @@ const BODY: Record<Detail, string> = {
 	"wood-x": WOOD("vObj.yxz"),
 	leather: `float g = dNoise(vObj * 1400.0); diffuseColor.rgb *= 0.7 + 0.5 * dNoise(vObj * 60.0) * g; dRough = 0.12 - 0.3 * smoothstep(0.55, 0.9, dNoise(vObj * 34.0));`,
 	cloth: `diffuseColor.rgb *= 0.86 + 0.2 * dNoise(vObj * vec3(1500.0, 1500.0, 240.0)) + 0.08 * dNoise(vObj * 45.0);`,
+	// Blued slide: one even finish. Bare metal shows only where the surface turns sharply.
+	blued: `float turn = length(fwidth(vNormal)) / max(length(fwidth(vViewPosition)), 1e-5);
+		float worn = smoothstep(260.0, 900.0, turn) * smoothstep(0.35, 0.75, dNoise(vObj * 90.0)) * 0.55;
+		diffuseColor.rgb = mix(diffuseColor.rgb * (0.97 + 0.06 * dNoise(vObj * 2400.0)), vec3(0.62, 0.62, 0.61), worn);
+		dRough = (dNoise(vObj * 30.0) - 0.5) * 0.05 - 0.1 * worn;`,
 	// Handled steel: fine machining lines, and grease marks where the light catches.
-	steel: `float s = dNoise(vObj * vec3(1500.0, 1500.0, 60.0)); float grease = dNoise(vObj * 46.0) * 0.6 + dNoise(vObj * 130.0) * 0.4;
-		diffuseColor.rgb *= 0.9 + 0.12 * s; dRough = (s - 0.5) * 0.1 + (grease - 0.5) * 0.26;`,
+	steel: `float s = dNoise(vObj * 1800.0); float grease = dNoise(vObj * 46.0) * 0.6 + dNoise(vObj * 130.0) * 0.4;
+		diffuseColor.rgb *= 0.96 + 0.05 * s; dRough = (s - 0.5) * 0.05 + (grease - 0.5) * 0.09;`,
 	// Blood under the skin at the fingertips and knuckles, pores, and a little oil.
 	skin: `float mott = dNoise(vObj * 70.0) * 0.6 + dNoise(vObj * 190.0) * 0.4; float pores = dNoise(vObj * 1700.0);
 		float blood = smoothstep(0.075, 0.13, -vObj.z) * 0.6 + mott * 0.55;
@@ -79,47 +84,58 @@ export function applySurfaces(root: THREE.Object3D): void {
 	});
 }
 
-/** Skin for the generated hands: blood, creases, pores and nails follow the anatomy that the mesh carries. */
-export function handSkin(): THREE.MeshStandardMaterial {
-	const mat = new THREE.MeshStandardMaterial({ name: "FPHandSkin", color: 0xc99a7e, roughness: 0.5 });
+const BUMP = /* glsl */ `
+	vec3 bump(vec3 n, vec3 view, float h) {
+		vec3 px = dFdx(view), py = dFdy(view), r1 = cross(py, n), r2 = cross(n, px);
+		float det = dot(px, r1);
+		vec3 b = abs(det) * n + sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+		float len = length(b);
+		return len > 0.0 ? b / len : n;
+	}
+	float footprint(vec3 view) { return length(dFdx(view)) + length(dFdy(view)); }`;
+
+/** The maps carry the anatomy; pores and the fine diamond lines of the skin come from the shader at any distance. */
+export function handSkin(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
 	mat.onBeforeCompile = (sh) => {
 		sh.vertexShader = sh.vertexShader
-			.replace("#include <common>", "#include <common>\nattribute vec2 aSkin; attribute vec3 aNail; varying vec3 vObj; varying vec2 vSkin; varying vec3 vNail;")
-			.replace("#include <begin_vertex>", "#include <begin_vertex>\nvObj = position; vSkin = aSkin; vNail = aNail;");
+			.replace("#include <common>", "#include <common>\nvarying vec3 vObj;")
+			.replace("#include <begin_vertex>", "#include <begin_vertex>\nvObj = position;");
 		sh.fragmentShader = sh.fragmentShader
-			.replace("#include <common>", `#include <common>\n${NOISE}
-				varying vec2 vSkin; varying vec3 vNail;
-				float skinHeight(vec3 p) {
-					// Pores, and the fine diamond lines between them.
-					float a = dNoise(p * 620.0), b = dNoise(p * 1500.0 + 7.0);
-					return (abs(a - 0.5) * 1.3 + b * 0.5);
-				}`)
-			.replace("#include <color_fragment>", `#include <color_fragment>
-				float mott = dNoise(vObj * 75.0) * 0.55 + dNoise(vObj * 210.0) * 0.45;
-				vec2 nl = vec2(vNail.x, vNail.y);
-				float rim = pow(abs(nl.x), 3.0) + pow(abs(nl.y), 3.0);
-				float nail = smoothstep(0.42, 0.56, vNail.z) * (1.0 - smoothstep(0.86, 0.94, rim));
-				float fold = smoothstep(0.3, 0.55, vNail.z) * smoothstep(0.8, 0.94, rim) * (1.0 - smoothstep(0.98, 1.3, rim));
-				float blood = clamp(vSkin.x * 0.85 + (mott - 0.5) * 0.5, 0.0, 1.0);
-				diffuseColor.rgb *= mix(vec3(1.03, 1.02, 0.99), vec3(1.0, 0.70, 0.60), blood) * (0.94 + 0.12 * dNoise(vObj * 900.0));
-				// Veins and tendons read as a faint cool tone on the back of the hand.
-				diffuseColor.rgb *= mix(vec3(1.0), vec3(0.93, 0.97, 0.99), smoothstep(0.55, 0.8, dNoise(vec3(vObj.x * 95.0, 3.0, vObj.z * 26.0))) * step(0.0, vObj.y) * 0.6);
-				// Light that enters a crease comes back red.
-				diffuseColor.rgb *= mix(vec3(0.42, 0.24, 0.19), vec3(1.0), smoothstep(0.1, 0.95, vSkin.y));
-				vec3 nailCol = mix(vec3(0.86, 0.60, 0.52), vec3(0.93, 0.86, 0.78), smoothstep(0.66, 0.8, nl.y));
-				diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.35 * fold), diffuse * 0.1 + nailCol * 0.62, nail);`)
-			.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(0.46 + mott * 0.2, 0.27, nail);")
+			.replace("#include <common>", `#include <common>\n${NOISE}${BUMP}`)
+			.replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
+				float isSkin = smoothstep(0.3, 0.38, roughnessFactor);
+				float cells = abs(dNoise(vObj * 640.0) - 0.5) * 1.4 + dNoise(vObj * 1500.0 + 7.0) * 0.5;
+				roughnessFactor = clamp(roughnessFactor + (cells - 0.6) * 0.14 * isSkin, 0.2, 0.9);`)
 			.replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
-				{
-					vec3 px = dFdx(vViewPosition), py = dFdy(vViewPosition);
-					float foot = length(px) + length(py), hgt = skinHeight(vObj) * 0.00016 * (1.0 - nail) * smoothstep(0.0022, 0.0005, foot) - fold * 0.0003;
-					vec3 r1 = cross(py, normal), r2 = cross(normal, px);
-					float det = dot(px, r1);
-					vec3 g = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
-					normal = normalize(abs(det) * normal + g);
-				}`);
+				normal = bump(normal, vViewPosition, cells * 0.00013 * isSkin * smoothstep(0.0022, 0.0005, footprint(vViewPosition)));`);
 	};
 	mat.customProgramCacheKey = () => "held-hand";
+	return mat;
+}
+
+/** Woven cloth: twill for the jacket, a fine plain weave for the shirt. */
+export function sleeveCloth(mat: THREE.MeshStandardMaterial, kind: "suit" | "shirt"): THREE.MeshStandardMaterial {
+	const suit = kind === "suit";
+	mat.color.setHex(suit ? 0x3a4148 : 0xe0dfd8);
+	mat.roughness = suit ? 0.9 : 0.8;
+	mat.side = THREE.DoubleSide;
+	mat.defines = { ...mat.defines, USE_UV: "" };
+	mat.onBeforeCompile = (sh) => {
+		sh.vertexShader = sh.vertexShader
+			.replace("#include <common>", "#include <common>\nvarying vec3 vObj; varying vec2 vCloth;")
+			.replace("#include <begin_vertex>", "#include <begin_vertex>\nvObj = position; vCloth = uv;");
+		sh.fragmentShader = sh.fragmentShader
+			.replace("#include <common>", `#include <common>\nvarying vec2 vCloth;${NOISE}${BUMP}
+				float weave(vec2 c) {
+					${suit ? "float a = sin((c.x + c.y) * 6.2832), b = sin(c.x * 6.2832 * 3.0); return a * 0.7 + b * 0.3;" : "return sin(c.x * 6.2832) * sin(c.y * 6.2832);"}
+				}`)
+			.replace("#include <color_fragment>", `#include <color_fragment>
+				float near = smoothstep(0.0013, 0.0003, footprint(vViewPosition)), thread = weave(vCloth * ${suit ? "150.0" : "230.0"});
+				diffuseColor.rgb *= 1.0 + ${suit ? "0.09" : "0.03"} * thread * near + ${suit ? "0.1" : "0.02"} * (dNoise(vObj * vec3(1300.0, 1300.0, 300.0)) - 0.5);`)
+			.replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+				normal = bump(normal, vViewPosition, thread * near * ${suit ? "0.00004" : "0.00002"});`);
+	};
+	mat.customProgramCacheKey = () => `held-${kind}`;
 	return mat;
 }
 

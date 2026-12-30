@@ -4,7 +4,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
 import { EffectPools } from "./player/Effects.ts";
-import { growHands, HandRig } from "./player/Hands.ts";
+import { HandRig, loadHands } from "./player/Hands.ts";
 import { clamp, smooth01, Spring } from "./player/math.ts";
 import { playerMotion } from "./player/motion.ts";
 import { type HitSurface, raycastLayout } from "./player/raycast.ts";
@@ -153,12 +153,12 @@ const v3 = (a: V3): THREE.Vector3 => new THREE.Vector3(...a);
 
 /** A pose of the weapon in view space: metres, Euler radians. */
 interface ViewPose { pos: V3; rot: V3 }
-const GUN_REST: ViewPose = { pos: [0.135, -0.158, -0.40], rot: [0.015, 0.055, -0.02] };
-const GUN_ADS: ViewPose = { pos: [0, -0.0835, -0.43], rot: [0, 0, 0] };
-const GUN_SPRINT: ViewPose = { pos: [0.10, -0.20, -0.33], rot: [-0.42, 0.72, 0.28] };
-const GUN_WALL: ViewPose = { pos: [0.12, -0.215, -0.31], rot: [0.72, 0.22, 0.05] };
+const GUN_REST: ViewPose = { pos: [0.158, -0.200, -0.53], rot: [0.015, 0.055, -0.02] };
+const GUN_ADS: ViewPose = { pos: [0, -0.0835, -0.57], rot: [0, 0, 0] };
+const GUN_SPRINT: ViewPose = { pos: [0.12, -0.25, -0.44], rot: [-0.42, 0.72, 0.28] };
+const GUN_WALL: ViewPose = { pos: [0.14, -0.245, -0.40], rot: [0.72, 0.22, 0.05] };
 /** High and close to the eyes, tipped so that the magazine well faces the free hand. */
-const GUN_RELOAD: ViewPose = { pos: [0.075, -0.062, -0.42], rot: [0.30, 0.34, -0.40] };
+const GUN_RELOAD: ViewPose = { pos: [0.085, -0.080, -0.54], rot: [0.30, 0.34, -0.40] };
 const SAW_REST: ViewPose = { pos: [0.185, -0.165, -0.575], rot: [0.10, Math.PI * 0.45, 0.10] };
 const SAW_ADS: ViewPose = { pos: [0.135, -0.145, -0.55], rot: [0.04, Math.PI * 0.48, 0.02] };
 const SAW_SPRINT: ViewPose = { pos: [0.22, -0.23, -0.48], rot: [0.25, Math.PI * 0.62, -0.35] };
@@ -295,6 +295,7 @@ export class WeaponSystem {
 	private readonly studioLights: THREE.Light[];
 	private traced = false;
 	private stopHands: (() => void) | null = null;
+	private armDt = 0;
 	private leftArm: HandRig | null = null;
 	private rightArm: HandRig | null = null;
 	private readonly fx = new EffectPools();
@@ -404,17 +405,20 @@ export class WeaponSystem {
 		side.fill(0, 0, 4);
 		flashGeo.setAttribute("aSide", new THREE.BufferAttribute(side, 1));
 		this.flashMat = new THREE.ShaderMaterial({
-			transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+			transparent: true, depthWrite: false, side: THREE.DoubleSide,
+			// Adds light and no coverage: the overlay buffer is laid over the room with its alpha.
+			blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
 			uniforms: { uSeed: { value: 0 }, uPower: { value: 1 } },
 			vertexShader: "attribute float aSide; varying vec2 vUv; varying float vSide; void main() { vUv = uv * 2.0 - 1.0; vSide = aSide; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
 			fragmentShader: /* glsl */ `
 				uniform float uSeed, uPower; varying vec2 vUv; varying float vSide;
 				float h(float n) { return fract(sin(n * 91.345 + uSeed * 47.13) * 43758.5453); }
 				void main() {
-					float a = atan(vUv.y, vUv.x) * 0.95493 + uSeed * 6.0, i = floor(a), f = fract(a);
+					float a = atan(vUv.y, vUv.x + 1e-5) * 0.95493 + uSeed * 6.0, i = floor(a), f = fract(a);
 					float reach = mix(h(mod(i, 6.0)), h(mod(i + 1.0, 6.0)), f * f * (3.0 - 2.0 * f)) * 0.55 + 0.3;
 					float star = pow(max(0.0, 1.0 - length(vUv) / reach), 1.7);
-					float along = vUv.y * 0.5 + 0.5;
+					// Multisampling can evaluate this just outside the square.
+					float along = clamp(vUv.y * 0.5 + 0.5, 0.0, 1.0);
 					float cone = smoothstep(1.0, 0.0, abs(vUv.x) / (0.12 + 0.5 * along * (1.0 - along) * (1.4 + h(3.0)))) * pow(1.0 - along, 1.3) * smoothstep(0.0, 0.05, along);
 					float k = mix(star, cone * 0.9, vSide) * uPower;
 					gl_FragColor = vec4(mix(vec3(1.0, 0.42, 0.12), vec3(1.0, 0.93, 0.78), smoothstep(0.15, 0.7, k)) * k * 2.2, 1.0);
@@ -469,11 +473,11 @@ export class WeaponSystem {
 			rig.updateMatrixWorld(true);
 			applySurfaces(rig);
 			for (const old of [this.leftArm, this.rightArm]) if (old) this.viewRoot.remove(old.group);
-			this.leftArm = HandRig.fromRig(rig, "Left", this.disposables);
-			this.rightArm = HandRig.fromRig(rig, "Right", this.disposables);
+			this.leftArm = HandRig.fromRig(rig, "Left");
+			this.rightArm = HandRig.fromRig(rig, "Right");
 			for (const a of [this.leftArm, this.rightArm]) if (a) this.viewRoot.add(a.group);
 			this.stopHands?.();
-			if (this.leftArm && this.rightArm) this.stopHands = growHands({ Left: this.leftArm, Right: this.rightArm }, this.disposables);
+			if (this.leftArm && this.rightArm) this.stopHands = loadHands({ Left: this.leftArm, Right: this.rightArm }, this.disposables);
 		}
 	}
 
@@ -627,7 +631,7 @@ export class WeaponSystem {
 		const right = this.vb.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
 		const up = this.vc.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
 		const back = this.vd.set(0, 0, 1).applyQuaternion(this.camera.quaternion);
-		const vel = right.multiplyScalar(1.7 + Math.random() * 0.7).addScaledVector(up, 1.35 + Math.random() * 0.5).addScaledVector(back, 0.35 + Math.random() * 0.4);
+		const vel = right.multiplyScalar(2.1 + Math.random() * 0.7).addScaledVector(up, 1.35 + Math.random() * 0.5).addScaledVector(back, 0.05 + Math.random() * 0.15);
 		// The case keeps the speed of the person who fired.
 		const m = playerMotion, sideways = this.va.set(1, 0, 0).applyQuaternion(this.camera.quaternion).setY(0);
 		vel.addScaledVector(sideways, m.velRight).addScaledVector(back.setY(0).normalize(), -m.velForward);
@@ -800,6 +804,7 @@ export class WeaponSystem {
 		}
 		this.poseArms(eq, ads, sprint);
 
+		this.armDt = dt;
 		const landedLastFrame = this.sinceContact === 0;
 		this.sinceContact += dt;
 		if (landedLastFrame && !this.struck) this.strikeBuilding();
@@ -940,6 +945,8 @@ export class WeaponSystem {
 
 	private poseArms(eq: WeaponKind | null, ads: number, sprint: number): void {
 		const L = this.leftArm, R = this.rightArm;
+		L?.blend(this.armDt);
+		R?.blend(this.armDt);
 		if (!L || !R) return;
 		const at = this.va, up = this.vb, fwd = this.vc, q = this.quat;
 		R.group.visible = L.group.visible = true;
@@ -1044,7 +1051,7 @@ export class WeaponSystem {
 		} else {
 			// Over the top of the slide, pull, let go, and back to the grip.
 			const reach = smooth01((r - RELOAD.seated - 0.04) / (RELOAD.reach - RELOAD.seated - 0.04)), home = smooth01((r - RELOAD.release - 0.015) / (RELOAD.home - RELOAD.release - 0.015));
-			const top = gun(0, 0.0445, 0.052 + this.slide.position.z, this.vd);
+			const top = gun(0, 0.0445, 0.046 + this.slide.position.z, this.vd);
 			if (r > RELOAD.release) top.addScaledVector(axis, 0.03 * smooth01((r - RELOAD.release) / 0.03));
 			if (home > 0.45) {
 				at.lerpVectors(top, onGrip.clone(), home);
@@ -1055,7 +1062,8 @@ export class WeaponSystem {
 			const grip = onGrip.clone();
 			at.lerpVectors(this.magPos, top, reach).lerp(grip, home);
 			up.lerp(this.magPos.set(0, 0, 1).applyQuaternion(q), reach).normalize();
-			fwd.lerp(this.magPos.set(1, -0.12, 0).applyQuaternion(q), reach).normalize();
+			// From the lower left with the fingers over the top, so that the arm stays clear of the sights.
+			fwd.lerp(this.magPos.set(0.5, 0.86, 0).applyQuaternion(q), reach).normalize();
 			L.hold(reach < 0.35 ? "magazine" : "slide", at, up, fwd, ELBOW_L);
 		}
 	}
@@ -1080,13 +1088,11 @@ export class WeaponSystem {
 		const vis = WEAPON_KINDS.map((k) => this.models[k].visible);
 		for (const k of WEAPON_KINDS) this.models[k].visible = true;
 		this.flash.visible = this.magazine.visible = true;
-		this.leftArm?.showAll(true);
 		this.fx.setAllVisible(true);
 		renderer.compile(scene, camera);
 		renderer.compile(this.viewScene, this.viewCamera);
 		this.fx.setAllVisible(false);
 		this.flash.visible = this.magazine.visible = false;
-		this.leftArm?.showAll(false);
 		WEAPON_KINDS.forEach((k, i) => { this.models[k].visible = vis[i]!; });
 	}
 
