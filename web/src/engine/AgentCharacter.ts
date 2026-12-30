@@ -771,7 +771,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	const viewDir = new THREE.Vector3(0, 0, -1);
 	const tagEye = new THREE.Vector3();
 	/** A name appears over a head only when the player looks at that person from up to 5 m. */
-	const stepTag = (actor: AgentActor, dt: number, dist: number) => {
+	const stepTag = (actor: Pick<AgentActor, "headPos" | "tagFade" | "badgeSprite" | "root">, dt: number, dist: number) => {
 		tagEye.copy(actor.headPos).sub(viewFrom);
 		// Aim at the head or at the chest: use the nearest point of the body axis.
 		const along = Math.hypot(tagEye.x, tagEye.z);
@@ -3189,6 +3189,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		// Pose active Subagent NPCs seated and typing on their Conference Room laptops + spatial keystrokes & lip-sync
 		for (const sub of subagentActors) {
 			const subDist = Math.hypot(playerPos.x - sub.root.position.x, playerPos.z - sub.root.position.z);
+			stepTag(sub, dt, subDist);
 			const subTalkAmp = sub.id === huddleSpeakerId ? Math.max(getSpeakingAmp(sub.id), 0.35) : getSpeakingAmp(sub.id);
 			if (sub.mixer) {
 				if (motion && !sub.captured) {
@@ -3421,6 +3422,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	const subagentActors: Array<{
 		id: string;
 		roomIndex: number;
+		badgeSprite: THREE.Sprite;
+		tagFade: number;
 		leadAgentId: string;
 		leadName: string;
 		project: string;
@@ -3634,28 +3637,27 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const subFace = gltf ? FaceRig.create(modelRoot, bones, seededHash(`${leadAgent.id}:face:${i}`)) : null;
 
 				const bc = document.createElement("canvas");
-				bc.width = 768;
-				bc.height = 192;
+				bc.width = 1024;
+				bc.height = 256;
 				const bctx = bc.getContext("2d")!;
 				bctx.setTransform(2, 0, 0, 2, 0, 0);
-				bctx.fillStyle = "rgba(6, 32, 38, 0.9)";
-				bctx.fillRect(16, 12, 352, 72);
-				bctx.strokeStyle = "#5ce1e6";
-				bctx.lineWidth = 4;
-				bctx.strokeRect(16, 12, 352, 72);
-				bctx.fillStyle = "#5ce1e6";
-				bctx.font = '700 20px "SF Mono", Menlo, monospace';
+				bctx.fillStyle = "rgba(8, 20, 22, 0.86)";
+				bctx.fillRect(32, 16, 448, 96);
+				bctx.fillStyle = "#e6efec";
 				bctx.textAlign = "center";
 				bctx.textBaseline = "middle";
-				bctx.fillText(`SUB · ${roleLabel.toUpperCase().slice(0, 18)}`, 192, 48);
+				bctx.font = '600 30px "Helvetica Neue", Arial, sans-serif';
+				bctx.fillText(roleLabel.slice(0, 24), 256, 48);
+				bctx.fillStyle = "#9fb8b2";
+				bctx.font = '500 21px "Helvetica Neue", Arial, sans-serif';
+				bctx.fillText(`Works with ${leadAgent.name.slice(0, 20)}`, 256, 84);
 				const bTex = new THREE.CanvasTexture(bc);
 				bTex.colorSpace = THREE.SRGBColorSpace;
 				bTex.anisotropy = maxAniso;
-				const spMat = new THREE.SpriteMaterial({ map: bTex, transparent: true, depthTest: true });
+				const spMat = new THREE.SpriteMaterial({ map: bTex, transparent: true, depthTest: true, depthWrite: false });
 				subDisposables.push(bTex, spMat);
 				const sp = new THREE.Sprite(spMat);
-				sp.scale.set(0.5, 0.125, 1);
-				sp.position.set(0, 1.44, 0);
+				sp.visible = false;
 				root.add(sp);
 
 				subagentGroup.add(root);
@@ -3672,6 +3674,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					label: subTaskLabel,
 					headPos: new THREE.Vector3(s.pos.x, 1.24, s.pos.z),
 					voiceIndex: (seededHash(subId) % 6),
+					badgeSprite: sp,
+					tagFade: 0,
 					lastKeystrokeAt: i * 0.14,
 					root,
 					modelRoot,
