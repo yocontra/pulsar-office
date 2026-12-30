@@ -54,8 +54,8 @@ export interface WreckFx { hit(at: THREE.Vector3, normal: THREE.Vector3, surface
 const SOUND: Record<Surface, PropMaterial> = { plaster: "ceramic", wood: "wood", metal: "metal", plastic: "plastic", glass: "glass", cloth: "paper", carpet: "paper", paper: "paper", lamp: "glass" };
 /** Mark, its size for a bullet, whether it takes the colour of the skin, and how many chips fly. */
 const MARK: Record<Surface, [DecalKind, number, boolean, number]> = {
-	plaster: ["bullet", 0.075, false, 6], wood: ["splinter", 0.095, false, 6], metal: ["punch", 0.042, true, 2], plastic: ["punch", 0.04, true, 5],
-	glass: ["crack", 0.34, false, 7], cloth: ["punch", 0.028, true, 4], carpet: ["punch", 0.034, true, 4], paper: ["punch", 0.026, true, 3], lamp: ["punch", 0, true, 0],
+	plaster: ["bullet", 0.075, false, 6], wood: ["splinter", 0.095, false, 6], metal: ["punch", 0.052, true, 2], plastic: ["punch", 0.05, true, 5],
+	glass: ["crack", 0.34, false, 7], cloth: ["punch", 0.05, true, 4], carpet: ["punch", 0.1, true, 5], paper: ["punch", 0.036, true, 3], lamp: ["punch", 0, true, 0],
 };
 const SKIP = /^(ContactShadowDecals|Dressing_(Grime|CeilingGrime|BezelNotes)|PropDecal|PropContact|EspressoSteam)/;
 /** These move by themselves, so a mark would stay behind in the air. */
