@@ -148,14 +148,37 @@ describe("FloorLayout", () => {
 		expect(layout.lobby.fleetBoardYaw).toBe(0);
 	});
 
-	it("builds Conference Room at North end of corridor with 8 seat slots", () => {
+	it("builds Conference Room at North end of corridor with 10 seat slots", () => {
 		const layout = buildFloorLayout([makeAgent("a1", "PULSAR", "busy")]);
 		const c = layout.conferenceRoom;
 		expect(c.maxZ).toBeLessThan(layout.corridor.minZ);
-		expect(c.seatSlots.length).toBe(8);
+		expect(c.seatSlots.length).toBe(10);
+		expect(layout.conferenceRooms.length).toBe(1);
 		expect(isInsideConferenceRoom(layout, c.center.x, c.center.z)).toBe(true);
 		expect(isInsideConferenceRoom(layout, 0, 0)).toBe(false);
 		expect(layout.bounds.minZ).toBeLessThanOrEqual(c.minZ);
+	});
+
+	it("dynamically adds extra Conference Rooms for concurrent subagent teams with zero overlaps", () => {
+		const teamAgents = [
+			{ ...makeAgent("lead-1", "ALPHA", "busy"), subagentsRunning: 2 },
+			{ ...makeAgent("lead-2", "BETA", "busy"), subagentsRunning: 3 },
+			{ ...makeAgent("lead-3", "GAMMA", "busy"), subagentsRunning: 1 },
+		];
+		const layout = buildFloorLayout(teamAgents);
+		expect(layout.conferenceRooms.length).toBe(4);
+		expect(layout.conferenceRooms[0]!.label).toBe("CONFERENCE ROOM A");
+		expect(layout.conferenceRooms[1]!.label).toBe("CONFERENCE ROOM B");
+		expect(layout.conferenceRooms[2]!.label).toBe("CONFERENCE ROOM C");
+		expect(layout.conferenceRooms[3]!.label).toBe("CONFERENCE ROOM D");
+		expect(findWallOverlaps(layout)).toEqual([]);
+		for (const c of layout.conferenceRooms) {
+			expect(isInsideConferenceRoom(layout, c.center.x, c.center.z)).toBe(true);
+			const slot = layout.desksByAgent.get("lead-1")!;
+			const path = buildAgentWalkPath(layout, slot.standPos, c.seatSlots[6]!.pos);
+			expect(path[path.length - 1]!.x).toBeCloseTo(c.seatSlots[6]!.pos.x, 1);
+			expect(path[path.length - 1]!.z).toBeCloseTo(c.seatSlots[6]!.pos.z, 1);
+		}
 	});
 
 	it("builds Coffee Room off East corridor with 6 social slots, wall occlusion, and walk paths", () => {
@@ -322,6 +345,36 @@ describe("FloorLayout", () => {
 		const coffeeToElev = buildAgentWalkPath(layout, cf.socialSlots[0]!.pos, elevator);
 		expect(coffeeToElev.some((p) => p.x > 2.0 && p.z > layout.lobby.minZ)).toBe(true);
 		expect(coffeeToElev[coffeeToElev.length - 1]!.z).toBeCloseTo(elevator.z, 1);
+	});
+
+	it("reserves Main Boardroom A exclusively for manager meetings and adds dedicated side conference rooms for concurrent subagent teams", () => {
+		const agents = [
+			{ ...makeAgent("lead-1", "ALPHA", "busy"), subagentsRunning: 2 },
+			{ ...makeAgent("lead-2", "BETA", "busy"), subagentsRunning: 3 },
+			{ ...makeAgent("lead-3", "GAMMA", "busy"), subagentsRunning: 1 },
+		];
+		const layout = buildFloorLayout(agents);
+		expect(layout.conferenceRooms.length).toBe(4);
+		expect(layout.conferenceRooms[0]!.id).toBe("conference-room");
+		expect(findWallOverlaps(layout)).toEqual([]);
+		for (const cr of layout.conferenceRooms) {
+			const path = buildAgentWalkPath(layout, layout.lobby.spawnPos, cr.seatSlots[0]!.pos);
+			expect(path.length).toBeGreaterThanOrEqual(2);
+		}
+	});
+
+	it("places the Boss's executive chair behind the desk facing the Manager PC", () => {
+		const layout = buildFloorLayout([makeAgent("a1", "ALPHA", "busy")]);
+		const { chairPos, managerPcPos, deskPos } = layout.bossOffice;
+		expect(chairPos.x).toBeGreaterThan(deskPos.x + 0.5);
+		const yaw = Math.atan2(chairPos.x - managerPcPos.x, chairPos.z - managerPcPos.z);
+		const fwdX = Math.sin(yaw);
+		const fwdZ = Math.cos(yaw);
+		const dx = chairPos.x - managerPcPos.x;
+		const dz = chairPos.z - managerPcPos.z;
+		const len = Math.hypot(dx, dz);
+		const dot = (fwdX * dx + fwdZ * dz) / len;
+		expect(dot).toBeGreaterThan(0.99);
 	});
 
 	it("classifies floor surface types for footstep audio", () => {

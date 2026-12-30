@@ -401,35 +401,36 @@ export class OfficeStateStore {
 			}),
 		);
 		const projectMedia: Record<string, WorkMediaItem[]> = {};
+		const seenByProject = new Map<string, Set<string>>();
+		const pushUniqueMedia = (pid: string, img: WorkMediaItem) => {
+			const existing = projectMedia[pid] ?? [];
+			if (existing.length >= 6) return;
+			const key = (img.caption || img.title || img.url).toLowerCase();
+			let seen = seenByProject.get(pid);
+			if (!seen) {
+				seen = new Set<string>();
+				seenByProject.set(pid, seen);
+			}
+			if (seen.has(key)) return;
+			seen.add(key);
+			existing.push(img);
+			projectMedia[pid] = existing;
+		};
 		const projectKey = (name: string) =>
 			name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "general";
 		const artByProject = new Map<string, { cwd: string; agentId: string }>();
 		for (const a of agents) {
 			const pid = projectKey(a.project);
 			if (a.cwd && !artByProject.has(pid)) artByProject.set(pid, { cwd: a.cwd, agentId: a.id });
-			const imgs = (a.workBoard?.media ?? []).filter((m) => m.kind === "image");
-			if (imgs.length > 0) {
-				const existing = projectMedia[pid] ?? [];
-				for (const img of imgs) {
-					if (!existing.some((e) => e.url === img.url) && existing.length < 6) {
-						existing.push(img);
-					}
-				}
-				projectMedia[pid] = existing;
-			}
+			// Only include explicitly pushed workBoard images here (never unscored scanRecentMedia fallback)
+			const pushedImgs = (this.artifacts.getPushed(a.id)?.media ?? []).filter((m) => m.kind === "image");
+			for (const img of pushedImgs) pushUniqueMedia(pid, img);
 		}
 		await Promise.all(
 			[...artByProject.entries()].map(async ([pid, info]) => {
 				if ((projectMedia[pid]?.length ?? 0) >= 3) return;
 				const scanned = await this.artifacts.resolveProjectArt(info.cwd, info.agentId);
-				if (scanned.length === 0) return;
-				const existing = projectMedia[pid] ?? [];
-				for (const img of scanned) {
-					if (!existing.some((e) => e.url === img.url) && existing.length < 6) {
-						existing.push(img);
-					}
-				}
-				projectMedia[pid] = existing;
+				for (const img of scanned) pushUniqueMedia(pid, img);
 			}),
 		);
 		return {

@@ -17,6 +17,7 @@ export type VoiceCommand =
 	| { kind: "approve" }
 	| { kind: "deny" }
 	| { kind: "next-alert" }
+	| { kind: "call-leads-meeting" }
 	| { kind: "call-meeting"; wing?: string }
 	| { kind: "adjourn-meeting" }
 	| { kind: "go-to"; target: string }
@@ -40,6 +41,9 @@ export function parseVoiceCommand(raw: string): VoiceCommand {
 	}
 	if (/^(?:adjourn|end|close|wrap\s+up)\s+(?:the\s+)?meeting$/i.test(clean)) {
 		return { kind: "adjourn-meeting" };
+	}
+	if (/^(?:(?:call|start|hold)\s+(?:a\s+)?(?:project\s+)?leads?\s+meeting|meet\s+(?:with\s+)?(?:the\s+)?(?:project\s+)?leads?|project\s+leads?\s+(?:meeting|sync)|leads?\s+sync|all[\s-]hands(?:\s+meeting)?)$/i.test(clean)) {
+		return { kind: "call-leads-meeting" };
 	}
 	const callMeeting = /^(?:call|start|hold)\s+(?:a\s+)?meeting(?:\s+(?:with|for|in)\s+(.+))?$/i.exec(clean);
 	if (callMeeting) {

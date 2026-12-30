@@ -132,6 +132,8 @@ export interface BossOfficeSpec {
 	center: Vec3;
 	door: DoorSpec;
 	deskPos: Vec3;
+	/** Executive leather chair position behind the walnut desk */
+	chairPos: Vec3;
 	/** Manager's Computer terminal on top of the walnut executive desk */
 	managerPcPos: Vec3;
 	/** Standing point directly in front of the Boss's desk where agents place/take folders */
@@ -143,6 +145,9 @@ export interface BossOfficeSpec {
 }
 
 export interface ConferenceRoomSpec {
+	id: string;
+	label: string;
+	side: "north" | "west" | "east";
 	minX: number;
 	maxX: number;
 	minZ: number;
@@ -184,13 +189,13 @@ export interface FloorLayout {
 		spawnPos: Vec3;
 		spawnYaw: number;
 		receptionDeskPos: Vec3;
-		dropletPos: Vec3;
 		fleetBoardPos: Vec3;
 		fleetBoardYaw: number;
 	};
 	bossOffice: BossOfficeSpec;
 	weaponsRoom: WeaponsRoomSpec;
 	conferenceRoom: ConferenceRoomSpec;
+	conferenceRooms: ConferenceRoomSpec[];
 	coffeeRoom: CoffeeRoomSpec;
 	corridor: {
 		minX: number;
@@ -328,6 +333,39 @@ export function buildFloorLayout(
 	const desksByAgent = new Map<string, DeskSlot>();
 	const colliders: AABB[] = [];
 	const walls: WallSegment[] = [];
+
+	// Extra side Conference Rooms — keep Main Boardroom A ALWAYS reserved exclusively for Manager Meetings!
+	const huddleTeamCount = agents.filter((a) => a.subagentsRunning > 0).length;
+	const extraConfCount = huddleTeamCount;
+	const extraConfPlacements: Array<{
+		idx: number;
+		id: string;
+		label: string;
+		side: "west" | "east";
+		centerZ: number;
+	}> = [];
+	for (let k = 0; k < extraConfCount; k += 2) {
+		const rowLenZ = 8.4;
+		const rowCenterZ = cursorMaxZ - rowLenZ * 0.5;
+		const sideA: "west" | "east" = "west";
+		extraConfPlacements.push({
+			idx: k + 1,
+			id: `conference-room-${k + 2}`,
+			label: `CONFERENCE ROOM ${String.fromCharCode(66 + k)}`,
+			side: sideA,
+			centerZ: rowCenterZ,
+		});
+		if (k + 1 < extraConfCount) {
+			extraConfPlacements.push({
+				idx: k + 2,
+				id: `conference-room-${k + 3}`,
+				label: `CONFERENCE ROOM ${String.fromCharCode(66 + k + 1)}`,
+				side: "east",
+				centerZ: rowCenterZ,
+			});
+		}
+		cursorMaxZ -= rowLenZ + 1.4;
+	}
 
 	const corrEndZ = cursorMaxZ - 2.2;
 
@@ -468,21 +506,21 @@ export function buildFloorLayout(
 			{
 				pos: { x: farWallX + (side === "west" ? 0.055 : -0.055), y: 1.82, z: roomCenterZ },
 				yaw: farYaw,
-				textureIndex: i % 3,
+				textureIndex: i % 4,
 				width: 2.2,
 				height: 1.24,
 			},
 			{
 				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: minZ + 0.055 },
 				yaw: 0,
-				textureIndex: (i + 1) % 3,
+				textureIndex: (i + 1) % 4,
 				width: 1.85,
 				height: 1.04,
 			},
 			{
 				pos: { x: (minX + maxX) * 0.5, y: 1.82, z: maxZ - 0.055 },
 				yaw: Math.PI,
-				textureIndex: (i + 2) % 3,
+				textureIndex: (i + 2) % 4,
 				width: 1.85,
 				height: 1.04,
 			},
@@ -657,11 +695,97 @@ export function buildFloorLayout(
 		vantageLookAt: { x: coffeeMaxX - 1.6, y: 1.05, z: coffeeCenterZ - 0.6 },
 	};
 
-	// Build corridor continuous side-wall segments between room portals (including East Coffee Room opening)
+	// --- Extra side Conference Rooms (West/East off corridor) for concurrent subagent teams ---
+	const extraConfRooms: ConferenceRoomSpec[] = [];
+	for (const ec of extraConfPlacements) {
+		const depthX = 9.4;
+		const lenZ = 8.4;
+		const ecMinX = ec.side === "west" ? -corrHalfX - WALL_THICKNESS - depthX : corrHalfX + WALL_THICKNESS;
+		const ecMaxX = ec.side === "west" ? -corrHalfX - WALL_THICKNESS : corrHalfX + WALL_THICKNESS + depthX;
+		const ecMinZ = ec.centerZ - lenZ * 0.5;
+		const ecMaxZ = ec.centerZ + lenZ * 0.5;
+		const ecCx = (ecMinX + ecMaxX) * 0.5;
+		const ecWallH = 3.25;
+		const farX = ec.side === "west" ? ecMinX : ecMaxX;
+		addWall(walls, colliders, farX + (ec.side === "west" ? -WALL_THICKNESS / 2 : WALL_THICKNESS / 2), ec.centerZ, WALL_THICKNESS, ecWallH, lenZ + WALL_THICKNESS * 2, "room");
+		addWall(walls, colliders, ecCx, ecMinZ - WALL_THICKNESS / 2, depthX, ecWallH, WALL_THICKNESS, "room");
+		addWall(walls, colliders, ecCx, ecMaxZ + WALL_THICKNESS / 2, depthX, ecWallH, WALL_THICKNESS, "room");
+		const doorHalf = DOOR_WIDTH * 0.5;
+		const dWallX = ec.side === "west" ? -corrHalfX - WALL_THICKNESS / 2 : corrHalfX + WALL_THICKNESS / 2;
+		const nSeg = ec.centerZ - doorHalf - ecMinZ;
+		if (nSeg > 0.1) addWall(walls, colliders, dWallX, ecMinZ + nSeg * 0.5, WALL_THICKNESS, ecWallH, nSeg, "room");
+		const sSeg = ecMaxZ - (ec.centerZ + doorHalf);
+		if (sSeg > 0.1) addWall(walls, colliders, dWallX, ec.centerZ + doorHalf + sSeg * 0.5, WALL_THICKNESS, ecWallH, sSeg, "room");
+		walls.push({
+			cx: dWallX,
+			cz: ec.centerZ,
+			width: WALL_THICKNESS,
+			height: ecWallH - DOOR_HEIGHT,
+			depth: DOOR_WIDTH,
+			baseY: DOOR_HEIGHT,
+			kind: "room",
+		});
+		// Table oriented along X-axis
+		colliders.push({
+			minX: ecCx - 2.26,
+			maxX: ecCx + 2.26,
+			minZ: ec.centerZ - 1.03,
+			maxZ: ec.centerZ + 1.03,
+			label: `conference-table-${ec.id}`,
+		});
+		const ecSeats: Array<{ pos: Vec3; facingYaw: number }> = [
+			{ pos: { x: ecCx - 1.15, y: 0, z: ec.centerZ - 1.32 }, facingYaw: 0 },
+			{ pos: { x: ecCx, y: 0, z: ec.centerZ - 1.32 }, facingYaw: 0 },
+			{ pos: { x: ecCx + 1.15, y: 0, z: ec.centerZ - 1.32 }, facingYaw: 0 },
+			{ pos: { x: ecCx - 1.15, y: 0, z: ec.centerZ + 1.32 }, facingYaw: Math.PI },
+			{ pos: { x: ecCx, y: 0, z: ec.centerZ + 1.32 }, facingYaw: Math.PI },
+			{ pos: { x: ecCx + 1.15, y: 0, z: ec.centerZ + 1.32 }, facingYaw: Math.PI },
+			// Slot 6: lead head seat facing table from far end
+			ec.side === "west"
+				? { pos: { x: ecCx - 2.58, y: 0, z: ec.centerZ }, facingYaw: Math.PI / 2 }
+				: { pos: { x: ecCx + 2.58, y: 0, z: ec.centerZ }, facingYaw: -Math.PI / 2 },
+			// Slot 7: near end seat
+			ec.side === "west"
+				? { pos: { x: ecCx + 2.58, y: 0, z: ec.centerZ }, facingYaw: -Math.PI / 2 }
+				: { pos: { x: ecCx - 2.58, y: 0, z: ec.centerZ }, facingYaw: Math.PI / 2 },
+		];
+		extraConfRooms.push({
+			id: ec.id,
+			label: ec.label,
+			side: ec.side,
+			minX: ecMinX,
+			maxX: ecMaxX,
+			minZ: ecMinZ,
+			maxZ: ecMaxZ,
+			ceilingY: ecWallH,
+			center: { x: ecCx, y: 0, z: ec.centerZ },
+			door: {
+				roomId: ec.id,
+				project: ec.label,
+				pos: { x: ec.side === "west" ? -corrHalfX : corrHalfX, y: 0, z: ec.centerZ },
+				normalX: ec.side === "west" ? 1 : -1,
+				normalZ: 0,
+				yaw: ec.side === "west" ? Math.PI / 2 : -Math.PI / 2,
+				width: DOOR_WIDTH,
+				height: DOOR_HEIGHT,
+				signPos: { x: ec.side === "west" ? -corrHalfX + 0.06 : corrHalfX - 0.06, y: 2.58, z: ec.centerZ },
+				approachPos: { x: ec.side === "west" ? 0.55 : -0.55, y: 0, z: ec.centerZ + 1.6 },
+			},
+			tablePos: { x: ecCx, y: 0, z: ec.centerZ },
+			whiteboardPos: { x: ec.side === "west" ? ecMinX + 0.08 : ecMaxX - 0.08, y: 1.88, z: ec.centerZ },
+			managerSeatPos: { x: ec.side === "west" ? ecMaxX - 1.2 : ecMinX + 1.2, y: 0, z: ec.centerZ },
+			seatSlots: ecSeats,
+			vantagePos: { x: ec.side === "west" ? ecMaxX - 1.25 : ecMinX + 1.25, y: 0, z: ecMaxZ - 1.25 },
+			vantageLookAt: { x: ecCx, y: 1.05, z: ec.centerZ },
+		});
+	}
+
+	// Build corridor continuous side-wall segments between room portals (including East Coffee Room & extra Conference Rooms)
 	for (const side of ["west", "east"] as const) {
-		const openings = rooms
-			.filter((r) => r.side === side)
-			.map((r) => ({ minZ: r.minZ, maxZ: r.maxZ }));
+		const openings = [
+			...rooms.filter((r) => r.side === side).map((r) => ({ minZ: r.minZ, maxZ: r.maxZ })),
+			...extraConfRooms.filter((c) => c.side === side).map((c) => ({ minZ: c.minZ, maxZ: c.maxZ })),
+		];
 		if (side === "east") {
 			openings.push({ minZ: coffeeMinZ, maxZ: coffeeMaxZ });
 		}
@@ -718,18 +842,23 @@ export function buildFloorLayout(
 		maxZ: confCenterZ + 2.26,
 		label: "conference-table",
 	});
-	// 8 seated conference slots around the walnut boardroom table (hands reach laptop keyboards cleanly)
+	// 10 seated conference slots around the walnut boardroom table (supports up to 9 project leads!)
 	const confSeatSlots: Array<{ pos: Vec3; facingYaw: number }> = [
-		{ pos: { x: -1.32, y: 0, z: confCenterZ + 1.15 }, facingYaw: Math.PI / 2 },
-		{ pos: { x: 1.32, y: 0, z: confCenterZ + 1.15 }, facingYaw: -Math.PI / 2 },
-		{ pos: { x: -1.32, y: 0, z: confCenterZ }, facingYaw: Math.PI / 2 },
-		{ pos: { x: 1.32, y: 0, z: confCenterZ }, facingYaw: -Math.PI / 2 },
-		{ pos: { x: -1.32, y: 0, z: confCenterZ - 1.15 }, facingYaw: Math.PI / 2 },
-		{ pos: { x: 1.32, y: 0, z: confCenterZ - 1.15 }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: -1.32, y: 0, z: confCenterZ + 1.47 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.32, y: 0, z: confCenterZ + 1.47 }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: -1.32, y: 0, z: confCenterZ + 0.49 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.32, y: 0, z: confCenterZ + 0.49 }, facingYaw: -Math.PI / 2 },
+		{ pos: { x: -1.32, y: 0, z: confCenterZ - 0.49 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.32, y: 0, z: confCenterZ - 0.49 }, facingYaw: -Math.PI / 2 },
 		{ pos: { x: 0, y: 0, z: confCenterZ - 2.58 }, facingYaw: 0 },
+		{ pos: { x: -1.32, y: 0, z: confCenterZ - 1.47 }, facingYaw: Math.PI / 2 },
+		{ pos: { x: 1.32, y: 0, z: confCenterZ - 1.47 }, facingYaw: -Math.PI / 2 },
 		{ pos: { x: 0, y: 0, z: confCenterZ + 2.58 }, facingYaw: Math.PI },
 	];
 	const conferenceRoom: ConferenceRoomSpec = {
+		id: "conference-room",
+		label: extraConfRooms.length > 0 ? "CONFERENCE ROOM A" : "CONFERENCE ROOM",
+		side: "north",
 		minX: confMinX,
 		maxX: confMaxX,
 		minZ: confMinZ,
@@ -738,7 +867,7 @@ export function buildFloorLayout(
 		center: { x: 0, y: 0, z: confCenterZ },
 		door: {
 			roomId: "conference-room",
-			project: "CONFERENCE ROOM",
+			project: extraConfRooms.length > 0 ? "CONFERENCE ROOM A" : "CONFERENCE ROOM",
 			pos: { x: 0, y: 0, z: corrEndZ },
 			normalX: 0,
 			normalZ: 1,
@@ -755,6 +884,7 @@ export function buildFloorLayout(
 		vantagePos: { x: 0, y: 0, z: confMaxZ - 1.15 },
 		vantageLookAt: { x: 0, y: 1.05, z: confCenterZ - 1.6 },
 	};
+	const conferenceRooms: ConferenceRoomSpec[] = [conferenceRoom, ...extraConfRooms];
 
 	// Lobby walls (10.4m wide x 10m deep, opening north to corridor, west to Weapons Room & east to Boss's Office!)
 	const lobbyWallH = 3.4;
@@ -863,7 +993,8 @@ export function buildFloorLayout(
 	const bossMaxZ = 4.6;
 	const bossCeilingY = 3.25;
 	const bossDeskPos = { x: bossMinX + 4.3, y: 0, z: 0 };
-	const managerPcPos = { x: bossDeskPos.x + 0.08, y: BOSS_DESK_TOP_Y, z: 0.68 };
+	const bossChairPos = { x: bossDeskPos.x + 0.95, y: 0, z: bossDeskPos.z };
+	const managerPcPos = { x: bossDeskPos.x + 0.14, y: BOSS_DESK_TOP_Y, z: 0.62 };
 	addWall(walls, colliders, bossMaxX + WALL_THICKNESS / 2, 0, WALL_THICKNESS, bossCeilingY, bossMaxZ - bossMinZ + WALL_THICKNESS * 2, "room");
 	addWall(walls, colliders, (bossMinX + bossMaxX) * 0.5, bossMinZ - WALL_THICKNESS / 2, bossMaxX - bossMinX, bossCeilingY, WALL_THICKNESS, "room");
 	addWall(walls, colliders, (bossMinX + bossMaxX) * 0.5, bossMaxZ + WALL_THICKNESS / 2, bossMaxX - bossMinX, bossCeilingY, WALL_THICKNESS, "room");
@@ -903,6 +1034,7 @@ export function buildFloorLayout(
 			approachPos: { x: lobbyHalfX - 1.8, y: 0, z: bossDoorZ },
 		},
 		deskPos: bossDeskPos,
+		chairPos: bossChairPos,
 		managerPcPos,
 		dropStandPos: { x: bossDeskPos.x - 1.08, y: 0, z: 0 },
 		folderSlots,
@@ -912,20 +1044,12 @@ export function buildFloorLayout(
 
 	// Lobby focal furniture colliders
 	const receptionDeskPos = { x: 0, y: 0, z: -0.6 };
-	const dropletPos = { x: 0, y: 0, z: -3.2 };
 	colliders.push({
 		minX: -1.62,
 		maxX: 1.62,
 		minZ: receptionDeskPos.z - 0.52,
 		maxZ: receptionDeskPos.z + 0.52,
 		label: "reception-desk",
-	});
-	colliders.push({
-		minX: -0.72,
-		maxX: 0.72,
-		minZ: dropletPos.z - 0.72,
-		maxZ: dropletPos.z + 0.72,
-		label: "lumon-droplet",
 	});
 
 	// Overall world bounds
@@ -934,6 +1058,10 @@ export function buildFloorLayout(
 	for (const r of rooms) {
 		minX = Math.min(minX, r.minX);
 		maxX = Math.max(maxX, r.maxX);
+	}
+	for (const c of conferenceRooms) {
+		minX = Math.min(minX, c.minX);
+		maxX = Math.max(maxX, c.maxX);
 	}
 
 	const tubeSpine: Vec3[] = [
@@ -949,15 +1077,15 @@ export function buildFloorLayout(
 			maxZ: lobbyMaxZ,
 			ceilingY: lobbyWallH,
 			spawnPos: { x: 0, y: 0, z: 3.4 },
-			spawnYaw: 0, // Facing -Z (reception desk -> sapphire droplet -> main corridor)
+			spawnYaw: 0, // Facing -Z (reception desk -> main corridor)
 			receptionDeskPos,
-			dropletPos,
 			fleetBoardPos: { x: -3.35, y: 1.82, z: lobbyMinZ + 0.08 },
 			fleetBoardYaw: 0,
 		},
 		bossOffice,
 		weaponsRoom,
 		conferenceRoom,
+		conferenceRooms,
 		coffeeRoom,
 		corridor: {
 			minX: -corrHalfX,
@@ -1101,7 +1229,8 @@ export function isOccludedByWall(
 		if (isInsideCoffeeRoom(layout, x, z)) return { id: "coffee-room", door: layout.coffeeRoom.door };
 		if (isInsideBossOffice(layout, x, z)) return { id: "boss-office", door: layout.bossOffice.door };
 		if (isInsideWeaponsRoom(layout, x, z)) return { id: "weapons-room", door: layout.weaponsRoom.door };
-		if (isInsideConferenceRoom(layout, x, z)) return { id: "conference-room", door: layout.conferenceRoom.door };
+		const conf = findConferenceRoomContaining(layout, x, z);
+		if (conf) return { id: conf.id, door: conf.door };
 		return null;
 	};
 	const zA = zoneOf(x1, z1);
@@ -1128,9 +1257,17 @@ export function isInsideWeaponsRoom(layout: FloorLayout, x: number, z: number): 
 	return x >= w.minX && x <= w.maxX && z >= w.minZ && z <= w.maxZ;
 }
 
+export function findConferenceRoomContaining(layout: FloorLayout, x: number, z: number): ConferenceRoomSpec | null {
+	for (const c of layout.conferenceRooms) {
+		if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) {
+			return c;
+		}
+	}
+	return null;
+}
+
 export function isInsideConferenceRoom(layout: FloorLayout, x: number, z: number): boolean {
-	const c = layout.conferenceRoom;
-	return x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ;
+	return findConferenceRoomContaining(layout, x, z) !== null;
 }
 
 export function isInsideCoffeeRoom(layout: FloorLayout, x: number, z: number): boolean {
@@ -1197,13 +1334,12 @@ export function buildAgentWalkPath(
 	const toBoss = isInsideBossOffice(layout, toPos.x, toPos.z);
 	const fromCoffee = isInsideCoffeeRoom(layout, fromPos.x, fromPos.z);
 	const toCoffee = isInsideCoffeeRoom(layout, toPos.x, toPos.z);
-	const fromConf = isInsideConferenceRoom(layout, fromPos.x, fromPos.z);
-	const toConf = isInsideConferenceRoom(layout, toPos.x, toPos.z);
+	const fromConf = findConferenceRoomContaining(layout, fromPos.x, fromPos.z);
+	const toConf = findConferenceRoomContaining(layout, toPos.x, toPos.z);
 	const fromLobby = !fromRoom && !fromCoffee && !fromBoss && !fromConf && fromPos.z > layout.lobby.minZ;
 	const toLobby = !toRoom && !toCoffee && !toBoss && !toConf && toPos.z > layout.lobby.minZ;
 	const coffeeEntryX = layout.coffeeRoom.minX + 0.85;
 	const coffeeDoorZ = layout.coffeeRoom.door.pos.z;
-	const conf = layout.conferenceRoom;
 
 	push(fromPos.x, fromPos.z);
 
@@ -1238,13 +1374,24 @@ export function buildAgentWalkPath(
 		push(coffeeEntryX, coffeeDoorZ);
 		push(0, coffeeDoorZ);
 	} else if (fromConf) {
-		if (fromPos.z < conf.maxZ - 1.4) {
-			const sideX = fromPos.x >= 0 ? 2.1 : -2.1;
-			push(sideX, fromPos.z);
-			push(sideX, conf.maxZ - 0.85);
+		if (fromConf.side === "north") {
+			if (fromPos.z < fromConf.maxZ - 1.4) {
+				const sideX = fromPos.x >= 0 ? 2.1 : -2.1;
+				push(sideX, fromPos.z);
+				push(sideX, fromConf.maxZ - 0.85);
+			}
+			push(0, fromConf.maxZ - 0.65);
+			push(0, layout.corridor.minZ + 0.65);
+		} else {
+			const inDoorX = fromConf.side === "west" ? fromConf.maxX - 0.75 : fromConf.minX + 0.75;
+			const aisleZ = fromPos.z >= fromConf.center.z ? fromConf.maxZ - 1.25 : fromConf.minZ + 1.25;
+			if (Math.abs(fromPos.x - inDoorX) > 1.8) {
+				push(fromPos.x, aisleZ);
+				push(inDoorX, aisleZ);
+			}
+			push(inDoorX, fromConf.door.pos.z);
+			push(0, fromConf.door.pos.z);
 		}
-		push(0, conf.maxZ - 0.65);
-		push(0, layout.corridor.minZ + 0.65);
 	} else if (fromBoss) {
 		push(layout.bossOffice.door.pos.x + 0.85, 0);
 		push(2.85, 0);
@@ -1286,12 +1433,23 @@ export function buildAgentWalkPath(
 		push(0, coffeeDoorZ);
 		push(coffeeEntryX, coffeeDoorZ);
 	} else if (toConf) {
-		push(0, layout.corridor.minZ + 0.65);
-		push(0, conf.maxZ - 0.65);
-		if (toPos.z < conf.maxZ - 1.4) {
-			const sideX = toPos.x >= 0 ? 2.1 : -2.1;
-			push(sideX, conf.maxZ - 0.85);
-			push(sideX, toPos.z);
+		if (toConf.side === "north") {
+			push(0, layout.corridor.minZ + 0.65);
+			push(0, toConf.maxZ - 0.65);
+			if (toPos.z < toConf.maxZ - 1.4) {
+				const sideX = toPos.x >= 0 ? 2.1 : -2.1;
+				push(sideX, toConf.maxZ - 0.85);
+				push(sideX, toPos.z);
+			}
+		} else {
+			push(0, toConf.door.pos.z);
+			const inDoorX = toConf.side === "west" ? toConf.maxX - 0.75 : toConf.minX + 0.75;
+			push(inDoorX, toConf.door.pos.z);
+			if (Math.abs(toPos.x - inDoorX) > 1.8) {
+				const aisleZ = toPos.z >= toConf.center.z ? toConf.maxZ - 1.25 : toConf.minZ + 1.25;
+				push(inDoorX, aisleZ);
+				push(toPos.x, aisleZ);
+			}
 		}
 	} else if (toRoom) {
 		push(0, toRoom.door.pos.z);

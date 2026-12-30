@@ -10,11 +10,12 @@ interface FloorplanMapProps {
 	onTeleportLobby: () => void;
 	onTeleportBoss: () => void;
 	onTeleportWeaponsRoom: () => void;
-	onTeleportConference: () => void;
+	onTeleportConference: (roomIndex?: number) => void;
 	onTeleportCoffee: () => void;
 	onTeleportRoom: (roomId: string) => void;
 	onTeleportAgent: (agentId: string) => void;
 	onCallMeeting: (room: RoomSpec) => void;
+	onCallLeadsMeeting: () => void;
 	onClose: () => void;
 }
 
@@ -32,6 +33,7 @@ export function FloorplanMap({
 	onTeleportRoom,
 	onTeleportAgent,
 	onCallMeeting,
+	onCallLeadsMeeting,
 	onClose,
 }: FloorplanMapProps) {
 	const pad = 3.5;
@@ -57,9 +59,21 @@ export function FloorplanMap({
 					<span className="lumon-panel-title">
 						Operations Floor Radar · Click Any Room or Agent Dot to Jump
 					</span>
-					<button type="button" className="lumon-btn is-ghost" onClick={onClose}>
-						TAB CLOSE
-					</button>
+					<div style={{ display: "flex", gap: 8 }}>
+						<button
+							type="button"
+							className="lumon-btn"
+							onClick={() => {
+								onClose();
+								onCallLeadsMeeting();
+							}}
+						>
+							CALL PROJECT LEADS [L]
+						</button>
+						<button type="button" className="lumon-btn is-ghost" onClick={onClose}>
+							TAB CLOSE
+						</button>
+					</div>
 				</div>
 				<div className="lumon-panel-body">
 					<svg
@@ -68,29 +82,31 @@ export function FloorplanMap({
 						role="img"
 						aria-label="Office floorplan map"
 					>
-						{/* Conference Room at North end of corridor */}
-						<g className="floorplan-room" onClick={onTeleportConference}>
-							<rect
-								x={toX(layout.conferenceRoom.minX)}
-								y={toY(layout.conferenceRoom.minZ)}
-								width={layout.conferenceRoom.maxX - layout.conferenceRoom.minX}
-								height={layout.conferenceRoom.maxZ - layout.conferenceRoom.minZ}
-								fill="#103028"
-								stroke="#5ef2c2"
-								strokeWidth={0.2}
-							/>
-							<text
-								x={toX(layout.conferenceRoom.center.x)}
-								y={toY(layout.conferenceRoom.center.z + 0.25)}
-								textAnchor="middle"
-								fill="#d8f8ed"
-								fontSize={0.95}
-								fontFamily="SF Mono, monospace"
-								fontWeight={700}
-							>
-								CONFERENCE ROOM
-							</text>
-						</g>
+						{/* All Conference Rooms (Main Boardroom + extra side subagent team rooms) */}
+						{layout.conferenceRooms.map((cRoom, idx) => (
+							<g key={cRoom.id} className="floorplan-room" onClick={() => onTeleportConference(idx)}>
+								<rect
+									x={toX(cRoom.minX)}
+									y={toY(cRoom.minZ)}
+									width={cRoom.maxX - cRoom.minX}
+									height={cRoom.maxZ - cRoom.minZ}
+									fill="#103028"
+									stroke="#5ef2c2"
+									strokeWidth={0.2 * uiScale}
+								/>
+								<text
+									x={toX(cRoom.center.x)}
+									y={toY(cRoom.center.z + 0.25)}
+									textAnchor="middle"
+									fill="#d8f8ed"
+									fontSize={0.85 * uiScale}
+									fontFamily="SF Mono, monospace"
+									fontWeight={700}
+								>
+									{cRoom.label}
+								</text>
+							</g>
+						))}
 
 						{/* Coffee Room / Break Lounge off East corridor */}
 						<g className="floorplan-room" onClick={onTeleportCoffee}>

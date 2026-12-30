@@ -46,6 +46,15 @@ export interface EngineCallbacks {
 	onRoomChange: (roomLabel: string, hasAlert: boolean, roomId: string | null) => void;
 	onPointerLockChange: (locked: boolean) => void;
 	onCoffeeChatter?: (speakerId: string, line: string) => void;
+	onHuddleChatter?: (info: {
+		speakerId: string;
+		speakerName: string;
+		voiceId: string;
+		voiceRate: number;
+		voicePitch: number;
+		pos: Vec3;
+		line: string;
+	}) => void;
 	onTopologyChange?: (message: string) => void;
 }
 
@@ -122,6 +131,20 @@ export class OfficeEngine {
 	private coffeeReplyTimer = 0;
 	private pendingCoffeeReply: { agentId: string; line: string } | null = null;
 	private coffeeSocialTimer = 0;
+	private huddleBanterTimer = 2.0;
+	private huddleBanterIdx = 0;
+	private huddleReplyTimer = 0;
+	private pendingHuddleReply: {
+		roomIndex: number;
+		speakerId: string;
+		speakerName: string;
+		voiceId: string;
+		voiceRate: number;
+		voicePitch: number;
+		pos: Vec3;
+		line: string;
+	} | null = null;
+	private wasNearHuddleRoom: number | null = null;
 
 	constructor(container: HTMLElement, callbacks: EngineCallbacks) {
 		this.container = container;
@@ -233,7 +256,7 @@ export class OfficeEngine {
 		rim.position.set(-10, 8, -14);
 		this.scene.add(rim);
 
-		// Lobby hero point fill (highlights sapphire droplet & reception desk)
+		// Lobby hero point fill (highlights reception desk & corridor entrance)
 		const lobbyFill = new THREE.PointLight(0xeef9f6, 11.5, 16, 1.5);
 		lobbyFill.position.set(0, 3.05, 0.5);
 		this.scene.add(lobbyFill);
@@ -295,34 +318,65 @@ export class OfficeEngine {
 		return this.layout;
 	}
 
-	private refreshSubagentHuddle(layout: FloorLayout, agents: OfficeAgent[], immediate = false): void {
-		if (this.meetingActive) return;
-		const lead = agents.find((a) => a.subagentsRunning > 0) ?? null;
-		const laptopSeats = this.characters?.syncSubagentHuddle(lead, layout, false, immediate) ?? [];
-		this.arch?.updateConferenceLaptops(laptopSeats);
-		if (lead) {
-			const subs = lead.subagents?.length
-				? lead.subagents
-				: Array.from({ length: lead.subagentsRunning }, (_, i) => ({
-						id: `sub-${i}`,
-						role: `Subagent ${i + 1}`,
-						label: lead.activity ?? "Working on subtask",
-						status: "running" as const,
-					}));
-			this.arch?.updateConferenceHuddle(lead.name, lead.project, subs);
-			const taskLabel = (lead.activity || lead.project || "Active work").slice(0, 42).toUpperCase();
-			this.arch?.updateConferenceDoorSign({
-				subtitle: `${lead.name.toUpperCase()} + ${subs.length} · ${taskLabel}`,
-				badge: "IN USE",
-				active: true,
-			});
-		} else {
-			this.arch?.updateConferenceBoard(null);
-			this.arch?.updateConferenceDoorSign({
-				subtitle: "OPEN · PRESS [M] IN ANY WING TO MEET",
-				badge: "OPEN",
-				active: false,
-			});
+	private refreshSubagentHuddles(layout: FloorLayout, agents: OfficeAgent[], immediate = false): void {
+		const huddleLeads = agents.filter((a) => a.subagentsRunning > 0);
+		// Reserve Main Boardroom (index 0) ALWAYS for Manager Meetings; subagent teams use side rooms 1..N
+		const startRoomIdx = 1;
+		const assignments: Array<{ roomIndex: number; lead: OfficeAgent }> = [];
+		for (let i = 0; i < huddleLeads.length; i++) {
+			const roomIndex = startRoomIdx + i;
+			if (roomIndex >= layout.conferenceRooms.length) break;
+			assignments.push({ roomIndex, lead: huddleLeads[i]! });
+		}
+		const laptopMap = this.characters?.syncSubagentHuddles(assignments, layout, immediate) ?? new Map();
+		const assignedByRoom = new Map(assignments.map((a) => [a.roomIndex, a.lead]));
+
+		if (!this.meetingActive) {
+			this.arch?.updateConferenceLaptops([], 0);
+			this.arch?.updateConferenceBoard(null, 0);
+			this.arch?.updateConferenceDoorSign(
+				{
+					subtitle: "OPEN · [M] MEETING · [L] LEADS",
+					badge: "OPEN",
+					active: false,
+				},
+				0,
+			);
+		}
+
+		for (let rIdx = startRoomIdx; rIdx < layout.conferenceRooms.length; rIdx++) {
+			const lead = assignedByRoom.get(rIdx);
+			this.arch?.updateConferenceLaptops(laptopMap.get(rIdx) ?? [], rIdx);
+			if (lead) {
+				const subs = lead.subagents?.length
+					? lead.subagents
+					: Array.from({ length: lead.subagentsRunning }, (_, i) => ({
+							id: `sub-${i}`,
+							role: `Subagent ${i + 1}`,
+							label: lead.activity ?? "Working on subtask",
+							status: "running" as const,
+						}));
+				this.arch?.updateConferenceHuddle(lead.name, lead.project, subs, rIdx);
+				const taskLabel = (lead.activity || lead.project || "Active work").slice(0, 42).toUpperCase();
+				this.arch?.updateConferenceDoorSign(
+					{
+						subtitle: `${lead.name.toUpperCase()} + ${subs.length} · ${taskLabel}`,
+						badge: "IN USE",
+						active: true,
+					},
+					rIdx,
+				);
+			} else {
+				this.arch?.updateConferenceBoard(null, rIdx);
+				this.arch?.updateConferenceDoorSign(
+					{
+						subtitle: "OPEN · SUBAGENT TEAM ROOM",
+						badge: "OPEN",
+						active: false,
+					},
+					rIdx,
+				);
+			}
 		}
 	}
 
@@ -343,12 +397,13 @@ export class OfficeEngine {
 	}
 
 	private roomStructureKey(layout: FloorLayout): string {
-		return layout.rooms
+		const roomKey = layout.rooms
 			.map(
 				(r) =>
 					`${r.id}:${r.side}:${r.desks.length}:${r.minX.toFixed(1)},${r.maxX.toFixed(1)},${r.minZ.toFixed(1)},${r.maxZ.toFixed(1)}`,
 			)
 			.join("|");
+		return `${roomKey}|conf:${layout.conferenceRooms.length}`;
 	}
 
 	private applyCameraRangeForLayout(): void {
@@ -418,7 +473,7 @@ export class OfficeEngine {
 		});
 		this.characters?.syncAgents(agents, nextLayout.desksByAgent, nextLayout, false);
 		// Automatically gather lead agent + active subagents on laptops in Conference Room when no manual meeting is active!
-		this.refreshSubagentHuddle(nextLayout, agents, false);
+		this.refreshSubagentHuddles(nextLayout, agents, false);
 		// Sprint agents back from Coffee Room / Boss's Office whenever they become busy or need attention;
 		// deliver folder when busy -> idle while seated.
 		if (!this.meetingActive) {
@@ -581,7 +636,7 @@ export class OfficeEngine {
 		}
 
 		// Populate initial subagent laptop huddle if any agent has active subagents
-		this.refreshSubagentHuddle(layout, agents, !this.hasLoadedWorld);
+		this.refreshSubagentHuddles(layout, agents, !this.hasLoadedWorld);
 
 		// Place any pre-existing delivered folders on the Boss's desk and position those idle agents there on initial load
 		this.arch.updateBossFolders(this.bossFolders);
@@ -655,7 +710,7 @@ export class OfficeEngine {
 				this.player.pos.set(safe.x, safe.y, safe.z);
 			}
 		} else if (!prevLayout && this.player.pos.lengthSq() < 15 && this.player.pos.z === 3.4) {
-			// On first spawn, put player in Reception facing droplet & main corridor
+			// On first spawn, put player in Reception facing main corridor
 			this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
 		}
 	}
@@ -748,10 +803,10 @@ export class OfficeEngine {
 		this.player.teleport(wr.vantagePos.x, wr.vantagePos.z, yaw, -0.08);
 	}
 
-	teleportToConferenceRoom(): void {
+	teleportToConferenceRoom(roomIndex = 0): void {
 		if (!this.layout) return;
 		this.setOverviewMode(false);
-		const c = this.layout.conferenceRoom;
+		const c = this.layout.conferenceRooms[roomIndex] ?? this.layout.conferenceRoom;
 		this.player.setExactCamera(
 			new THREE.Vector3(c.vantagePos.x, 1.68, c.vantagePos.z),
 			new THREE.Vector3(c.vantageLookAt.x, c.vantageLookAt.y, c.vantageLookAt.z),
@@ -768,8 +823,21 @@ export class OfficeEngine {
 		);
 	}
 
+	sitAtManagerDesk(): void {
+		if (!this.layout) return;
+		const bo = this.layout.bossOffice;
+		this.player.sitInBossChair(
+			new THREE.Vector3(bo.chairPos.x, 0, bo.chairPos.z),
+			new THREE.Vector3(bo.managerPcPos.x, bo.managerPcPos.y + 0.28, bo.managerPcPos.z),
+		);
+	}
+
 	setCoffeeSpeaker(speakerId: string | null): void {
 		this.characters?.setCoffeeSpeaker(speakerId);
+	}
+
+	setHuddleSpeaker(speakerId: string | null): void {
+		this.characters?.setHuddleSpeaker(speakerId);
 	}
 
 	/** Exact live 3D earshot calculation against the agent's current head position and walls. */
@@ -832,15 +900,16 @@ export class OfficeEngine {
 		if (!this.layout) return;
 		this.meetingActive = Boolean(meeting?.active);
 		if (meeting?.active) {
-			// Clear subagent huddle during formal project meeting and place laptops for participants
-			this.characters?.syncSubagentHuddle(null, this.layout, true);
-			this.arch?.updateConferenceBoard(meeting);
+			// Reserve Main Boardroom (index 0) for formal meeting; keep extra subagent huddles in rooms 1..N
+			this.refreshSubagentHuddles(this.layout, [...this.agentsById.values()], false);
+			this.arch?.updateConferenceBoard(meeting, 0);
 			this.arch?.updateConferenceLaptops(
-				meeting.participantIds.slice(0, 6).map((id, i) => ({
+				meeting.participantIds.slice(0, 9).map((id, i) => ({
 					seatIndex: i,
 					label: this.agentsById.get(id)?.name ?? id,
 					colorHex: 0x5ef2c2,
 				})),
+				0,
 			);
 			this.characters?.moveToConferenceSeats(meeting.participantIds, this.layout);
 			this.characters?.setMeetingSpeaker(
@@ -849,17 +918,20 @@ export class OfficeEngine {
 			);
 			this.arch?.setConferenceSpeakerState(
 				meeting.interruptedByOperator ? "operator" : meeting.speakingAgentId ? "agent" : "idle",
+				0,
 			);
-			this.arch?.updateConferenceDoorSign({
-				subtitle: `${meeting.projectName.toUpperCase()} (${meeting.participantIds.length}) · ${meeting.agenda.slice(0, 30).toUpperCase()}`,
-				badge: "MEETING",
-				active: true,
-			});
+			this.arch?.updateConferenceDoorSign(
+				{
+					subtitle: `${meeting.projectName.toUpperCase()} (${meeting.participantIds.length}) · ${meeting.agenda.slice(0, 30).toUpperCase()}`,
+					badge: "MEETING",
+					active: true,
+				},
+				0,
+			);
 		} else {
 			this.characters?.returnFromConference(prevParticipantIds, this.layout);
-			this.arch?.setConferenceSpeakerState("idle");
-			// Restore subagent huddle (laptops + whiteboard) if any agent has active subagents!
-			this.refreshSubagentHuddle(this.layout, [...this.agentsById.values()], false);
+			this.arch?.setConferenceSpeakerState("idle", 0);
+			this.refreshSubagentHuddles(this.layout, [...this.agentsById.values()], false);
 		}
 	}
 
@@ -943,6 +1015,19 @@ export class OfficeEngine {
 		};
 	}
 
+	getWeaponAmmo(): { ammo: number; magSize: number; reloading: boolean } {
+		return this.weapons.getAmmoState();
+	}
+
+	reloadWeapon(): boolean {
+		return this.weapons.reload();
+	}
+
+	reviveAgent(agentId: string): void {
+		if (!this.layout) return;
+		this.characters?.reviveAgent(agentId, this.layout);
+	}
+
 	playSeveranceEffect(agentId: string): void {
 		const head = this.getAgentHeadPos(agentId);
 		if (!head) return;
@@ -951,70 +1036,97 @@ export class OfficeEngine {
 	}
 
 	useWeapon(
-		onHitAgent: (agentId: string, weapon: WeaponKind) => void,
-		onConfirmHit?: (agentId: string, weapon: WeaponKind) => void,
+		onCombatHit?: (ev: {
+			agentId: string;
+			weapon: WeaponKind;
+			hp: number;
+			knockedDown: boolean;
+			headshot: boolean;
+			ko: boolean;
+		}) => void,
 	): boolean {
 		const eq = this.weapons.getEquipped();
-		if (!eq) return false;
+		if (!eq || !this.layout) return false;
 		if (!this.weapons.triggerAttack()) return false;
 		this.audio.unlock();
 		this.audio.playWeaponSwing(eq);
 
-		// Visceral camera recoil kick per weapon
-		if (eq === "gun") this.player.addCameraKick(0.055, (Math.random() - 0.5) * 0.025);
-		else if (eq === "bat") this.player.addCameraKick(0.022, -0.045);
-		else this.player.addCameraKick(0.018, (Math.random() - 0.5) * 0.022);
+		// Punchy FPS recoil kick per weapon
+		if (eq === "gun") this.player.addCameraKick(0.048, (Math.random() - 0.5) * 0.02);
+		else if (eq === "bat") this.player.addCameraKick(0.028, -0.055);
+		else this.player.addCameraKick(0.02, (Math.random() - 0.5) * 0.022);
 
-		// Hit check against nearest aimed agent (short melee arc for bat/saw, tight ADS ray cone for gun)
-		const maxDist = eq === "gun" ? 16.0 : 3.0;
-		const minDot = eq === "gun" ? (this.weapons.isAiming() ? 0.965 : 0.93) : 0.72;
+		// Full-body vertical capsule ray hit detection (works standing, seated, or knocked down!)
+		const maxDist = eq === "gun" ? 24.0 : eq === "bat" ? 3.6 : 3.4;
+		const rayRadius = eq === "gun" ? (this.weapons.isAiming() ? 0.34 : 0.42) : eq === "bat" ? 0.68 : 0.58;
+		const minDot = eq === "bat" ? 0.55 : eq === "saw" ? 0.62 : 0.90;
+		const origin = this.camera.position;
 		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
 		let bestId: string | null = null;
 		let bestDist = Infinity;
+		let bestHeadshot = false;
+		let bestHitPos: THREE.Vector3 | null = null;
 
 		for (const ap of this.getAgentPositions()) {
 			if (ap.locomotion === "dying") continue;
-			const head = this.getAgentHeadPos(ap.agentId) ?? { x: ap.x, y: 1.3, z: ap.z };
-			const delta = new THREE.Vector3(
-				head.x - this.player.pos.x,
-				head.y - this.player.pos.y,
-				head.z - this.player.pos.z,
-			);
-			const dist = delta.length();
-			if (dist > maxDist) continue;
-			const dot = fwd.dot(delta.normalize());
-			if (dot < minDot) continue;
-			if (dist < bestDist) {
-				bestDist = dist;
+			const actor = this.characters?.getActor(ap.agentId);
+			if (actor?.combatState === "ko") continue;
+			const isDown = actor?.combatState === "knocked-down";
+			const capMinY = isDown ? 0.08 : 0.35;
+			const capMaxY = isDown ? 0.58 : 1.62;
+			const toX = ap.x - origin.x;
+			const toZ = ap.z - origin.z;
+			const horizDist = Math.hypot(toX, toZ);
+			if (horizDist > maxDist + 0.6) continue;
+
+			// Project ray to nearest point along agent's vertical centerline
+			const fwdH = fwd.x * fwd.x + fwd.z * fwd.z;
+			const tRay = fwdH > 1e-4 ? Math.max(0, (toX * fwd.x + toZ * fwd.z) / fwdH) : 0;
+			if (tRay > maxDist) continue;
+			const rx = origin.x + fwd.x * tRay;
+			const ry = origin.y + fwd.y * tRay;
+			const rz = origin.z + fwd.z * tRay;
+			const clampedY = Math.max(capMinY, Math.min(capMaxY, ry));
+			const rayToCap = Math.hypot(rx - ap.x, ry - clampedY, rz - ap.z);
+
+			const head = this.getAgentHeadPos(ap.agentId) ?? { x: ap.x, y: 1.28, z: ap.z };
+			const delta = new THREE.Vector3(head.x - origin.x, head.y - origin.y, head.z - origin.z);
+			const centerDist = delta.length();
+			const dot = centerDist > 0.001 ? fwd.dot(delta.divideScalar(centerDist)) : 1;
+
+			const hit = rayToCap <= rayRadius || (eq !== "gun" && centerDist <= maxDist && dot >= minDot);
+			if (!hit) continue;
+			if (tRay < bestDist) {
+				bestDist = tRay;
 				bestId = ap.agentId;
+				bestHeadshot = !isDown && clampedY >= 1.15;
+				bestHitPos = new THREE.Vector3(ap.x, clampedY, ap.z);
 			}
 		}
 
 		if (eq === "gun") {
 			const muzzleWorld = this.weapons.getMuzzleWorldPos();
-			const endWorld = bestId
-				? (() => {
-						const h = this.getAgentHeadPos(bestId);
-						return h ? new THREE.Vector3(h.x, h.y, h.z) : muzzleWorld.clone().addScaledVector(fwd, 12);
-					})()
-				: muzzleWorld.clone().addScaledVector(fwd, 14);
+			const endWorld = bestHitPos ?? muzzleWorld.clone().addScaledVector(fwd, 18);
 			this.weapons.spawnShotTracer(muzzleWorld, endWorld);
 		}
 
-		if (bestId) {
-			const hitPos = this.getAgentHeadPos(bestId) ?? { x: this.player.pos.x, y: 1.3, z: this.player.pos.z };
-			this.weapons.spawnImpactSparks(new THREE.Vector3(hitPos.x, hitPos.y - 0.15, hitPos.z));
-			this.audio.playWeaponHit(eq, hitPos);
-			onConfirmHit?.(bestId, eq);
-			const started = this.characters?.triggerHitReaction(bestId, eq, this.player.pos, () => {
-				this.playSeveranceEffect(bestId!);
-				this.removeAgentImmediately(bestId!);
-				onHitAgent(bestId!, eq);
-			});
-			if (!started) {
-				this.playSeveranceEffect(bestId);
-				this.removeAgentImmediately(bestId);
-				onHitAgent(bestId, eq);
+		if (bestId && bestHitPos) {
+			this.weapons.spawnImpactSparks(bestHitPos);
+			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z });
+			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout);
+			if (res) {
+				if (eq === "bat" || res.knockedDown || res.ko) {
+					this.weapons.spawnPaperBurst(bestHitPos, eq === "bat" ? 8 : 5);
+					this.player.addCameraKick(0.036, (Math.random() - 0.5) * 0.04);
+				}
+				onCombatHit?.({
+					agentId: bestId,
+					weapon: eq,
+					hp: res.hp,
+					knockedDown: res.knockedDown,
+					headshot: bestHeadshot,
+					ko: res.ko,
+				});
 			}
 		}
 		return true;
@@ -1048,6 +1160,8 @@ export class OfficeEngine {
 	getAgentHeadPos(agentId: string): { x: number; y: number; z: number } | null {
 		const actor = this.characters?.getActor(agentId);
 		if (actor) return { x: actor.headPos.x, y: actor.headPos.y, z: actor.headPos.z };
+		const subHead = this.characters?.getHuddleMemberHeadPos(agentId);
+		if (subHead) return subHead;
 		const slot = this.layout?.desksByAgent.get(agentId);
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
 	}
@@ -1216,6 +1330,110 @@ export class OfficeEngine {
 							}
 						}
 					}
+				}
+			}
+
+			// Proximity-gated Conference Room subagent huddle coordination audio
+			const huddleTeams = this.characters?.getHuddleTeams() ?? [];
+			if (huddleTeams.length > 0 && this.callbacks.onHuddleChatter) {
+				let nearTeam: (typeof huddleTeams)[number] | null = null;
+				for (const team of huddleTeams) {
+					const cRoom = this.layout.conferenceRooms[team.roomIndex];
+					if (!cRoom) continue;
+					const insideRoom =
+						this.player.pos.x >= cRoom.minX &&
+						this.player.pos.x <= cRoom.maxX &&
+						this.player.pos.z >= cRoom.minZ &&
+						this.player.pos.z <= cRoom.maxZ;
+					const dCenter = Math.hypot(this.player.pos.x - cRoom.center.x, this.player.pos.z - cRoom.center.z);
+					const occluded = !insideRoom && isOccludedByWall(this.layout, this.player.pos.x, this.player.pos.z, cRoom.center.x, cRoom.center.z);
+					if (insideRoom || (dCenter <= 7.0 && !occluded)) {
+						nearTeam = team;
+						// Keep live 3D audio positions updated for every subagent in this room
+						for (const m of team.members) {
+							this.audio.updateAgentPosition(m.id, m.headPos);
+							this.audio.setOcclusion(m.id, occluded);
+						}
+						break;
+					}
+				}
+				if (nearTeam) {
+					if (this.wasNearHuddleRoom !== nearTeam.roomIndex) {
+						this.wasNearHuddleRoom = nearTeam.roomIndex;
+						this.huddleBanterTimer = Math.min(this.huddleBanterTimer, 1.4);
+						this.pendingHuddleReply = null;
+					}
+					if (this.pendingHuddleReply && this.pendingHuddleReply.roomIndex === nearTeam.roomIndex) {
+						this.huddleReplyTimer -= dt;
+						if (this.huddleReplyTimer <= 0) {
+							const rep = this.pendingHuddleReply;
+							this.pendingHuddleReply = null;
+							this.callbacks.onHuddleChatter(rep);
+						}
+					} else {
+						this.huddleBanterTimer -= dt;
+						if (this.huddleBanterTimer <= 0) {
+							this.huddleBanterTimer = 5.5 + Math.random() * 3.5;
+							const subVoices = ["af_bella", "am_adam", "af_sarah", "am_michael", "bf_emma", "bm_george"];
+							const member = nearTeam.members[this.huddleBanterIdx % nearTeam.members.length]!;
+							const leadAgent = this.agentsById.get(nearTeam.leadAgentId);
+							const shortTask = (member.label || nearTeam.leadActivity || nearTeam.project)
+								.replace(/\s+/g, " ")
+								.trim()
+								.slice(0, 42);
+							const shortLead = (nearTeam.leadActivity || nearTeam.project)
+								.replace(/\s+/g, " ")
+								.trim()
+								.slice(0, 40);
+							const exchanges: Array<[string, string]> = [
+								[
+									`${member.role}, how's ${shortTask} looking?`,
+									`Making solid progress on ${shortTask}. No blockers yet.`,
+								],
+								[
+									`I'm checking the edge cases for ${nearTeam.project} now.`,
+									`Good call — flag me before we wire it into ${shortLead}.`,
+								],
+								[
+									`Just wrapping my pass on ${shortTask}.`,
+									`Nice, keep me posted and I'll integrate it with the main branch.`,
+								],
+								[
+									`Quick sync on ${nearTeam.project} — tests are running in my pane.`,
+									`Let me know once they go green so we can move to review.`,
+								],
+							];
+							const [lineA, lineB] = exchanges[this.huddleBanterIdx % exchanges.length]!;
+							const leadFirst = this.huddleBanterIdx % 2 === 0;
+							this.huddleBanterIdx++;
+							const leadInfo = {
+								roomIndex: nearTeam.roomIndex,
+								speakerId: nearTeam.leadAgentId,
+								speakerName: nearTeam.leadName,
+								voiceId: leadAgent?.voiceId ?? "am_michael",
+								voiceRate: leadAgent?.voiceRate ?? 1.0,
+								voicePitch: leadAgent?.voicePitch ?? 1.0,
+								pos: nearTeam.leadHeadPos,
+							};
+							const subInfo = {
+								roomIndex: nearTeam.roomIndex,
+								speakerId: member.id,
+								speakerName: `${member.role.toUpperCase()} (SUBAGENT)`,
+								voiceId: subVoices[member.voiceIndex % subVoices.length]!,
+								voiceRate: 0.96 + (member.voiceIndex % 3) * 0.05,
+								voicePitch: 0.95 + (member.voiceIndex % 4) * 0.03,
+								pos: member.headPos,
+							};
+							const first = leadFirst ? { ...leadInfo, line: lineA } : { ...subInfo, line: lineA };
+							const second = leadFirst ? { ...subInfo, line: lineB } : { ...leadInfo, line: lineB };
+							this.callbacks.onHuddleChatter(first);
+							this.pendingHuddleReply = second;
+							this.huddleReplyTimer = 2.6;
+						}
+					}
+				} else {
+					this.wasNearHuddleRoom = null;
+					this.pendingHuddleReply = null;
 				}
 			}
 

@@ -139,6 +139,8 @@ describe("pulsar-office plugin", () => {
 		expect(parseVoiceCommand("deny.")).toEqual({ kind: "deny" });
 		expect(parseVoiceCommand("next blocker")).toEqual({ kind: "next-alert" });
 		expect(parseVoiceCommand("call a meeting with pulsar")).toEqual({ kind: "call-meeting", wing: "pulsar" });
+		expect(parseVoiceCommand("call a leads meeting")).toEqual({ kind: "call-leads-meeting" });
+		expect(parseVoiceCommand("all hands")).toEqual({ kind: "call-leads-meeting" });
 		expect(parseVoiceCommand("adjourn meeting")).toEqual({ kind: "adjourn-meeting" });
 		expect(parseVoiceCommand("go to conference room")).toEqual({ kind: "go-to", target: "conference room" });
 		expect(parseVoiceCommand("Mark-S, check CI")).toEqual({ kind: "addressed", name: "Mark-S", body: "check CI" });
@@ -290,23 +292,143 @@ describe("pulsar-office plugin", () => {
 		expect(snap.agents[0]?.subagents?.map((s) => s.role)).toEqual(["Carver"]);
 	});
 
-	it("discovers project art images >= 8KB and ignores tiny icons and skipped dirs", async () => {
+	it("selects relevant, recent, landscape showcase art and rejects phone/test/junk images", async () => {
+		const makeTestPng = (width: number, height: number, bytes = 24_000) => {
+			const buf = Buffer.alloc(Math.max(bytes, 32), 1);
+			// PNG signature + IHDR chunk header
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+			buf.writeUInt32BE(13, 8);
+			buf.write("IHDR", 12, "ascii");
+			buf.writeUInt32BE(width, 16);
+			buf.writeUInt32BE(height, 20);
+			return buf;
+		};
+
+		const umbrella = await mkdtemp(join(tmpdir(), "pulsar-office-umbrella-"));
 		const dir = await mkdtemp(join(tmpdir(), "pulsar-office-art-"));
 		try {
-			await mkdir(join(dir, "docs", "media"), { recursive: true });
-			await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
-			await writeFile(join(dir, "docs", "media", "hero.png"), Buffer.alloc(12_000, 1));
-			await writeFile(join(dir, "docs", "media", "tiny.png"), Buffer.alloc(512, 1));
-			await writeFile(join(dir, "node_modules", "pkg", "ignored.png"), Buffer.alloc(12_000, 1));
-
+			// Umbrella folder without any project marker returns []
+			await mkdir(join(umbrella, "sub", "docs", "media"), { recursive: true });
+			await writeFile(join(umbrella, "sub", "docs", "media", "hero.png"), makeTestPng(1280, 720));
 			const store = new ArtifactStore();
+			expect(await store.resolveProjectArt(umbrella, "a1")).toEqual([]);
+
+			// Real project root with README hero, recent showcase art, stale file, and junk candidates
+			await writeFile(
+				join(dir, "README.md"),
+				"# Demo\n![Showcase](docs/media/readme-hero.png)\n",
+			);
+			await mkdir(join(dir, "docs", "media"), { recursive: true });
+			await mkdir(join(dir, "test", "e2e", "screenshots"), { recursive: true });
+			await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
+			await mkdir(join(dir, "game", "art"), { recursive: true });
+
+			await writeFile(join(dir, "docs", "media", "readme-hero.png"), makeTestPng(1280, 720, 60_000));
+			await writeFile(join(dir, "docs", "media", "gameplay-dark.png"), makeTestPng(1280, 720, 60_000));
+			await writeFile(join(dir, "docs", "media", "gameplay-light.png"), makeTestPng(1280, 720, 60_000));
+			await writeFile(join(dir, "docs", "media", "phone-home.png"), makeTestPng(390, 844, 60_000));
+			await writeFile(join(dir, "docs", "media", "tiny-icon.png"), makeTestPng(128, 128, 20_000));
+			await writeFile(join(dir, "docs", "media", "pause-desktop.png"), makeTestPng(1280, 720, 60_000));
+			await writeFile(join(dir, "game", "art", "moonlit-ibl.png"), makeTestPng(1280, 720, 60_000));
+			await writeFile(join(dir, "test", "e2e", "screenshots", "diff.png"), makeTestPng(1280, 720, 60_000));
+			await writeFile(join(dir, "node_modules", "pkg", "ignored.png"), makeTestPng(1280, 720, 60_000));
+
 			const art = await store.resolveProjectArt(dir, "a1");
-			expect(art.length).toBe(1);
-			expect(art[0]?.title).toBe("hero.png");
+			const names = art.map((it) => it.title);
+			expect(names[0]).toBe("readme-hero.png");
+			expect(names[1]).toBe("gameplay-dark.png");
+			expect(names).not.toContain("phone-home.png");
+			expect(names).not.toContain("tiny-icon.png");
+			expect(names).not.toContain("pause-desktop.png");
+			expect(names).not.toContain("moonlit-ibl.png");
+			expect(names).not.toContain("diff.png");
+			expect(names).not.toContain("ignored.png");
 			expect(art[0]?.url).toContain("agentId=a1");
-			expect(art[0]?.url).toContain("hero.png");
 		} finally {
+			await rm(umbrella, { recursive: true, force: true });
 			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("attributes agent replies from m.fromId and routes them into an active conference meeting", async () => {
+		const emitted: Array<{ ev: string; data: unknown }> = [];
+		const listeners = new Map<string, (raw: unknown) => void>();
+		const handlers = new Map<string, (req: Request) => Promise<Response>>();
+		const fakeCtx = {
+			machine: "test",
+			machineId: "m1",
+			version: "0.1.0",
+			config: {},
+			storage: {
+				readJson: async () => ({ desks: {} }),
+				writeJson: async () => {},
+			},
+			http: {
+				emit: (ev: string, data: unknown) => emitted.push({ ev, data }),
+				get: () => {},
+				post: (path: string, fn: (req: Request) => Promise<Response>) => {
+					handlers.set(path, fn);
+				},
+				ui: () => {},
+			},
+			rpc: { handle: () => () => {} },
+			contribute: () => {},
+			pulsar: {
+				on: (ev: string, fn: (raw: unknown) => void) => {
+					listeners.set(ev, fn);
+					return () => listeners.delete(ev);
+				},
+				send: async () => ({ message: {}, receipts: [] }),
+				agents: {
+					list: () => [
+						{ id: "claude:a1", name: "Nova", harness: "claude", status: "busy", cwd: null, project: "P", branch: null, tags: [], activity: null, lastSeen: 0 },
+					],
+					get: (id: string) =>
+						id === "claude:a1"
+							? { id: "claude:a1", name: "Nova", harness: "claude", status: "busy", cwd: null, project: "P", branch: null, tags: [], activity: null, lastSeen: 0 }
+							: undefined,
+				},
+			},
+		};
+		const { default: officePlugin } = await import("../src/plugin/index.ts");
+		const cleanup = await officePlugin.daemon!(fakeCtx as never);
+		try {
+			const startRes = await handlers.get("/meeting/start")!(
+				new Request("http://localhost/meeting/start", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						projectId: "p",
+						projectName: "P",
+						agenda: "Sync",
+						participantIds: ["claude:a1"],
+					}),
+				}),
+			);
+			expect(startRes.status).toBe(200);
+
+			listeners.get("message")!({
+				message: {
+					id: "m_123",
+					fromId: "claude:a1",
+					fromName: "Nova",
+					to: "operator",
+					body: "All checks are green.",
+					priority: "urgent",
+					createdAt: Date.now(),
+				},
+				recipients: ["operator"],
+			});
+
+			const replies = emitted.filter((e) => e.ev === "agent-reply");
+			expect(replies.length).toBe(1);
+			expect((replies[0]!.data as { agentId: string }).agentId).toBe("claude:a1");
+
+			const meetings = emitted.filter((e) => e.ev === "meeting");
+			const latest = meetings[meetings.length - 1]!.data as { messages: Array<{ speakerId: string; body: string }> };
+			expect(latest.messages.some((m) => m.speakerId === "claude:a1" && m.body === "All checks are green.")).toBe(true);
+		} finally {
+			if (typeof cleanup === "function") await cleanup();
 		}
 	});
 });

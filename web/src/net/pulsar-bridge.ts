@@ -97,6 +97,11 @@ export class OfficeBridge {
 	private activeMode: "live" | "demo" = "live";
 	private lastSnapshot: OfficeStateSnapshot | null = null;
 	private pendingApprovals = new Map<string, PendingApprovalMeta>();
+	private replyWatchers = new Map<
+		string,
+		{ timer: ReturnType<typeof setInterval>; expiresAt: number; lastAssistantSig: string }
+	>();
+	private lastDeliveredReply = new Map<string, { sig: string; at: number }>();
 
 	constructor(callbacks: OfficeBridgeCallbacks) {
 		this.callbacks = callbacks;
@@ -245,13 +250,98 @@ export class OfficeBridge {
 		}
 	}
 
+	private emitReplyDedup(agentId: string, text: string): void {
+		const concise = text.replace(/\s+/g, " ").trim().slice(0, 280);
+		if (!concise) return;
+		const sig = concise.toLowerCase().slice(0, 120);
+		const now = Date.now();
+		const prev = this.lastDeliveredReply.get(agentId);
+		if (prev && prev.sig === sig && now - prev.at < 10_000) return;
+		this.lastDeliveredReply.set(agentId, { sig, at: now });
+		this.callbacks.onAgentReply(agentId, concise);
+	}
+
+	private clearReplyWatcher(agentId: string): void {
+		const existing = this.replyWatchers.get(agentId);
+		if (existing) {
+			clearInterval(existing.timer);
+			this.replyWatchers.delete(agentId);
+		}
+	}
+
+	private async readLatestAssistantItem(
+		agentId: string,
+	): Promise<{ sig: string; text: string; lines: string[] } | null> {
+		try {
+			const res = await this.client.json<{
+				items?: Array<{ text?: string; title?: string; kind?: string; role?: string }>;
+			}>(`/api/v1/agents/${encodeURIComponent(agentId)}/transcript?limit=12`);
+			const items = res.items ?? [];
+			const lines = items
+				.map((it) => {
+					const prefix = it.role === "user" ? "> " : it.kind === "tool" ? "[tool] " : "";
+					return `${prefix}${(it.title || it.text || "").replace(/\s+/g, " ").trim()}`.slice(0, 80);
+				})
+				.filter(Boolean);
+			for (let i = items.length - 1; i >= 0; i--) {
+				const it = items[i]!;
+				const isAssistant =
+					it.role === "assistant" ||
+					it.kind === "assistant" ||
+					(it.kind === "text" && it.role !== "user");
+				if (!isAssistant || it.kind === "tool") continue;
+				const raw = (it.text || it.title || "").replace(/\s+/g, " ").trim();
+				if (!raw) continue;
+				return { sig: `${raw.length}:${raw.toLowerCase().slice(0, 120)}`, text: raw, lines };
+			}
+			return { sig: "", text: "", lines };
+		} catch {
+			return null;
+		}
+	}
+
+	/** Fast targeted transcript-delta watcher so replies speak even without an explicit `respond` RPC call. */
+	private watchAgentForReply(agentId: string, durationMs = 60_000): void {
+		if (this.disposed || this.activeMode !== "live") return;
+		this.clearReplyWatcher(agentId);
+		const expiresAt = Date.now() + durationMs;
+		const entry = {
+			timer: null as unknown as ReturnType<typeof setInterval>,
+			expiresAt,
+			lastAssistantSig: "__pending__",
+		};
+		void this.readLatestAssistantItem(agentId).then((base) => {
+			if (this.disposed || this.replyWatchers.get(agentId) !== entry) return;
+			entry.lastAssistantSig = base?.sig ?? "";
+		});
+		entry.timer = setInterval(() => {
+			if (this.disposed || Date.now() >= entry.expiresAt) {
+				this.clearReplyWatcher(agentId);
+				return;
+			}
+			if (entry.lastAssistantSig === "__pending__") return;
+			void this.readLatestAssistantItem(agentId).then((cur) => {
+				if (this.disposed || !cur || this.replyWatchers.get(agentId) !== entry) return;
+				if (cur.lines.length > 0) this.callbacks.onTranscript(agentId, cur.lines);
+				if (cur.sig && cur.text && cur.sig !== entry.lastAssistantSig) {
+					this.clearReplyWatcher(agentId);
+					this.emitReplyDedup(agentId, cur.text);
+				}
+			});
+		}, 1200);
+		this.replyWatchers.set(agentId, entry);
+	}
+
 	private subscribeLive(): void {
 		const off = this.client.subscribePlugin("office", (ev, data) => {
 			if (ev === "office-message" && data && typeof data === "object") {
 				this.callbacks.onMessage(data as OfficeMessageEvent);
 			} else if (ev === "agent-reply" && data && typeof data === "object") {
 				const d = data as { agentId?: string; text?: string };
-				if (d.agentId && d.text) this.callbacks.onAgentReply(d.agentId, d.text);
+				if (d.agentId && d.text) {
+					this.clearReplyWatcher(d.agentId);
+					this.emitReplyDedup(d.agentId, d.text);
+				}
 			} else if (ev === "meeting") {
 				this.callbacks.onMeetingUpdate((data as MeetingState) ?? null);
 			} else if (
@@ -284,17 +374,31 @@ export class OfficeBridge {
 		return (await res.json().catch(() => ({}))) as T;
 	}
 
-	async talk(agentId: string, body: string, priority: "urgent" | "normal" | "fyi" = "urgent"): Promise<void> {
+	async talk(
+		agentId: string,
+		body: string,
+		priority: "urgent" | "normal" | "fyi" = "urgent",
+	): Promise<{ ok: boolean; delivery?: string; error?: string }> {
 		if (this.activeMode === "demo") {
 			const reply = this.demo.sendMessage(agentId, body);
 			this.callbacks.onTranscript(agentId, this.demo.getTranscript(agentId));
 			setTimeout(() => {
-				if (!this.disposed) this.callbacks.onAgentReply(agentId, reply);
+				if (!this.disposed) this.emitReplyDedup(agentId, reply);
 			}, 320);
-			return;
+			return { ok: true, delivery: "delivered" };
 		}
-		await this.pluginPost("/talk", { agentId, body, priority, scope: "agent" });
-		void this.refreshState();
+		try {
+			const res = await this.pluginPost<{
+				receipts?: Array<{ state?: string; channel?: string; detail?: string }>;
+			}>("/talk", { agentId, body, priority, scope: "agent" });
+			this.watchAgentForReply(agentId, 60_000);
+			void this.refreshState();
+			const first = res?.receipts?.[0];
+			const delivery = first?.state ?? first?.channel;
+			return { ok: true, ...(delivery ? { delivery } : {}) };
+		} catch (err) {
+			return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		}
 	}
 
 	async talkBroadcast(req: TalkRequest): Promise<void> {
@@ -365,31 +469,46 @@ export class OfficeBridge {
 			this.demo.dismissFolder(agentId);
 			return;
 		}
-		await this.client.pluginJson("office", "/boss-folders/dismiss", {
-			method: "POST",
-			body: JSON.stringify({ agentId }),
-		});
+		await this.pluginPost("/boss-folders/dismiss", { agentId });
 		void this.refreshState();
 	}
 
-	async startMeeting(projectId: string, projectName: string, agenda: string, participantIds: string[]): Promise<MeetingState | null> {
+	async startMeeting(
+		projectId: string,
+		projectName: string,
+		agenda: string,
+		participantIds: string[],
+	): Promise<MeetingState | null> {
 		if (this.activeMode === "demo") {
-			return this.demo.startMeeting(projectId, projectName, agenda, participantIds);
+			const mtg = this.demo.startMeeting(projectId, projectName, agenda, participantIds);
+			this.callbacks.onMeetingUpdate(mtg);
+			return mtg;
 		}
-		return await this.client.pluginJson<MeetingState>("office", "/meeting/start", {
-			method: "POST",
-			body: JSON.stringify({ projectId, projectName, agenda, participantIds }),
+		const mtg = await this.pluginPost<MeetingState>("/meeting/start", {
+			projectId,
+			projectName,
+			agenda,
+			participantIds,
 		});
+		if (mtg?.active) {
+			this.callbacks.onMeetingUpdate(mtg);
+			for (const pid of mtg.participantIds) this.watchAgentForReply(pid, 60_000);
+		}
+		return mtg;
 	}
 
 	async sendMeetingSpeech(text: string, interrupted = false): Promise<MeetingState | null> {
 		if (this.activeMode === "demo") {
-			return this.demo.interruptMeeting(text, interrupted);
+			const mtg = this.demo.interruptMeeting(text, interrupted);
+			this.callbacks.onMeetingUpdate(mtg);
+			return mtg;
 		}
-		return await this.client.pluginJson<MeetingState>("office", "/meeting/speak", {
-			method: "POST",
-			body: JSON.stringify({ text, interrupted }),
-		});
+		const updated = await this.pluginPost<MeetingState>("/meeting/speak", { text, interrupted });
+		if (updated?.active) {
+			this.callbacks.onMeetingUpdate(updated);
+			for (const pid of updated.participantIds) this.watchAgentForReply(pid, 60_000);
+		}
+		return updated;
 	}
 
 	async advanceDemoMeeting(): Promise<void> {
@@ -401,9 +520,11 @@ export class OfficeBridge {
 	async endMeeting(): Promise<void> {
 		if (this.activeMode === "demo") {
 			this.demo.endMeeting();
+			this.callbacks.onMeetingUpdate(null);
 			return;
 		}
-		await this.client.pluginJson("office", "/meeting/end", { method: "POST", body: "{}" });
+		await this.pluginPost("/meeting/end", {});
+		this.callbacks.onMeetingUpdate(null);
 	}
 
 	async spawn(req: SpawnDeskRequest): Promise<void> {
@@ -436,6 +557,8 @@ export class OfficeBridge {
 		this.disposed = true;
 		this.demo.stop();
 		if (this.pollTimer) clearInterval(this.pollTimer);
+		for (const w of this.replyWatchers.values()) clearInterval(w.timer);
+		this.replyWatchers.clear();
 		for (const u of this.unsubs) u();
 		this.client.close();
 	}

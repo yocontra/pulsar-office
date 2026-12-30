@@ -38,7 +38,9 @@ interface HudOverlayProps {
 	pointerLocked: boolean;
 	equippedWeapon: WeaponKind | null;
 	weaponInventory: WeaponKind[];
+	weaponAmmo: { ammo: number; magSize: number; reloading: boolean };
 	hitmarker: boolean;
+	hitmarkerKind: "hit" | "heavy" | "ko";
 	statusToast: string | null;
 	pendingSever: { agent: OfficeAgent; secondsLeft: number } | null;
 	onUndoSever: () => void;
@@ -52,6 +54,7 @@ interface HudOverlayProps {
 	onOpenIntercom: () => void;
 	onOpenManagerWebUi: () => void;
 	onCallRoomMeeting: (roomId: string) => void;
+	onCallLeadsMeeting: () => void;
 	onApproveAgent: (agentId: string, approved: boolean) => void;
 	humanVerified: boolean;
 	onOpenVerify: () => void;
@@ -124,6 +127,17 @@ export function HudOverlay(props: HudOverlayProps) {
 					>
 						<Users size={11} />
 						<span>MEETING [M]</span>
+					</button>
+				)}
+				{props.rooms.length >= 2 && !overviewActive && (
+					<button
+						type="button"
+						className="hud-mini-btn"
+						onClick={props.onCallLeadsMeeting}
+						title="Call 1 lead from each project into the Main Boardroom [L]"
+					>
+						<Users size={11} />
+						<span>LEADS [L]</span>
 					</button>
 				)}
 			</div>
@@ -340,14 +354,14 @@ export function HudOverlay(props: HudOverlayProps) {
 				<div className="hud-prompt">
 					<div className="hud-prompt-card">
 						<div className="hud-prompt-title">
-							MANAGER'S COMPUTER · WEB CONSOLE
+							EXECUTIVE CHAIR · MANAGER CONSOLE
 						</div>
 						<div className="hud-prompt-sub">
-							Full live dashboard embedded inside the Boss's Office
+							Sit at the walnut desk to open the full live web console
 						</div>
 						<div className="hud-keys">
 							<button type="button" className="hud-key-btn" onClick={props.onOpenManagerWebUi}>
-								[F] OPEN WEB CONSOLE
+								[F / E] SIT &amp; OPEN CONSOLE
 							</button>
 						</div>
 					</div>
@@ -420,6 +434,13 @@ export function HudOverlay(props: HudOverlayProps) {
 							</button>
 						);
 					})}
+					{equippedWeapon === "gun" && (
+						<div className="hud-weapon-slot is-active" style={{ cursor: "default", borderColor: props.weaponAmmo.reloading ? "#ffbe5c" : undefined }}>
+							{props.weaponAmmo.reloading
+								? "RELOADING..."
+								: `${props.weaponAmmo.ammo} / ${props.weaponAmmo.magSize} · [R]`}
+						</div>
+					)}
 					{equippedWeapon && (
 						<button type="button" className="hud-weapon-slot" onClick={() => props.onEquipWeapon(null)}>
 							[Q] HOLSTER
@@ -430,7 +451,7 @@ export function HudOverlay(props: HudOverlayProps) {
 
 			{/* Minimal controls bar */}
 			<div className="hud-hint-bar">
-				WASD MOVE · SHIFT SPRINT · SPACE JUMP · [⌘K] JUMP TO · [G] ALERT · [O] OVERVIEW · [M] MEETING · [V] MIC · [F] CRT/PC · [TAB] MAP
+				WASD MOVE · SHIFT SPRINT · SPACE JUMP · [⌘K] JUMP TO · [G] ALERT · [O] OVERVIEW · [M] MEETING · [L] LEADS · [V] MIC · [F] CRT/PC · [TAB] MAP
 			</div>
 
 			{/* Touch D-pad */}

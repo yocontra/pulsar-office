@@ -17,7 +17,6 @@ export interface OfficeAssets {
 		diamondDesk: GLTF | null;
 		officeChair: GLTF | null;
 		severanceDoor: GLTF | null;
-		lumonDrop: GLTF | null;
 		receptionDesk: GLTF | null;
 		bossDesk: GLTF | null;
 		weaponBat: GLTF | null;
@@ -71,7 +70,7 @@ export async function loadOfficeAssets(
 	const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
 	let completed = 0;
-	// 1 HDRI + 13 GLBs + 5 PBR texture sets + 3 paintings
+	// 1 HDRI + 12 GLBs + 5 PBR texture sets + 4 paintings
 	const total = 22;
 	const tick = (label: string) => {
 		completed++;
@@ -143,7 +142,6 @@ export async function loadOfficeAssets(
 		dasherTerminal,
 		diamondDesk,
 		officeChair,
-		lumonDrop,
 		receptionDesk,
 		bossDesk,
 		weaponBat,
@@ -161,12 +159,12 @@ export async function loadOfficeAssets(
 		p0,
 		p1,
 		p2,
+		p3,
 	] = await Promise.all([
 		loadEnv(),
 		loadGlb("models/dasher-terminal.glb"),
 		loadGlb("models/diamond-desk.glb"),
 		loadGlb("models/office-chair.glb"),
-		loadGlb("models/lumon-drop.glb"),
 		loadGlb("models/reception-desk.glb"),
 		loadGlb("models/boss-desk.glb"),
 		loadGlb("models/weapon-bat.glb"),
@@ -181,16 +179,20 @@ export async function loadOfficeAssets(
 		loadSet("walnut", true),
 		loadSet("metal", true),
 		loadSet("fabric", false),
-		loadTex("textures/paintings/painting-tempers.jpg", true).then((t) => {
-			tick("painting-tempers");
+		loadTex("textures/paintings/painting-coastal.jpg", true).then((t) => {
+			tick("painting-coastal");
 			return t ?? null;
 		}),
-		loadTex("textures/paintings/painting-perpetuity.jpg", true).then((t) => {
-			tick("painting-perpetuity");
+		loadTex("textures/paintings/painting-courtyard.jpg", true).then((t) => {
+			tick("painting-courtyard");
 			return t ?? null;
 		}),
-		loadTex("textures/paintings/painting-refinement.jpg", true).then((t) => {
-			tick("painting-refinement");
+		loadTex("textures/paintings/painting-horizon.jpg", true).then((t) => {
+			tick("painting-horizon");
+			return t ?? null;
+		}),
+		loadTex("textures/paintings/painting-still-life.jpg", true).then((t) => {
+			tick("painting-still-life");
 			return t ?? null;
 		}),
 	]);
@@ -204,7 +206,6 @@ export async function loadOfficeAssets(
 			diamondDesk,
 			officeChair,
 			severanceDoor: null,
-			lumonDrop,
 			receptionDesk,
 			bossDesk,
 			weaponBat,
@@ -218,7 +219,7 @@ export async function loadOfficeAssets(
 			walnut,
 			metal,
 			fabric,
-			paintings: [p0, p1, p2],
+			paintings: [p0, p1, p2, p3],
 		},
 	};
 }

@@ -4,6 +4,7 @@ import type { OfficeAgent, WorkChart } from "../../../src/shared/types.ts";
 interface ScreenInspectorProps {
 	agent: OfficeAgent;
 	lines: string[];
+	source?: "desk" | "boss-folder";
 	onClose: () => void;
 	onSend: (text: string) => void;
 	onApprove: (approved: boolean) => void;
@@ -36,8 +37,15 @@ function useAuthedMediaUrl(url: string): string {
 	return resolved;
 }
 
-function MediaItemView({ item }: { item: NonNullable<OfficeAgent["workBoard"]>["media"][number] }) {
+function MediaItemView({
+	item,
+	large = false,
+}: {
+	item: NonNullable<OfficeAgent["workBoard"]>["media"][number];
+	large?: boolean;
+}) {
 	const src = useAuthedMediaUrl(item.url);
+	const maxH = large ? 480 : 340;
 	if (item.kind === "video") {
 		return src ? (
 			<video
@@ -47,10 +55,10 @@ function MediaItemView({ item }: { item: NonNullable<OfficeAgent["workBoard"]>["
 				loop
 				muted
 				playsInline
-				style={{ width: "100%", display: "block", maxHeight: 300, background: "#000" }}
+				style={{ width: "100%", display: "block", maxHeight: maxH, background: "#000" }}
 			/>
 		) : (
-			<div style={{ height: 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 11 }}>
+			<div style={{ height: large ? 260 : 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 12 }}>
 				LOADING VIDEO...
 			</div>
 		);
@@ -66,7 +74,7 @@ function MediaItemView({ item }: { item: NonNullable<OfficeAgent["workBoard"]>["
 					alignItems: "center",
 					justifyContent: "center",
 					gap: 8,
-					height: 180,
+					height: large ? 240 : 180,
 					background: "radial-gradient(circle, #0e352b 0%, #04110e 100%)",
 					color: "#74f2ca",
 					textDecoration: "none",
@@ -80,23 +88,23 @@ function MediaItemView({ item }: { item: NonNullable<OfficeAgent["workBoard"]>["
 		);
 	}
 	return src ? (
-		<a href={src} target="_blank" rel="noreferrer">
+		<a href={src} target="_blank" rel="noreferrer" style={{ display: "block", background: "#020b09" }}>
 			<img
 				src={src}
 				alt={item.title}
-				style={{ width: "100%", display: "block", maxHeight: 280, objectFit: "cover" }}
+				style={{ width: "100%", display: "block", maxHeight: maxH, objectFit: "contain" }}
 			/>
 		</a>
 	) : (
-		<div style={{ height: 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 11 }}>
+		<div style={{ height: large ? 260 : 180, display: "grid", placeItems: "center", color: "#5ef2c2", fontFamily: "var(--font-mono)", fontSize: 12 }}>
 			LOADING IMAGE...
 		</div>
 	);
 }
 
-function SvgChartCard({ chart }: { chart: WorkChart }) {
-	const w = 640;
-	const h = 210;
+function SvgChartCard({ chart, large = false }: { chart: WorkChart; large?: boolean }) {
+	const w = large ? 760 : 640;
+	const h = large ? 260 : 220;
 	const padL = 52;
 	const padR = 18;
 	const padT = 26;
@@ -244,12 +252,14 @@ function SvgChartCard({ chart }: { chart: WorkChart }) {
 export function ScreenInspector({
 	agent,
 	lines,
+	source = "desk",
 	onClose,
 	onSend,
 	onApprove,
 	onKill,
 	onVoiceTalk,
 }: ScreenInspectorProps) {
+	const isReport = source === "boss-folder";
 	const board = agent.workBoard;
 	const hasArtifacts = Boolean(
 		board && (board.charts.length > 0 || board.media.length > 0 || board.metrics.length > 0),
@@ -287,11 +297,15 @@ export function ScreenInspector({
 		<div className="modal-backdrop" onClick={onClose}>
 			<div
 				className={`lumon-panel ${isAlert ? "is-alert" : ""}`}
-				style={{ width: "min(820px, 95vw)" }}
+				style={{
+					width: isReport ? "min(1240px, 96vw)" : "min(1040px, 94vw)",
+					maxHeight: isReport ? "94vh" : "92vh",
+				}}
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="lumon-panel-head">
 					<span className="lumon-panel-title">
+						{isReport ? "EXECUTIVE REPORT DOSSIER · " : ""}
 						{agent.name} · {agent.harness} · {agent.project}
 						{agent.branch ? ` (${agent.branch})` : ""}
 					</span>
@@ -352,22 +366,23 @@ export function ScreenInspector({
 					)}
 
 					{tab === "artifacts" && (
-						<div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+						<div style={{ display: "flex", flexDirection: "column", gap: isReport ? 16 : 12 }}>
 							<div
 								style={{
-									padding: "10px 14px",
+									padding: isReport ? "16px 20px" : "12px 16px",
 									background: "rgba(16, 56, 46, 0.55)",
-									border: "1px solid rgba(94, 242, 194, 0.25)",
-									fontSize: 13,
+									border: "1px solid rgba(94, 242, 194, 0.28)",
+									fontSize: isReport ? 16 : 14,
+									lineHeight: 1.55,
 								}}
 							>
 								<strong
 									style={{
 										fontFamily: "var(--font-mono)",
-										fontSize: 10,
+										fontSize: isReport ? 11 : 10,
 										letterSpacing: "0.1em",
 										color: "#5ef2c2",
-										marginRight: 8,
+										marginRight: 10,
 									}}
 								>
 									{(board?.category ?? "general").toUpperCase()}
@@ -376,23 +391,23 @@ export function ScreenInspector({
 							</div>
 
 							{board && board.metrics.length > 0 && (
-								<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
+								<div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fit, minmax(${isReport ? 180 : 150}px, 1fr))`, gap: isReport ? 12 : 8 }}>
 									{board.metrics.map((m) => (
 										<div
 											key={m.label}
 											style={{
-												padding: "10px 12px",
+												padding: isReport ? "14px 16px" : "10px 12px",
 												background: "#041411",
 												border: `1px solid ${m.status === "bad" ? "#ff2e42" : m.status === "warn" ? "#ffd166" : "rgba(94,242,194,0.35)"}`,
 											}}
 										>
-											<div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "#80c4ae", textTransform: "uppercase" }}>
+											<div style={{ fontFamily: "var(--font-mono)", fontSize: isReport ? 11 : 10, color: "#80c4ae", textTransform: "uppercase" }}>
 												{m.label}
 											</div>
-											<div style={{ fontFamily: "var(--font-mono)", fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+											<div style={{ fontFamily: "var(--font-mono)", fontSize: isReport ? 26 : 20, fontWeight: 700, marginTop: 4 }}>
 												{m.value}{" "}
 												{m.delta && (
-													<span style={{ fontSize: 11, color: m.status === "bad" ? "#ff7c87" : "#5ef2c2" }}>
+													<span style={{ fontSize: isReport ? 13 : 11, color: m.status === "bad" ? "#ff7c87" : "#5ef2c2" }}>
 														{m.delta}
 													</span>
 												)}
@@ -403,11 +418,11 @@ export function ScreenInspector({
 							)}
 
 							{board?.charts.map((ch) => (
-								<SvgChartCard key={ch.id} chart={ch} />
+								<SvgChartCard key={ch.id} chart={ch} large={isReport} />
 							))}
 
 							{board && board.media.length > 0 && (
-								<div style={{ display: "grid", gridTemplateColumns: board.media.length > 1 ? "1fr 1fr" : "1fr", gap: 10 }}>
+								<div style={{ display: "grid", gridTemplateColumns: board.media.length > 1 ? "1fr 1fr" : "1fr", gap: isReport ? 14 : 10 }}>
 									{board.media.map((item) => (
 										<div
 											key={item.id}
@@ -417,12 +432,12 @@ export function ScreenInspector({
 												overflow: "hidden",
 											}}
 										>
-											<MediaItemView item={item} />
-											<div style={{ padding: "8px 10px", fontFamily: "var(--font-mono)", fontSize: 11 }}>
+											<MediaItemView item={item} large={isReport} />
+											<div style={{ padding: isReport ? "10px 14px" : "8px 10px", fontFamily: "var(--font-mono)", fontSize: isReport ? 12 : 11 }}>
 												<strong style={{ color: "#5ef2c2" }}>{item.kind.toUpperCase()}</strong>{" "}
 												· {item.title}
 												{item.caption && (
-													<div style={{ color: "#80c4ae", fontSize: 10, marginTop: 2 }}>{item.caption}</div>
+													<div style={{ color: "#80c4ae", fontSize: isReport ? 11 : 10, marginTop: 3 }}>{item.caption}</div>
 												)}
 											</div>
 										</div>
@@ -431,15 +446,22 @@ export function ScreenInspector({
 							)}
 
 							{!hasArtifacts && (
-								<div style={{ padding: 20, textAlign: "center", fontFamily: "var(--font-mono)", fontSize: 12, color: "#80c4ae" }}>
-									No visual artifacts published yet. Agents push charts/videos via <code>.pulsar-office/artifacts.json</code> or <code>plugin.office.report_artifact</code>.
+								<div style={{ padding: 24, textAlign: "center", fontFamily: "var(--font-mono)", fontSize: isReport ? 13 : 12, color: "#80c4ae" }}>
+									No visual artifacts published yet. Agents push charts/videos via <code>.office/artifacts.json</code> or <code>report_artifact</code>.
 								</div>
 							)}
 						</div>
 					)}
 
 					{tab === "context" && (
-						<div className="crt-terminal-view">
+						<div
+							className="crt-terminal-view"
+							style={{
+								minHeight: isReport ? 380 : 280,
+								maxHeight: isReport ? "62vh" : 420,
+								fontSize: isReport ? 13 : 12,
+							}}
+						>
 							{lines.length > 0
 								? lines.join("\n")
 								: `> Connected to ${agent.name} (${agent.id})\n> Status: ${agent.status}\n> ${agent.activity ?? "Awaiting instruction..."}`}

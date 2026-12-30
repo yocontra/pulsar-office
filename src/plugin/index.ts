@@ -38,15 +38,44 @@ export default definePlugin<OfficePluginConfig>({
 		// Forward core Pulsar events to `/api/plugins/office/events` SSE stream.
 		const unsubs: Array<() => void> = [];
 		const lastReplyEmit = new Map<string, { text: string; at: number }>();
+		const lastMeetingEmit = new Map<string, { text: string; at: number }>();
 		const recentlyTalkedTo = new Map<string, number>();
 
 		const emitAgentReply = (agentId: string, rawText: string, at: number) => {
 			const concise = rawText.replace(/\s+/g, " ").trim().slice(0, 280);
 			if (!concise) return;
 			const prev = lastReplyEmit.get(agentId);
-			if (prev && prev.text === concise && at - prev.at < 3000) return;
+			if (prev && prev.text === concise && at - prev.at < 4000) return;
 			lastReplyEmit.set(agentId, { text: concise, at });
 			ctx.http.emit("agent-reply", { agentId, text: concise, at });
+		};
+
+		const recordMeetingTurn = (agentId: string, rawText: string, at: number) => {
+			const mtg = store.getMeeting();
+			if (!mtg?.active || !mtg.participantIds.includes(agentId)) return;
+			const concise = rawText.replace(/\s+/g, " ").trim().slice(0, 280);
+			if (!concise) return;
+			const prev = lastMeetingEmit.get(agentId);
+			if (prev && prev.text === concise && at - prev.at < 4000) return;
+			lastMeetingEmit.set(agentId, { text: concise, at });
+			const speaker = ctx.pulsar.agents.get(agentId);
+			const updated = store.appendMeetingMessage({
+				speakerId: agentId,
+				speakerName: speaker?.name ?? agentId,
+				body: concise,
+			});
+			// Relay back-and-forth to other meeting participants up to maxAutoRounds
+			if (updated && updated.round < updated.maxAutoRounds && !updated.interruptedByOperator) {
+				for (const pid of updated.participantIds) {
+					if (pid === agentId) continue;
+					recentlyTalkedTo.set(pid, at);
+					void ctx.pulsar.send({
+						to: `agent:${pid}`,
+						body: `[CONFERENCE MEETING · ${updated.projectName}] ${speaker?.name ?? agentId} said: "${concise}". Respond briefly (1-2 sentences) if you have a point or follow-up.`,
+						priority: "normal",
+					}).catch(() => {});
+				}
+			}
 		};
 
 		unsubs.push(
@@ -84,27 +113,9 @@ export default definePlugin<OfficePluginConfig>({
 				const text = (rawText ?? "").trim();
 				if (ev?.agentId && text) {
 					const concise = text.replace(/\s+/g, " ").slice(0, 280);
-					emitAgentReply(ev.agentId, concise, ev.at ?? Date.now());
-					const mtg = store.getMeeting();
-					if (mtg?.active && mtg.participantIds.includes(ev.agentId)) {
-						const speaker = ctx.pulsar.agents.get(ev.agentId);
-						const updated = store.appendMeetingMessage({
-							speakerId: ev.agentId,
-							speakerName: speaker?.name ?? ev.agentId,
-							body: concise,
-						});
-						// Relay back-and-forth to other meeting participants up to maxAutoRounds
-						if (updated && updated.round < updated.maxAutoRounds && !updated.interruptedByOperator) {
-							for (const pid of updated.participantIds) {
-								if (pid === ev.agentId) continue;
-								void ctx.pulsar.send({
-									to: `agent:${pid}`,
-									body: `[CONFERENCE MEETING · ${updated.projectName}] ${speaker?.name ?? ev.agentId} said: "${concise}". Respond briefly (1-2 sentences) if you have a point or follow-up.`,
-									priority: "normal",
-								}).catch(() => {});
-							}
-						}
-					}
+					const at = ev.at ?? Date.now();
+					emitAgentReply(ev.agentId, concise, at);
+					recordMeetingTurn(ev.agentId, concise, at);
 				}
 			}),
 		);
@@ -171,6 +182,7 @@ export default definePlugin<OfficePluginConfig>({
 					message?: {
 						id?: string;
 						from?: string;
+						fromId?: string;
 						fromName?: string;
 						to?: string;
 						body?: string;
@@ -182,29 +194,38 @@ export default definePlugin<OfficePluginConfig>({
 				};
 				const m = ev?.message;
 				if (m?.id) {
+					const fromId = (m.fromId ?? m.from ?? "operator").trim();
+					const isOperator = fromId === "operator" || fromId.startsWith("user:");
+					const msgAt = m.at ?? m.createdAt ?? Date.now();
 					const msg: OfficeMessageEvent = {
 						id: m.id,
-						fromId: m.from ?? "operator",
-						fromName: m.fromName ?? (m.from === "operator" ? "Operator" : "Agent"),
+						fromId,
+						fromName: m.fromName ?? (isOperator ? "Operator" : ctx.pulsar.agents.get(fromId)?.name ?? fromId),
 						toIds: Array.isArray(ev.recipients) ? ev.recipients : [],
 						toLabel: m.to ?? "",
 						body: typeof m.body === "string" ? m.body.slice(0, 280) : "",
 						priority: m.priority ?? "normal",
-						at: m.at ?? m.createdAt ?? Date.now(),
-						kind: m.from === "operator" ? "operator" : "agent",
+						at: msgAt,
+						kind: isOperator ? "operator" : "agent",
 					};
 					store.pushMessage(msg);
 					ctx.http.emit("office-message", msg);
-					if (m.from && m.from !== "operator" && typeof m.body === "string" && m.body.trim()) {
+					if (!isOperator && typeof m.body === "string" && m.body.trim()) {
 						const toStr = (m.to ?? "").toLowerCase();
 						const recipients = Array.isArray(ev.recipients) ? ev.recipients : [];
-						const talkedAt = recentlyTalkedTo.get(m.from) ?? 0;
+						const talkedAt = recentlyTalkedTo.get(fromId) ?? 0;
+						const activeMtg = store.getMeeting();
+						const inMeeting = Boolean(activeMtg?.active && activeMtg.participantIds.includes(fromId));
 						const toOperator =
 							toStr.includes("operator") ||
 							recipients.includes("operator") ||
-							msg.at - talkedAt < 120_000;
+							msgAt - talkedAt < 180_000 ||
+							inMeeting;
 						if (toOperator) {
-							emitAgentReply(m.from, m.body, msg.at);
+							emitAgentReply(fromId, m.body, msgAt);
+						}
+						if (inMeeting) {
+							recordMeetingTurn(fromId, m.body, msgAt);
 						}
 					}
 				}
@@ -349,16 +370,18 @@ export default definePlugin<OfficePluginConfig>({
 			}
 			const agenda = (body?.agenda ?? "").trim() || `Sync on ${projectName}`;
 			const mtg = store.startMeeting(projectId, projectName, agenda, participants);
+			const now = Date.now();
 			const names = participants.map((id) => ctx.pulsar.agents.get(id)?.name ?? id).join(", ");
 			await Promise.all(
-				participants.map((id) =>
-					ctx.pulsar.send({
+				participants.map((id) => {
+					recentlyTalkedTo.set(id, now);
+					return ctx.pulsar.send({
 						to: `agent:${id}`,
 						body: `[CONFERENCE MEETING · ${projectName}] You were called to the Conference Room with ${names}. Agenda: "${agenda}". Reply concisely in 1-2 sentences so the team can discuss back and forth.`,
 						priority: "urgent",
 						expectReply: true,
-					}).catch(() => {}),
-				),
+					}).catch(() => {});
+				}),
 			);
 			return Response.json(mtg);
 		});
@@ -377,15 +400,17 @@ export default definePlugin<OfficePluginConfig>({
 				return Response.json({ error: { code: "not_found", message: "no active meeting" } }, { status: 404 });
 			}
 			const tag = body?.interrupted ? "OPERATOR INTERRUPTED" : "MANAGER";
+			const now = Date.now();
 			await Promise.all(
-				updated.participantIds.map((id) =>
-					ctx.pulsar.send({
+				updated.participantIds.map((id) => {
+					recentlyTalkedTo.set(id, now);
+					return ctx.pulsar.send({
 						to: `agent:${id}`,
 						body: `[CONFERENCE MEETING · ${updated.projectName} · ${tag}] "${text}". Respond briefly (1-2 sentences).`,
 						priority: "urgent",
 						expectReply: true,
-					}).catch(() => {}),
-				),
+					}).catch(() => {});
+				}),
 			);
 			return Response.json(updated);
 		});

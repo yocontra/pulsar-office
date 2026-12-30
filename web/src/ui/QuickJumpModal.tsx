@@ -19,6 +19,7 @@ interface QuickJumpModalProps {
 	onJumpRoom: (roomId: string) => void;
 	onJumpSpecial: (where: "lobby" | "boss" | "weapons" | "conference" | "coffee" | "overview" | "webui") => void;
 	onCallMeeting: (room: RoomSpec) => void;
+	onCallLeadsMeeting: () => void;
 	onOpenFolder: (agentId: string) => void;
 	onDismissFolder: (agentId: string) => void;
 	onClose: () => void;
@@ -32,6 +33,7 @@ export function QuickJumpModal({
 	onJumpRoom,
 	onJumpSpecial,
 	onCallMeeting,
+	onCallLeadsMeeting,
 	onOpenFolder,
 	onDismissFolder,
 	onClose,
@@ -42,6 +44,7 @@ export function QuickJumpModal({
 	const items = useMemo<QuickJumpItem[]>(() => {
 		const list: QuickJumpItem[] = [
 			{ id: "act-webui", label: "Open Web Console (/p/web/)", sub: "Full dashboard modal from anywhere", badge: "WEB UI", run: () => onJumpSpecial("webui") },
+			{ id: "act-leads", label: "Call Project Leads Meeting [L]", sub: "Gather 1 lead from every project wing in the Boardroom", badge: "LEADS", run: () => onCallLeadsMeeting() },
 			{ id: "act-overview", label: "Toggle Floor Overview (Cutaway)", sub: "Isometric roof-off view [O]", badge: "CAMERA", run: () => onJumpSpecial("overview") },
 			{ id: "room-conf", label: "Conference Room", sub: "Project meetings & live voice barge-in", badge: "ROOM", run: () => onJumpSpecial("conference") },
 			{ id: "room-coffee", label: "Coffee Room", sub: "Break lounge, espresso bar & idle chat", badge: "LOUNGE", run: () => onJumpSpecial("coffee") },

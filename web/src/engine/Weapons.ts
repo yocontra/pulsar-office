@@ -313,6 +313,11 @@ export class WeaponSystem {
 	private attackDuration = 0.42;
 	private cooldown = 0;
 	private muzzleFlash = 0;
+	readonly magSize = 12;
+	private ammo = 12;
+	private reloading = false;
+	private reloadTimer = 0;
+	private readonly reloadDuration = 1.25;
 	private particles: BurstParticle[] = [];
 	private tracers: ShotTracer[] = [];
 	private disposables: Array<{ dispose: () => void }> = [];
@@ -497,16 +502,55 @@ export class WeaponSystem {
 		return [...this.inventory];
 	}
 
+	getAmmoState(): { ammo: number; magSize: number; reloading: boolean } {
+		return { ammo: this.ammo, magSize: this.magSize, reloading: this.reloading };
+	}
+
+	reload(): boolean {
+		if (this.equipped !== "gun" || this.reloading || this.ammo >= this.magSize) return false;
+		this.reloading = true;
+		this.reloadTimer = this.reloadDuration;
+		this.aiming = false;
+		return true;
+	}
+
 	triggerAttack(): boolean {
 		if (!this.equipped || this.cooldown > 0) return false;
-		this.attackDuration = this.equipped === "gun" ? 0.24 : this.equipped === "saw" ? 0.44 : 0.46;
-		this.attackTimer = this.attackDuration;
-		this.cooldown = this.attackDuration + 0.06;
 		if (this.equipped === "gun") {
+			if (this.reloading) return false;
+			if (this.ammo <= 0) {
+				this.reload();
+				return false;
+			}
+			this.ammo = Math.max(0, this.ammo - 1);
+			this.attackDuration = 0.14;
+			this.attackTimer = this.attackDuration;
+			this.cooldown = 0.14;
 			this.muzzleFlash = 0.085;
 			this.ejectBrassShell();
+			if (this.ammo === 0) {
+				this.reloading = true;
+				this.reloadTimer = this.reloadDuration;
+			}
+			return true;
 		}
+		this.attackDuration = this.equipped === "saw" ? 0.22 : 0.36;
+		this.attackTimer = this.attackDuration;
+		this.cooldown = this.attackDuration + 0.02;
 		return true;
+	}
+
+	spawnPaperBurst(worldPos: THREE.Vector3, count = 6): void {
+		for (let i = 0; i < count; i++) {
+			const mesh = new THREE.Mesh(this.paperGeo, this.paperMat);
+			mesh.position.copy(worldPos);
+			const angle = Math.random() * Math.PI * 2;
+			const speed = 1.0 + Math.random() * 1.6;
+			const vel = new THREE.Vector3(Math.cos(angle) * speed, 1.4 + Math.random() * 1.8, Math.sin(angle) * speed);
+			const rotVel = new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
+			this.fxGroup.add(mesh);
+			this.particles.push({ mesh, vel, rotVel, life: 0, maxLife: 1.2 + Math.random() * 0.45 });
+		}
 	}
 
 	/** Stylized non-gore severance effect: crimson/gold sparks + drifting Lumon memo papers. */
@@ -546,6 +590,14 @@ export class WeaponSystem {
 
 	update(dt: number, elapsed: number, moveSpeed: number): void {
 		if (this.cooldown > 0) this.cooldown = Math.max(0, this.cooldown - dt);
+		if (this.reloading) {
+			this.reloadTimer -= dt;
+			if (this.reloadTimer <= 0) {
+				this.reloading = false;
+				this.reloadTimer = 0;
+				this.ammo = this.magSize;
+			}
+		}
 		if (this.equipProgress < 1) {
 			this.equipProgress = Math.min(1, this.equipProgress + dt * 4.5);
 		}
@@ -614,14 +666,15 @@ export class WeaponSystem {
 			const base = VIEW_POSE.gun;
 			const ads = ADS_POSE.gun;
 			const kick = Math.sin(Math.min(1, p * 2.0) * Math.PI);
+			const relFrac = this.reloading ? Math.sin((1 - this.reloadTimer / this.reloadDuration) * Math.PI) : 0;
 			const gx = lerp(base.pos[0], ads.pos[0], this.adsBlend) + swayX;
-			const gy = lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + kick * 0.028 + drawDrop;
+			const gy = lerp(base.pos[1], ads.pos[1], this.adsBlend) + swayY + kick * 0.028 + drawDrop - relFrac * 0.16;
 			const gz = lerp(base.pos[2], ads.pos[2], this.adsBlend) + kick * 0.085;
 			this.models.gun.position.set(gx, gy, gz);
 			this.models.gun.rotation.set(
-				lerp(base.rot[0], ads.rot[0], this.adsBlend) + kick * 0.36,
-				lerp(base.rot[1], ads.rot[1], this.adsBlend),
-				lerp(base.rot[2], ads.rot[2], this.adsBlend) + kick * 0.05,
+				lerp(base.rot[0], ads.rot[0], this.adsBlend) + kick * 0.36 - relFrac * 0.65,
+				lerp(base.rot[1], ads.rot[1], this.adsBlend) + relFrac * 0.32,
+				lerp(base.rot[2], ads.rot[2], this.adsBlend) + kick * 0.05 - relFrac * 0.58,
 			);
 			this.muzzleStar.position.set(gx, gy + 0.05, gz - 0.24);
 			this.muzzleLight.position.set(gx, gy + 0.05, gz - 0.28);

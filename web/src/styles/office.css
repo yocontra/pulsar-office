@@ -462,7 +462,7 @@ select {
 
 .lumon-panel {
 	width: min(760px, 95vw);
-	max-height: 88vh;
+	max-height: 94vh;
 	display: flex;
 	flex-direction: column;
 	background: var(--lumon-surface-strong);
@@ -500,6 +500,7 @@ select {
 .lumon-panel-body {
 	padding: 16px 18px;
 	overflow-y: auto;
+	flex: 1 1 auto;
 	display: flex;
 	flex-direction: column;
 	gap: 12px;

@@ -107,7 +107,7 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 					id: "csp-shot",
 					title: "Security Audit View",
 					kind: "image",
-					url: "./textures/paintings/painting-tempers.jpg",
+					url: "./textures/paintings/painting-coastal.jpg",
 					caption: "Awaiting operator sign-off for blob: worker policy",
 				},
 			],
@@ -245,9 +245,9 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 			media: [
 				{
 					id: "qa-shot",
-					title: "Perpetuity Wing Check",
+					title: "Gallery Wing Check",
 					kind: "image",
-					url: "./textures/paintings/painting-perpetuity.jpg",
+					url: "./textures/paintings/painting-courtyard.jpg",
 					caption: "Final sign-off dossier resting on Boss's walnut desk",
 				},
 			],
@@ -281,16 +281,16 @@ const INITIAL_AGENTS: OfficeAgent[] = [
 			media: [
 				{
 					id: "art-ref",
-					title: "painting-refinement.jpg",
+					title: "painting-horizon.jpg",
 					kind: "image",
-					url: "./textures/paintings/painting-refinement.jpg",
-					caption: "Mid-century corporate mural asset (16:9 oil texture)",
+					url: "./textures/paintings/painting-horizon.jpg",
+					caption: "Mid-century abstract oil asset (16:9 gallery texture)",
 				},
 				{
 					id: "glb-term",
 					title: "dasher-terminal.glb",
 					kind: "model",
-					url: "./textures/paintings/painting-perpetuity.jpg",
+					url: "./textures/paintings/painting-still-life.jpg",
 					caption: "Draco-compressed CRT workstation prop (88 KB)",
 				},
 			],

@@ -145,6 +145,29 @@ export class PlayerController {
 		}
 	}
 
+	/** Smoothly sit the player in the Boss's leather executive chair facing the Manager CRT. */
+	sitInBossChair(chairPos: THREE.Vector3, lookAtTarget: THREE.Vector3): void {
+		this.clearExitLeanTimer();
+		if (!this.savedPose) {
+			this.savedPose = {
+				pos: this.pos.clone(),
+				yaw: this.yaw,
+				pitch: this.pitch,
+			};
+		}
+		const targetPos = new THREE.Vector3(chairPos.x - 0.08, 1.24, chairPos.z + 0.05);
+		const m = new THREE.Matrix4().lookAt(targetPos, lookAtTarget, new THREE.Vector3(0, 1, 0));
+		const euler = new THREE.Euler().setFromRotationMatrix(m, "YXZ");
+		this.leanTarget = {
+			pos: targetPos,
+			yaw: euler.y,
+			pitch: euler.x,
+		};
+		if (document.pointerLockElement === this.domElement) {
+			document.exitPointerLock?.();
+		}
+	}
+
 	exitLean(): void {
 		this.clearExitLeanTimer();
 		if (this.savedPose) {
@@ -392,26 +415,33 @@ export class PlayerController {
 		};
 		let bestScore = Infinity;
 
-		// Check Manager's Computer terminal on the Boss's walnut desk
+		// Check Manager's Computer terminal OR Boss's executive leather chair
 		{
 			const pc = layout.bossOffice.managerPcPos;
-			const tx = pc.x - this.pos.x;
-			const ty = pc.y + 0.25 - this.pos.y;
-			const tz = pc.z - this.pos.z;
-			const dist = Math.hypot(tx, ty, tz);
-			if (dist <= 3.2) {
-				const dot = fwd.dot(new THREE.Vector3(tx, ty, tz).normalize());
-				if (dot > 0.84) {
-					const score = dist * (1.18 - dot);
-					if (score < bestScore) {
-						bestScore = score;
-						best = {
-							kind: "manager-pc",
-							deskKey: null,
-							agentId: null,
-							roomId: "boss-office",
-							distance: dist,
-						};
+			const ch = layout.bossOffice.chairPos;
+			const candidates = [
+				{ x: pc.x, y: pc.y + 0.25, z: pc.z },
+				{ x: ch.x, y: 0.72, z: ch.z },
+			];
+			for (const c of candidates) {
+				const tx = c.x - this.pos.x;
+				const ty = c.y - this.pos.y;
+				const tz = c.z - this.pos.z;
+				const dist = Math.hypot(tx, ty, tz);
+				if (dist <= 3.4) {
+					const dot = fwd.dot(new THREE.Vector3(tx, ty, tz).normalize());
+					if (dot > 0.80) {
+						const score = dist * (1.2 - dot);
+						if (score < bestScore) {
+							bestScore = score;
+							best = {
+								kind: "manager-pc",
+								deskKey: null,
+								agentId: null,
+								roomId: "boss-office",
+								distance: dist,
+							};
+						}
 					}
 				}
 			}

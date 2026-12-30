@@ -1,6 +1,6 @@
 import { createReadStream, existsSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { extname, join, normalize, relative, resolve, sep } from "node:path";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, extname, join, normalize, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import type {
 	AgentWorkBoard,
@@ -35,11 +35,95 @@ const SKIP_DIRS = new Set([
 
 const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_SCAN_FILES = 48;
+const MAX_ART_SCAN_FILES = 240;
 const MAX_DEPTH = 4;
 const MIN_MEDIA_BYTES = 8192;
+const MIN_ART_BYTES = 16_384;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
-const PREFERRED_ART_DIRS = ["docs/media", "media", "screenshots", "assets", "renders", "public", "images", "previews"];
-const PBR_MAP_RE = /(?:^|[-_/])(normal|roughness|rough|metallic|metal|ao|orm|albedo|bump|displacement|height|specular|emissive|opacity)(?:[-_./]|$)/i;
+const ROOT_MARKERS = [
+	".git",
+	"package.json",
+	"Cargo.toml",
+	"pyproject.toml",
+	"go.mod",
+	"Makefile",
+	"Gemfile",
+	"Package.swift",
+	"README.md",
+	".pulsar-office",
+];
+const SHOWCASE_DIRS = [
+	"docs/media",
+	"docs/screenshots",
+	"docs/assets/screenshots",
+	"docs/images",
+	"screenshots",
+	"renders",
+	"showcase",
+	"press",
+	"store",
+	"marketing",
+	"media",
+	"previews",
+	"captures",
+	"artifacts",
+	"game/artifacts",
+	"game/screenshots",
+	"assets/art",
+	"assets/concept",
+	"assets/promo",
+	"assets/screenshots",
+	"public/images",
+	"web/public/images",
+];
+const SKIP_ART_DIRS = new Set([
+	"node_modules",
+	".git",
+	"dist",
+	"build",
+	".cache",
+	".next",
+	".turbo",
+	"coverage",
+	".venv",
+	"test",
+	"tests",
+	"__tests__",
+	"__snapshots__",
+	"e2e",
+	"playwright",
+	"fixtures",
+	"spec",
+	"openspec",
+	"textures",
+	"materials",
+	"pbr",
+	"icons",
+	"favicons",
+	"sprites",
+	"tiles",
+	"helpmodal",
+	"help",
+	"modal",
+	"modals",
+	"ui",
+	"hud",
+	"fonts",
+	"luts",
+	"assets.xcassets",
+	"ios",
+	"android",
+	"macos",
+	"linux",
+	"windows",
+	"vendor",
+	"third_party",
+	".github",
+]);
+const NON_ART_RE =
+	/(?:^|[-_/])(normal|roughness|rough|metallic|metal|ao|orm|albedo|bump|displacement|height|specular|emissive|opacity|mask|alpha|lut|brdf|ibl|env|hdri|cubemap|skybox|lightmap|shadowmap|noise|sdf|icon|favicon|apple-touch|android-chrome|mstile|badge|cursor|sprite|spritesheet|atlas|tileset|tilemap|pause|menu|modal|modals|web-modals|failure|tooltip|overlay|button|dialog|diff|golden|expected|actual|fixture|phone|mobile|portrait|thumb|thumbnail|avatar|placeholder|checker|wireframe|debug|search|radialmenu|helpmodal|leaderboard|logo|ja|ru|de|es|fr|zh|ko|pt|ar)(?:[-_./0-9]|$)/i;
+const HERO_KEYWORD_RE =
+	/(?:^|[-_/])(hero|title|desktop|gameplay|showcase|screenshot|banner|cover|keyart|key-art|concept|render|promo|gallery|scene|lobby|overview|preview|dark|stage|level|world|board|shift)(?:[-_./0-9]|$)/i;
 
 const CATEGORIES = new Set<WorkCategory>(["perf", "gameplay", "assets", "code", "general"]);
 
@@ -304,22 +388,222 @@ export class ArtifactStore {
 	}
 }
 
+async function readImageDimensions(filePath: string): Promise<{ width: number; height: number } | null> {
+	let fh;
+	try {
+		fh = await open(filePath, "r");
+		const buf = Buffer.allocUnsafe(32_768);
+		const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+		if (bytesRead < 24) return null;
+
+		// PNG signature + IHDR
+		if (
+			buf[0] === 0x89 &&
+			buf[1] === 0x50 &&
+			buf[2] === 0x4e &&
+			buf[3] === 0x47 &&
+			buf[4] === 0x0d &&
+			buf[5] === 0x0a &&
+			buf[6] === 0x1a &&
+			buf[7] === 0x0a
+		) {
+			const width = buf.readUInt32BE(16);
+			const height = buf.readUInt32BE(20);
+			return width > 0 && height > 0 ? { width, height } : null;
+		}
+
+		// JPEG SOF0..SOF3
+		if (buf[0] === 0xff && buf[1] === 0xd8) {
+			let pos = 2;
+			while (pos + 9 < bytesRead) {
+				if (buf[pos] !== 0xff) {
+					pos++;
+					continue;
+				}
+				const marker = buf[pos + 1]!;
+				if (marker === 0xff) {
+					pos++;
+					continue;
+				}
+				if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+					pos += 2;
+					continue;
+				}
+				if (marker >= 0xc0 && marker <= 0xc3) {
+					const height = buf.readUInt16BE(pos + 5);
+					const width = buf.readUInt16BE(pos + 7);
+					return width > 0 && height > 0 ? { width, height } : null;
+				}
+				const segLen = buf.readUInt16BE(pos + 2);
+				if (segLen < 2) return null;
+				pos += 2 + segLen;
+			}
+			return null;
+		}
+
+		// WebP (RIFF....WEBP)
+		if (
+			bytesRead >= 30 &&
+			buf.toString("ascii", 0, 4) === "RIFF" &&
+			buf.toString("ascii", 8, 12) === "WEBP"
+		) {
+			const chunk = buf.toString("ascii", 12, 16);
+			if (chunk === "VP8X") {
+				const width = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16));
+				const height = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16));
+				return width > 0 && height > 0 ? { width, height } : null;
+			}
+			if (chunk === "VP8L" && buf[20] === 0x2f) {
+				const b = buf.readUInt32LE(21);
+				const width = (b & 0x3fff) + 1;
+				const height = ((b >> 14) & 0x3fff) + 1;
+				return width > 0 && height > 0 ? { width, height } : null;
+			}
+			if (chunk === "VP8 " && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+				const width = buf.readUInt16LE(26) & 0x3fff;
+				const height = buf.readUInt16LE(28) & 0x3fff;
+				return width > 0 && height > 0 ? { width, height } : null;
+			}
+		}
+		return null;
+	} catch {
+		return null;
+	} finally {
+		await fh?.close().catch(() => {});
+	}
+}
+
+function isProjectRoot(cwd: string): boolean {
+	return ROOT_MARKERS.some((marker) => existsSync(join(cwd, marker)));
+}
+
+function normalizeArtStem(name: string): string {
+	return name
+		.replace(/\.[^.]+$/, "")
+		.toLowerCase()
+		.replace(/[-_](dark|light|desktop|phone|mobile|v\d+)$/g, "")
+		.replace(/[-_]\d+$/g, "");
+}
+
+function parseLocalImagePaths(text: string, baseDir: string, cwd: string): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	const add = (raw: string) => {
+		const cleaned = raw.trim().replace(/^<|>$/g, "").split(/[?#\s]/)[0] ?? "";
+		if (!cleaned) return;
+		if (/^(https?:|data:|mailto:|#)/i.test(cleaned)) return;
+		if (/shields\.io|badge/i.test(cleaned)) return;
+		if (!IMAGE_EXTS.has(extname(cleaned).toLowerCase())) return;
+		const abs = resolve(baseDir, cleaned);
+		const rel = relative(cwd, abs).replace(/\\/g, "/");
+		if (rel.startsWith("..") || seen.has(rel)) return;
+		seen.add(rel);
+		out.push(rel);
+	};
+	for (const m of text.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) add(m[1] ?? "");
+	for (const m of text.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) add(m[1] ?? "");
+	return out;
+}
+
 async function scanProjectImages(
 	cwd: string,
 ): Promise<Array<WorkMediaItem & { rel: string; mtimeMs: number }>> {
-	const found: Array<{ rel: string; name: string; mtimeMs: number; rank: number }> = [];
-	const seen = new Set<string>();
-	const rankOf = (rel: string): number => {
-		const low = rel.toLowerCase();
-		for (let i = 0; i < PREFERRED_ART_DIRS.length; i++) {
-			if (low.includes(`${PREFERRED_ART_DIRS[i]}/`) || low.startsWith(`${PREFERRED_ART_DIRS[i]}/`)) {
-				return i;
+	if (!isProjectRoot(cwd)) return [];
+
+	const now = Date.now();
+	const curatedSet = new Set<string>();
+	const readmeSet = new Set<string>();
+
+	// 1. Optional explicit curation: <cwd>/.pulsar-office/gallery.json
+	const galleryPath = join(cwd, ".pulsar-office", "gallery.json");
+	if (existsSync(galleryPath)) {
+		try {
+			const raw = JSON.parse(await readFile(galleryPath, "utf8")) as unknown;
+			const list = Array.isArray(raw)
+				? raw
+				: raw && typeof raw === "object" && Array.isArray((raw as { images?: unknown[] }).images)
+					? (raw as { images: unknown[] }).images
+					: [];
+			for (const entry of list.slice(0, 24)) {
+				if (typeof entry !== "string" || !entry.trim()) continue;
+				const abs = resolve(cwd, entry.trim());
+				const rel = relative(cwd, abs).replace(/\\/g, "/");
+				if (!rel.startsWith("..")) curatedSet.add(rel);
 			}
+		} catch {}
+	}
+
+	// 2. Hero images linked from README.md / docs/README.md
+	for (const readmeRel of ["README.md", "docs/README.md"]) {
+		const full = join(cwd, readmeRel);
+		if (!existsSync(full)) continue;
+		try {
+			const content = (await readFile(full, "utf8")).slice(0, 65_536);
+			for (const rel of parseLocalImagePaths(content, dirname(full), cwd)) {
+				readmeSet.add(rel);
+			}
+		} catch {}
+	}
+
+	const preferredSet = new Set<string>();
+	const seen = new Set<string>();
+	const candidates: Array<{ rel: string; name: string; mtimeMs: number; score: number }> = [];
+
+	const evaluateFile = async (rel: string, name: string, inShowcaseDir: boolean) => {
+		const normRel = rel.replace(/\\/g, "/");
+		if (seen.has(normRel)) return;
+		seen.add(normRel);
+		if (!IMAGE_EXTS.has(extname(name).toLowerCase())) return;
+		const curated = curatedSet.has(normRel);
+		const inReadme = readmeSet.has(normRel);
+		if (!curated && NON_ART_RE.test(normRel)) return;
+
+		const full = join(cwd, normRel);
+		let st;
+		try {
+			st = await stat(full);
+		} catch {
+			return;
 		}
-		return PREFERRED_ART_DIRS.length + 1;
+		if (!st.isFile() || st.size < (curated ? 4096 : MIN_ART_BYTES)) return;
+
+		const dims = await readImageDimensions(full);
+		if (!dims) return;
+		if (!curated && (dims.width < 520 || dims.height < 280)) return;
+		const aspect = dims.width / dims.height;
+		if (!curated && (aspect < 1.18 || aspect > 2.5)) return;
+
+		let score = 0;
+		if (curated) score += 200;
+		if (inReadme) score += 130;
+
+		const ageMs = now - st.mtimeMs;
+		const day = 24 * 60 * 60 * 1000;
+		if (ageMs <= 2 * day) score += 75;
+		else if (ageMs <= 14 * day) score += 50;
+		else if (ageMs <= 45 * day) score += 30;
+		else if (ageMs <= 120 * day) score += 12;
+		else if (ageMs > 365 * day) score -= 15;
+
+		if (HERO_KEYWORD_RE.test(normRel)) score += 45;
+		if (inShowcaseDir || preferredSet.has(normRel)) score += 20;
+
+		if (dims.width >= 1200 && dims.height >= 675 && st.size >= 50_000) score += 30;
+		else if (dims.width >= 800 && dims.height >= 450) score += 15;
+		if (aspect >= 1.45 && aspect <= 2.05) score += 25;
+		if (/[-_.]light(?:[-_.]|$)/i.test(name)) score -= 8;
+
+		if (!curated && !inReadme && score < 60) return;
+		candidates.push({ rel: normRel, name, mtimeMs: st.mtimeMs, score });
 	};
-	const walk = async (dir: string, depth: number) => {
-		if (depth > MAX_DEPTH || found.length >= MAX_SCAN_FILES) return;
+
+	// Stage A: curated entries, README images, and high-signal showcase dirs
+	for (const rel of curatedSet) await evaluateFile(rel, rel.split("/").pop() ?? rel, true);
+	for (const rel of readmeSet) await evaluateFile(rel, rel.split("/").pop() ?? rel, true);
+
+	let walked = 0;
+	const walkDir = async (dir: string, depth: number, maxDepth: number, inShowcase: boolean) => {
+		if (depth > maxDepth || walked >= MAX_ART_SCAN_FILES) return;
 		let entries;
 		try {
 			entries = await readdir(dir, { withFileTypes: true });
@@ -327,29 +611,56 @@ async function scanProjectImages(
 			return;
 		}
 		for (const ent of entries) {
-			if (found.length >= MAX_SCAN_FILES) break;
+			if (walked >= MAX_ART_SCAN_FILES) break;
 			if (ent.name.startsWith(".") && ent.name !== ".pulsar-office") continue;
+			const lowName = ent.name.toLowerCase();
 			const full = join(dir, ent.name);
 			if (ent.isDirectory()) {
-				if (!SKIP_DIRS.has(ent.name)) await walk(full, depth + 1);
+				if (SKIP_ART_DIRS.has(lowName)) continue;
+				await walkDir(full, depth + 1, maxDepth, inShowcase);
 				continue;
 			}
 			const ext = extname(ent.name).toLowerCase();
 			if (!IMAGE_EXTS.has(ext)) continue;
-			if (PBR_MAP_RE.test(ent.name)) continue;
-			try {
-				const st = await stat(full);
-				if (st.size < MIN_MEDIA_BYTES) continue;
-				const rel = relative(cwd, full).replace(/\\/g, "/");
-				if (seen.has(rel)) continue;
-				seen.add(rel);
-				found.push({ rel, name: ent.name, mtimeMs: st.mtimeMs, rank: rankOf(rel) });
-			} catch {}
+			walked++;
+			const rel = relative(cwd, full).replace(/\\/g, "/");
+			if (inShowcase) preferredSet.add(rel);
+			await evaluateFile(rel, ent.name, inShowcase);
 		}
 	};
-	await walk(cwd, 0);
-	found.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : b.mtimeMs - a.mtimeMs));
-	return found.map((f, i) => ({
+
+	for (const sub of SHOWCASE_DIRS) {
+		const target = join(cwd, sub);
+		if (existsSync(target)) {
+			await walkDir(target, 0, 2, true);
+		}
+	}
+
+	// Stage B: bounded general repo walk (skipping noisy/test/texture/icon dirs)
+	await walkDir(cwd, 0, MAX_DEPTH, false);
+
+	candidates.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.mtimeMs - a.mtimeMs));
+
+	// Diversity selection: prefer distinct normalized filename stems first so 3 walls show 3 distinct views
+	const chosen: typeof candidates = [];
+	const usedStems = new Set<string>();
+	for (const c of candidates) {
+		if (chosen.length >= 6) break;
+		const stem = normalizeArtStem(c.name);
+		if (usedStems.has(stem)) continue;
+		usedStems.add(stem);
+		chosen.push(c);
+	}
+	if (chosen.length < 6) {
+		const chosenRels = new Set(chosen.map((c) => c.rel));
+		for (const c of candidates) {
+			if (chosen.length >= 6) break;
+			if (chosenRels.has(c.rel)) continue;
+			chosen.push(c);
+		}
+	}
+
+	return chosen.map((f, i) => ({
 		id: `art-${i}`,
 		title: f.name,
 		kind: "image",
