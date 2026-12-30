@@ -120,6 +120,7 @@ export class OfficeEngine {
 	/** Path-traced lighting. Null on GPUs without float render targets, which keep the simple light rig. */
 	private gi: GlobalIllumination | null = null;
 	private giWarmup = 0;
+	private readyBy: number | null = null;
 	private readonly look = { exposure: BASE_EXPOSURE };
 	private contrastEffect: BrightnessContrastEffect | null = null;
 	private power: PowerGrid | null = null;
@@ -374,7 +375,8 @@ export class OfficeEngine {
 	private ensureStarted(): void {
 		if (this.started || this.disposed) return;
 		this.started = true;
-		this.callbacks.onReady();
+		// The loading screen stays until the rooms have light, but never longer than this.
+		this.readyBy = performance.now() + 8000;
 		this.timer.connect(document);
 		this.loop();
 	}
@@ -1326,6 +1328,12 @@ export class OfficeEngine {
 			}
 		}
 
+		// Walls stop bullets, bats and saws. A stroke starts at the shoulder, so give it a little room.
+		if (bestHitPos && this.distanceToWall(origin, fwd, maxDist) < bestDist - 0.45) {
+			bestId = null;
+			bestHitPos = null;
+		}
+
 		// Impulse in N s: an 8 g bullet at 350 m/s, a 0.9 kg bat at 12 m/s, a saw stroke.
 		const reach = bestHitPos ? bestDist : eq === "gun" ? 40 : eq === "bat" ? 1.7 : 1.3;
 		this.props?.applyImpulseRay(origin, fwd, reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
@@ -1879,6 +1887,10 @@ export class OfficeEngine {
 			this.gi.setOccluders(this.collectOccluders());
 			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
+		}
+		if (this.readyBy !== null && (!this.gi || this.gi.lit || performance.now() > this.readyBy)) {
+			this.readyBy = null;
+			this.callbacks.onReady();
 		}
 		this.composer.render(dt);
 		if (!this.overviewActive) {

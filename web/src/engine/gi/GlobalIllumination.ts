@@ -278,6 +278,11 @@ export class GlobalIllumination {
 		return { ms, mrays: done / 1e6, texels: this.accum!.width * this.accum!.height };
 	}
 
+	/** True once every room has its first full light. The smooth pass may still run. */
+	get lit(): boolean {
+		return this.dirty === null && (!this.jobs[0] || Boolean(this.jobs[0].fine));
+	}
+
 	get busy(): boolean {
 		return this.jobs.length > 0 || this.dirty !== null || this.coarse.size > 0;
 	}
