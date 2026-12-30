@@ -35,9 +35,9 @@ import { createWeaponMesh } from "./Weapons.ts";
 
 /** Mesh node of each weapon GLB that the rack pegs carry, and the two hold points in that mesh's frame. */
 const RACK_PEG_ANCHOR: Record<WeaponKind, string> = {
-	bat: "WeaponBat_BatWalnut",
+	bat: "WeaponBat_BatAsh",
 	saw: "WeaponSaw_SawSteel",
-	gun: "WeaponGun_GunSlate",
+	gun: "WeaponGun_GunFrame",
 };
 const RACK_PEGS: Record<WeaponKind, Array<[number, number, number]>> = {
 	bat: [
@@ -50,8 +50,8 @@ const RACK_PEGS: Record<WeaponKind, Array<[number, number, number]>> = {
 	],
 	// Under the dust cover, and in the corner between trigger guard and grip.
 	gun: [
-		[0, 0.03, -0.19],
-		[0, 0.03, 0.004],
+		[0, 0, -0.085],
+		[0, 0, -0.004],
 	],
 };
 const RACK_PEG_RADIUS = 0.008;
@@ -2221,17 +2221,17 @@ export function buildArchitecture(
 		if (p.kind === "bat") {
 			wMesh.position.set(-0.28, 0.36, 0);
 			wMesh.rotation.set(Math.PI * 0.42, 0.08, -0.04);
-			wMesh.scale.setScalar(1.38);
+			wMesh.scale.setScalar(1.12);
 		} else if (p.kind === "saw") {
 			wMesh.position.set(-0.28, 0.36, 0);
 			wMesh.rotation.set(0, Math.PI / 2, 0.06);
-			wMesh.scale.setScalar(1.42);
+			wMesh.scale.setScalar(1.2);
 		} else {
 			// The Blender sidearm lies in profile along the board (its barrel is local -Z); the
 			// procedural fallback keeps its authored quarter turn.
 			wMesh.position.set(-0.26, 0.36, 0);
 			wMesh.rotation.set(assets.models.weaponGun ? 0.1 : 0, assets.models.weaponGun ? 0 : Math.PI / 2, 0);
-			wMesh.scale.setScalar(1.95);
+			wMesh.scale.setScalar(1.25);
 		}
 		slot.add(wMesh);
 		weaponRackMeshes.set(p.kind, wMesh);

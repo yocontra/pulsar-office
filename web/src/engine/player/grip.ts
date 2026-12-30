@@ -14,10 +14,10 @@ interface Handle { hy: number; hz: number; r: number; z?: number }
 const HANDLES: Record<Exclude<Grip, "relaxed">, Handle> = {
 	bat: { hy: 0.0158, hz: 0.0158, r: 0.0158, z: -0.090 },
 	saw: { hy: 0.0132, hz: 0.0108, r: 0.009, z: -0.092 },
-	gun: { hy: 0.023, hz: 0.025, r: 0.009, z: -0.089 },
-	support: { hy: 0.036, hz: 0.040, r: 0.03, z: -0.100 },
+	gun: { hy: 0.0162, hz: 0.025, r: 0.009, z: -0.089 },
+	support: { hy: 0.031, hz: 0.040, r: 0.03, z: -0.100 },
 	magazine: { hy: 0.0125, hz: 0.018, r: 0.004, z: -0.092 },
-	slide: { hy: 0.022, hz: 0.022, r: 0.006, z: -0.092 },
+	slide: { hy: 0.0145, hz: 0.0135, r: 0.005, z: -0.092 },
 };
 const PALM = HAND_RIG.palm;
 

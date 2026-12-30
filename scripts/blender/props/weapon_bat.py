@@ -1,6 +1,6 @@
-"""Turned walnut bat: one lathe-turned body, spiral leather wrap, brass pommel cap and collar.
+"""Turned ash bat: one lathe-turned body with a rounded knob and a spiral wrap of worn grip tape.
 
-Frame (Three.js): axis +Y, knob down. The origin is the centre of the leather grip
+Frame (Three.js): axis +Y, knob down. The origin is the centre of the tape grip
 (grip y -0.12..+0.12, pommel end y -0.145, barrel tip y +0.632). All radii are meters.
 """
 import math
@@ -13,7 +13,6 @@ OUTPUT = "weapon-bat.glb"
 
 WOOD_SEG = 40
 WRAP_SEG = 24
-BRASS_SEG = 32
 
 # (y, radius) keys of the turned body above the grip; a monotone spline runs through them.
 TAPER = [
@@ -46,12 +45,13 @@ def body_radius(y):
 
 
 def wood_profile():
-    """(radius, y) from inside the pommel cap, up the handle and taper, over the cupped end."""
+    """(radius, y) from the middle of the knob, up the handle and taper, over the cupped end."""
     pts = [
-        # knob flare (its lower end sits inside the brass cap)
-        (0.0240, -0.1380), (0.0250, -0.1320), (0.0252, -0.1285), (0.0244, -0.1268), (0.0228, -0.1250),
+        # knob: a flat end with a soft edge
+        (0.0, -0.1450), (0.0120, -0.1450), (0.0190, -0.1444), (0.0232, -0.1424), (0.0252, -0.1390), (0.0256, -0.1345),
+        (0.0248, -0.1300), (0.0232, -0.1262),
         (0.0208, -0.1228), (0.0190, -0.1205), (0.0178, -0.1180), (0.0172, -0.1150),
-        # handle under the leather: two rings are enough, nobody sees it
+        # handle under the tape: two rings are enough, nobody sees it
         (0.0170, -0.1000), (0.0170, 0.1000),
     ]
     y = 0.125
@@ -76,7 +76,7 @@ def wood_profile():
 
 
 def spiral_wrap(name, r_base, rib_h, y0, y1, turns, material, seg=WRAP_SEG):
-    """Local helper: leather strip wound in a helix; each turn laps the last with a raised edge."""
+    """Local helper: tape strip wound in a helix; each turn laps the last with a raised edge."""
     ts = (0.0, 0.09, 0.24, 0.70)     # position inside one turn
     fs = (0.0, 0.88, 1.0, 0.36)      # rib height there (lap step, crown, slope down)
     per = len(ts)
@@ -117,55 +117,28 @@ def spiral_wrap(name, r_base, rib_h, y0, y1, turns, material, seg=WRAP_SEG):
 
 
 def build():
-    walnut = mesh.pbr_mat("BatWalnut", "walnut", tint=mesh.srgb(0x58331C), rough=0.34, coat=0.28, normal_strength=0.45, max_size=256)
-    leather = mesh.pbr_mat("BatLeather", "fabric", tint=mesh.srgb(0x1B1E20), rough=0.68, normal_strength=0.42, max_size=256)
-    brass = mesh.pbr_mat("BatBrass", "metal", tint=mesh.srgb(0xC8A452), rough=0.24, metal=1.0, normal_strength=0.24, max_size=256)
+    ash = mesh.pbr_mat("BatAsh", "walnut", tint=mesh.srgb(0xB48A58), rough=0.42, coat=0.2, normal_strength=0.45, max_size=256)
+    tape = mesh.pbr_mat("BatTape", "fabric", tint=mesh.srgb(0x1B1E20), rough=0.68, normal_strength=0.42, max_size=256)
 
-    body = mesh.lathe("BatBody", wood_profile(), walnut, segments=WOOD_SEG, sharp=50.0)
+    body = mesh.lathe("BatBody", wood_profile(), ash, segments=WOOD_SEG, sharp=50.0)
     mesh.finish(body, bevel=0, sharp=50.0)
 
-    # ---- leather grip: helical wrap, a rolled lower edge and a finishing band on top
-    wrap = spiral_wrap("BatWrap", 0.0180, 0.0015, -0.1150, 0.1100, 11, leather)
+    # ---- tape grip: helical wrap, a rolled lower edge and a finishing band on top
+    wrap = spiral_wrap("BatWrap", 0.0180, 0.0015, -0.1150, 0.1100, 11, tape)
     mesh.finish(wrap, bevel=0, sharp=60.0)
     band = mesh.lathe("BatWrapBand", [
         (0.0174, 0.1215), (0.0190, 0.1212), (0.0200, 0.1200), (0.0204, 0.1180),
         (0.0204, 0.1100), (0.0200, 0.1080), (0.0192, 0.1068), (0.0180, 0.1064),
-    ], leather, segments=WRAP_SEG, sharp=60.0)
+    ], tape, segments=WRAP_SEG, sharp=60.0)
     # stitched seam line on the finishing band: one shallow groove
     seam = mesh.lathe("BatWrapSeam", [
         (0.0203, 0.1150), (0.02075, 0.1146), (0.02075, 0.1134), (0.0203, 0.1130),
-    ], leather, segments=WRAP_SEG, sharp=60.0)
+    ], tape, segments=WRAP_SEG, sharp=60.0)
     roll = mesh.lathe("BatWrapRoll", [
         (0.0183, -0.1195), (0.0196, -0.1188), (0.0201, -0.1170), (0.0199, -0.1150), (0.0188, -0.1136),
         (0.0180, -0.1130),
-    ], leather, segments=WRAP_SEG, sharp=60.0)
+    ], tape, segments=WRAP_SEG, sharp=60.0)
     for ob in (band, seam, roll):
         mesh.finish(ob, bevel=0, sharp=60.0)
-
-    # ---- brass pommel cap: turned cup with a stepped base and a centre boss
-    mesh.finish(mesh.lathe("BatPommel", [
-        (0.0000, -0.1436), (0.0052, -0.1436), (0.0060, -0.1430), (0.0074, -0.1430), (0.0082, -0.1444),
-        (0.0180, -0.1450), (0.0218, -0.1447), (0.0248, -0.1435), (0.0266, -0.1414), (0.0272, -0.1388),
-        (0.0272, -0.1350), (0.0267, -0.1343), (0.0267, -0.1333), (0.0272, -0.1326), (0.0276, -0.1312),
-        (0.0274, -0.1296), (0.0266, -0.1283), (0.0256, -0.1277), (0.0246, -0.1276),
-    ], brass, segments=BRASS_SEG, sharp=38.0), bevel=0, sharp=38.0)
-
-    # ---- brass collar band above the grip, engraved with turned grooves
-    def cr(y, proud):
-        return body_radius(y) + proud
-
-    y0, y1 = 0.2760, 0.3040
-    half = [
-        (0.0004, 0.0016), (0.0012, 0.0026),                                     # chamfer
-        (0.0020, 0.0031), (0.0027, 0.0036), (0.0035, 0.0038), (0.0043, 0.0036), (0.0050, 0.0031),  # half-round bead
-        (0.0055, 0.0019), (0.0092, 0.0019),                                     # sunk field
-        (0.0093, 0.0010), (0.0100, 0.0010),                                     # engraved groove
-        (0.0104, 0.0027),                                                       # raised centre band
-    ]
-    steps = half + [(y1 - y0 - dy, p) for dy, p in reversed(half)]
-    prof = [(cr(y0, -0.0004), y0)]
-    prof += [(cr(y0 + dy, p), y0 + dy) for dy, p in steps]
-    prof.append((cr(y1, -0.0004), y1))
-    mesh.finish(mesh.lathe("BatCollar", prof, brass, segments=BRASS_SEG, sharp=50.0), bevel=0, sharp=50.0)
 
     mesh.merge_by_material("WeaponBat")

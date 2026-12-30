@@ -292,7 +292,9 @@ def handle_radius(x, y):
 
 
 def build():
-    steel = mesh.pbr_mat("SawSteel", "metal", tint=mesh.srgb(0xC6CDD0), rough=0.24, metal=1.0, normal_strength=0.28, max_size=256)
+    # The plate is oiled dark steel. The ground band and the filed teeth are bare, so the edge reads against it.
+    edge = mesh.pbr_mat("SawEdge", "metal", tint=mesh.srgb(0xB4B7B8), rough=0.3, metal=1.0, normal_strength=0.12, max_size=256)
+    steel = mesh.pbr_mat("SawSteel", "metal", tint=mesh.srgb(0x55585A), rough=0.3, metal=1.0, normal_strength=0.28, max_size=256)
     walnut = mesh.pbr_mat("SawWalnut", "walnut", tint=mesh.srgb(0x52301A), rough=0.42, coat=0.16, normal_strength=0.42, max_size=256)
     brass = mesh.pbr_mat("SawBrass", "metal", tint=mesh.srgb(0xC9A65A), rough=0.25, metal=1.0, normal_strength=0.24, max_size=256)
 
@@ -306,10 +308,10 @@ def build():
     hang = circle(0.340, 0.0145, 0.0045, 16, clockwise=True)
     carved_slab("SawBlade", [outline, hang], BLADE_T / 2,
                 lambda x, y: 0.00003 if y < root_y(x) + GRIND_H + 0.0004 else 0.00035, steel, steps=1, sharp=25.0)
-    grind_strip("SawGrind", steel)
-    saw_teeth("SawTeeth", steel)
+    grind_strip("SawGrind", edge)
+    saw_teeth("SawTeeth", edge)
 
-    # ---- brass back: strip folded over the back edge, from the handle to ~70 % of the blade
+    # ---- steel back: strip folded over the back edge, from the handle to ~70 % of the blade
     x_a, x_b = -0.166, 0.214
     length = x_b - x_a
     hw, top, bottom, r_top, r_low = 0.0040, 0.0040, -0.0125, 0.0033, 0.0009
@@ -319,7 +321,7 @@ def build():
         for i in range(5):
             a = math.radians(a0 + 90 * i / 4)
             sec.append((ccx + r * math.cos(a), ccy + r * math.sin(a)))
-    back = mesh.prism("SawBack", sec, length, brass, plane="YZ", bevel=0.0011, segments=2)
+    back = mesh.prism("SawBack", sec, length, steel, plane="YZ", bevel=0.0011, segments=2)
     xm = (x_a + x_b) / 2
     mesh.place(back, loc=mesh.T(xm, back_y(xm), 0), rot=(0, math.atan2(BACK_Y0 - BACK_Y1, TOE_X + 0.15), 0))
 

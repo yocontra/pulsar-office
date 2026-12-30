@@ -1,19 +1,24 @@
 import * as THREE from "three";
 
-type Detail = "wood-x" | "wood-y" | "skin" | "steel" | "blued" | "leather" | "cloth";
+type Detail = "wood-x" | "wood-y" | "ash" | "parkerised" | "plate" | "skin" | "steel" | "blued" | "leather" | "cloth";
 interface Surface { color: number; roughness: number; metalness: number; detail?: Detail; clearcoat?: number }
 
 /** Physically plausible surfaces by material name; the GLB keeps its normal maps. */
 const SURFACES: Record<string, Surface> = {
-	GunSlate: { color: 0x646b73, roughness: 0.46, metalness: 1, detail: "blued" },
-	GunChrome: { color: 0xc4c8ca, roughness: 0.26, metalness: 1, detail: "steel" },
+	// Hot blue: iron oxide on steel. Dark, and the reflection does the work.
+	GunSlide: { color: 0x45474b, roughness: 0.34, metalness: 1, detail: "blued" },
+	GunSteel: { color: 0x54565a, roughness: 0.34, metalness: 1, detail: "blued" },
+	// Parkerised: a matte phosphate coat.
+	GunFrame: { color: 0x3f4040, roughness: 0.56, metalness: 0.85, detail: "parkerised" },
+	GunBarrel: { color: 0xa9abac, roughness: 0.3, metalness: 1, detail: "steel" },
 	GunBrass: { color: 0xd8b066, roughness: 0.34, metalness: 1, detail: "steel" },
-	GunWalnut: { color: 0x5c3d2a, roughness: 0.55, metalness: 0, detail: "wood-y", clearcoat: 0.1 },
-	BatWalnut: { color: 0x6e4a30, roughness: 0.5, metalness: 0, detail: "wood-y", clearcoat: 0.25 },
-	BatLeather: { color: 0x43372e, roughness: 0.8, metalness: 0, detail: "leather" },
-	BatBrass: { color: 0xd8b066, roughness: 0.36, metalness: 1, detail: "steel" },
-	SawSteel: { color: 0xc3c7c9, roughness: 0.32, metalness: 1, detail: "steel" },
-	SawBrass: { color: 0xd8b066, roughness: 0.36, metalness: 1, detail: "steel" },
+	GunWalnut: { color: 0x4e3223, roughness: 0.52, metalness: 0, detail: "wood-y", clearcoat: 0.1 },
+	GunSlideDot: { color: 0xcfccb8, roughness: 0.5, metalness: 0 },
+	BatAsh: { color: 0xb08a5e, roughness: 0.46, metalness: 0, detail: "ash", clearcoat: 0.2 },
+	BatTape: { color: 0x2b2826, roughness: 0.84, metalness: 0, detail: "leather" },
+	SawSteel: { color: 0x5d6063, roughness: 0.27, metalness: 1, detail: "plate" },
+	SawEdge: { color: 0xc3c6c7, roughness: 0.26, metalness: 1, detail: "steel" },
+	SawBrass: { color: 0xb8924f, roughness: 0.42, metalness: 1, detail: "steel" },
 	SawWalnut: { color: 0x65432c, roughness: 0.52, metalness: 0, detail: "wood-x", clearcoat: 0.15 },
 	FPArmSuit: { color: 0x3a4148, roughness: 0.88, metalness: 0, detail: "cloth" },
 	FPArmSuitDark: { color: 0x2b3036, roughness: 0.9, metalness: 0 },
@@ -36,16 +41,34 @@ const WOOD = (p: string): string => /* glsl */ `
 	float pore = smoothstep(0.62, 0.9, dNoise(wp * vec3(900.0, 34.0, 900.0)));
 	diffuseColor.rgb *= mix(0.72, 1.14, ring * 0.45 + 0.55 * dNoise(wp * vec3(60.0, 3.0, 60.0))) * (1.0 - 0.42 * pore);
 	dRough = 0.16 * pore - 0.05 * ring;`;
+/** `worn` is 1 on edges that are rubbed bare. A bevel under a millimetre turns 90 degrees, so its curvature stands out. */
+const WEAR = (amount: string, finish: string): string => /* glsl */ `
+	float turn = length(fwidth(vNormal)) / max(length(fwidth(vViewPosition)), 1e-5);
+	float worn = smoothstep(220.0, 800.0, turn) * smoothstep(0.3, 0.68, dNoise(vObj * 95.0) * 0.7 + dNoise(vObj * 420.0) * 0.3) * ${amount};
+	${finish}
+	diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.42, 0.41), worn);`;
 const BODY: Record<Detail, string> = {
 	"wood-y": WOOD("vObj"),
 	"wood-x": WOOD("vObj.yxz"),
 	leather: `float g = dNoise(vObj * 1400.0); diffuseColor.rgb *= 0.7 + 0.5 * dNoise(vObj * 60.0) * g; dRough = 0.12 - 0.3 * smoothstep(0.55, 0.9, dNoise(vObj * 34.0));`,
 	cloth: `diffuseColor.rgb *= 0.86 + 0.2 * dNoise(vObj * vec3(1500.0, 1500.0, 240.0)) + 0.08 * dNoise(vObj * 45.0);`,
-	// Blued slide: one even finish. Bare metal shows only where the surface turns sharply.
-	blued: `float turn = length(fwidth(vNormal)) / max(length(fwidth(vViewPosition)), 1e-5);
-		float worn = smoothstep(260.0, 900.0, turn) * smoothstep(0.35, 0.75, dNoise(vObj * 90.0)) * 0.55;
-		diffuseColor.rgb = mix(diffuseColor.rgb * (0.97 + 0.06 * dNoise(vObj * 2400.0)), vec3(0.62, 0.62, 0.61), worn);
-		dRough = (dNoise(vObj * 30.0) - 0.5) * 0.05 - 0.1 * worn;`,
+	// Bare metal shows where the surface turns sharply and hands or a holster rub it.
+	blued: WEAR("0.75", `dRough = (dNoise(vObj * 34.0) - 0.5) * 0.16 + (dNoise(vObj * 210.0) - 0.5) * 0.07 - 0.08 * worn;
+		diffuseColor.rgb *= mix(0.86, 1.1, dNoise(vObj * 52.0));`),
+	parkerised: WEAR("0.5", `dRough = (dNoise(vObj * 1900.0) - 0.5) * 0.16 + (dNoise(vObj * 40.0) - 0.5) * 0.12 - 0.2 * worn;
+		diffuseColor.rgb *= 0.84 + 0.3 * dNoise(vObj * 1500.0);`),
+	// Saw plate: lines of the grinder along the blade, a grey bloom of old oil, bright scratches from the cut.
+	plate: `float line = dNoise(vObj * vec3(22.0, 2600.0, 900.0)), bloom = dNoise(vObj * vec3(24.0, 60.0, 24.0)) * 0.6 + dNoise(vObj * 150.0) * 0.4;
+		float cut = smoothstep(0.8, 0.95, dNoise(vObj * vec3(9.0, 1500.0, 9.0)));
+		diffuseColor.rgb = mix(diffuseColor.rgb * mix(0.72, 1.12, bloom) * (0.94 + 0.12 * line), vec3(0.4), cut * 0.35);
+		dRough = (line - 0.5) * 0.1 + (bloom - 0.5) * 0.24;`,
+	// Ash: pale, straight, with dark open pores in bands along the length. Dents and dirt on the barrel.
+	ash: `vec3 wp = vObj; float warp = dNoise(wp * vec3(26.0, 3.0, 26.0)) * 1.6;
+		float ring = 0.5 + 0.5 * sin((wp.x + wp.z * 0.35) * 1000.0 + warp * 5.0); ring = pow(ring, 3.0);
+		float pore = smoothstep(0.5, 0.85, dNoise(wp * vec3(1300.0, 26.0, 1300.0))) * ring;
+		float dirt = smoothstep(0.52, 0.8, dNoise(wp * vec3(40.0, 14.0, 40.0))) * smoothstep(0.25, 0.5, wp.y);
+		diffuseColor.rgb *= mix(1.04, 0.78, ring * 0.75) * (1.0 - 0.45 * pore) * (1.0 - 0.3 * dirt) * (0.9 + 0.2 * dNoise(wp * vec3(80.0, 2.0, 80.0)));
+		dRough = 0.18 * pore + 0.14 * dirt;`,
 	// Handled steel: fine machining lines, and grease marks where the light catches.
 	steel: `float s = dNoise(vObj * 1800.0); float grease = dNoise(vObj * 46.0) * 0.6 + dNoise(vObj * 130.0) * 0.4;
 		diffuseColor.rgb *= 0.96 + 0.05 * s; dRough = (s - 0.5) * 0.05 + (grease - 0.5) * 0.09;`,
@@ -66,7 +89,7 @@ export function applySurfaces(root: THREE.Object3D): void {
 		// The baked colour maps repeat the base colour, which darkened every metal twice.
 		mat.map = null;
 		// The baked roughness has mirror-like patches; on an even finish they read as dark smudges.
-		if (s.detail === "blued" || s.detail === "steel") mat.roughnessMap = mat.metalnessMap = null;
+		if (s.metalness > 0.5) mat.roughnessMap = mat.metalnessMap = null;
 		mat.roughness = s.roughness;
 		mat.metalness = s.metalness;
 		if (s.detail === "cloth" && mat.isMeshPhysicalMaterial) { mat.sheen = 0.25; mat.sheenColor.setHex(0x6a737c); }

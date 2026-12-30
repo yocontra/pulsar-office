@@ -3,6 +3,8 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
+import type { GiPanel } from "./gi/GiScene.ts";
+import { BrokenLamps } from "./player/BrokenLamps.ts";
 import { EffectPools } from "./player/Effects.ts";
 import { HandRig, loadHands } from "./player/Hands.ts";
 import { clamp, smooth01, Spring } from "./player/math.ts";
@@ -24,7 +26,7 @@ const GLB_FRAME_OFFSET: Record<WeaponKind, [number, number, number]> = {
 };
 
 /** End of the barrel in weapon space, and the point between the hands that the view model turns about. */
-const MUZZLE = new THREE.Vector3(0, 0.047, -0.252);
+const MUZZLE = new THREE.Vector3(0, 0.0275, -0.113);
 const PIVOT = new THREE.Vector3(0.12, -0.26, -0.38);
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -94,40 +96,22 @@ export function createSawMesh(): THREE.Group {
 	return g;
 }
 
-/** Build a matte-slate retro-futuristic sidearm with walnut grips and brass barrel collar. */
+/** Stand-in for the pistol file, in the same frame and size: slide, frame, grip, barrel. */
 export function createGunMesh(): THREE.Group {
 	const g = new THREE.Group();
 	g.name = "WeaponGun";
-	const slateMat = new THREE.MeshStandardMaterial({ color: 0x262c30, roughness: 0.34, metalness: 0.86 });
-	const chromeMat = new THREE.MeshStandardMaterial({ color: 0xbfc7ca, roughness: 0.22, metalness: 0.94 });
-	const brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a65a, roughness: 0.26, metalness: 0.92 });
-	const walnutMat = new THREE.MeshStandardMaterial({ color: 0x4f2d18, roughness: 0.50, metalness: 0.04 });
-	const sightMat = new THREE.MeshStandardMaterial({ color: 0x5ef2c2, emissive: 0x5ef2c2, emissiveIntensity: 2.2, roughness: 0.2 });
-
-	const slide = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.052, 0.25), slateMat);
-	slide.position.set(0, 0.04, -0.04);
-	g.add(slide);
-	const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.11, 16), chromeMat);
-	barrel.rotation.x = Math.PI / 2;
-	barrel.position.set(0, 0.046, -0.195);
-	g.add(barrel);
-	const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.022, 16), brassMat);
-	collar.rotation.x = Math.PI / 2;
-	collar.position.set(0, 0.046, -0.165);
-	g.add(collar);
-	const gripCore = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.145, 0.056), slateMat);
-	gripCore.position.set(0, -0.062, 0.058);
-	gripCore.rotation.x = 0.24;
-	g.add(gripCore);
-	for (const sx of [-0.0185, 0.0185]) {
-		const panel = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.116, 0.042), walnutMat);
-		panel.position.set(sx, -0.062, 0.058);
-		panel.rotation.x = 0.24;
-		g.add(panel);
-	}
-	const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.008, 0.008), sightMat);
-	frontSight.position.set(0, 0.07, -0.155);
-	g.add(frontSight);
+	const add = (name: string, geo: THREE.BufferGeometry, x: number, y: number, z: number, tilt = 0) => {
+		const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ name }));
+		m.position.set(x, y, z);
+		m.rotation.x = tilt;
+		g.add(m);
+	};
+	add("GunSlide", new RoundedBoxGeometry(0.026, 0.0275, 0.194, 2, 0.003), 0, 0.026, -0.013);
+	add("GunBarrel", new THREE.CylinderGeometry(0.0066, 0.0066, 0.09, 20).rotateX(Math.PI / 2), 0, 0.0275, -0.0656);
+	add("GunFrame", new RoundedBoxGeometry(0.0226, 0.018, 0.188, 2, 0.002), 0, 0.004, -0.009);
+	add("GunFrame", new RoundedBoxGeometry(0.0226, 0.09, 0.05, 2, 0.004), 0, -0.048, 0.049, 0.24);
+	for (const x of [-0.0135, 0.0135]) add("GunWalnut", new RoundedBoxGeometry(0.005, 0.078, 0.042, 2, 0.002), x, -0.048, 0.049, 0.24);
+	applySurfaces(g);
 	return g;
 }
 
@@ -154,8 +138,8 @@ const v3 = (a: V3): THREE.Vector3 => new THREE.Vector3(...a);
 
 /** A pose of the weapon in view space: metres, Euler radians. */
 interface ViewPose { pos: V3; rot: V3 }
-const GUN_REST: ViewPose = { pos: [0.158, -0.200, -0.53], rot: [0.015, 0.055, -0.02] };
-const GUN_ADS: ViewPose = { pos: [0, -0.0835, -0.57], rot: [0, 0, 0] };
+const GUN_REST: ViewPose = { pos: [0.135, -0.158, -0.455], rot: [0.015, 0.055, -0.02] };
+const GUN_ADS: ViewPose = { pos: [0, -0.0535, -0.47], rot: [0, 0, 0] };
 const GUN_SPRINT: ViewPose = { pos: [0.12, -0.25, -0.44], rot: [-0.42, 0.72, 0.28] };
 const GUN_WALL: ViewPose = { pos: [0.14, -0.245, -0.40], rot: [0.72, 0.22, 0.05] };
 /** High and close to the eyes, tipped so that the magazine well faces the free hand. */
@@ -185,7 +169,10 @@ const SAW_DRAWN = 0.72;
 /** From the handle to the part of the barrel that hits, in view metres. */
 const SWEET_SPOT = 0.47;
 /** Taking a weapon from the wall: reach, close the hand, pull. Seconds. */
-const TAKE = { reach: 0.15, grip: 0.2, end: 0.39 };
+const TAKE = { reach: 0.3, grip: 0.35, end: 0.6 };
+/** A hand goes about this far from the eyes; the body steps in for the rest. */
+const ARM_REACH = 0.58;
+const MAX_STEP = 1.35;
 
 const VIEW_SCALE: Record<WeaponKind, number> = { bat: 0.86, saw: 0.94, gun: 1 };
 /** Handle centre and direction in weapon space, for the hands. */
@@ -197,89 +184,30 @@ const ELBOW_L = v3([-0.27, -0.47, 0.0]);
 
 /** Reload timeline as shares of its duration: magazine out, new one in, slide pulled and released. */
 const RELOAD = { out: 0.1, clear: 0.2, fetch: 0.16, entry: 0.46, seated: 0.56, reach: 0.72, pulled: 0.79, release: 0.82, home: 0.95 };
-const MAG_TRAVEL = 0.125;
+const MAG_TRAVEL = 0.1;
 const EJECT_AT = 0.022;
-const SLIDE_TRAVEL = 0.042;
+const SLIDE_TRAVEL = 0.040;
 /** Rendered frames, not time: a flash is one bright frame and one dying frame at any frame rate. */
 const FLASH_FRAMES = 2;
 
-/**
- * The gun file has one mesh per material. Cut the parts of the slide out of those meshes, by connected
- * piece, so that the slide can move on the frame.
- */
-function splitSlide(model: THREE.Object3D, disposables: Array<{ dispose(): void }>): THREE.Group {
-	const slide = new THREE.Group();
-	const meshes: THREE.Mesh[] = [];
-	model.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
-	for (const mesh of meshes) {
-		if (!/Slate|Sight|Chrome/.test(mesh.name + ((mesh.material as THREE.Material).name ?? ""))) continue;
-		const geo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
-		const pos = geo.getAttribute("position"), tris = pos.count / 3;
-		const parent = new Map<string, string>();
-		const find = (k: string): string => {
-			let r = k;
-			while (parent.get(r) !== r) r = parent.get(r)!;
-			while (parent.get(k) !== r) { const n = parent.get(k)!; parent.set(k, r); k = n; }
-			return r;
-		};
-		const key = (i: number): string => {
-			const k = `${Math.round(pos.getX(i) * 4e3)},${Math.round(pos.getY(i) * 4e3)},${Math.round(pos.getZ(i) * 4e3)}`;
-			if (!parent.has(k)) parent.set(k, k);
-			return k;
-		};
-		for (let t = 0; t < tris; t++) {
-			const a = find(key(t * 3));
-			parent.set(find(key(t * 3 + 1)), a);
-			parent.set(find(key(t * 3 + 2)), find(a));
-		}
-		const low = new Map<string, number>(), front = new Map<string, number>();
-		for (let i = 0; i < pos.count; i++) {
-			const r = find(key(i));
-			low.set(r, Math.min(low.get(r) ?? 9, pos.getY(i)));
-			front.set(r, Math.min(front.get(r) ?? 9, pos.getZ(i)));
-		}
-		const pick = (moving: boolean): THREE.BufferGeometry | null => {
-			const ids: number[] = [];
-			// A piece belongs to the slide when all of it is above the frame rails. The barrel is too, but it
-			// reaches past the slide's front end and stays with the frame.
-			for (let t = 0; t < tris; t++) {
-				const k = find(key(t * 3));
-				if ((low.get(k)! > SLIDE_FLOOR && front.get(k)! > -0.17) === moving) ids.push(t);
-			}
-			if (!ids.length) return null;
-			const out = new THREE.BufferGeometry();
-			for (const name of Object.keys(geo.attributes)) {
-				const at = geo.getAttribute(name), arr = new Float32Array(ids.length * 3 * at.itemSize);
-				let w = 0;
-				for (const t of ids) for (let v = 0; v < 3; v++) for (let c = 0; c < at.itemSize; c++) arr[w++] = at.getComponent(t * 3 + v, c);
-				out.setAttribute(name, new THREE.BufferAttribute(arr, at.itemSize));
-			}
-			disposables.push(out);
-			return out;
-		};
-		const moving = pick(true), fixed = pick(false);
-		geo.dispose();
-		if (!moving) continue;
-		const part = new THREE.Mesh(moving, mesh.material);
-		part.frustumCulled = false;
-		slide.add(part);
-		if (fixed) mesh.geometry = fixed;
-		else mesh.visible = false;
-	}
+/** The parts that move with the slide have their own materials, with names that start with "GunSlide". */
+function splitSlide(model: THREE.Object3D): THREE.Group {
+	const slide = new THREE.Group(), parts: THREE.Object3D[] = [];
+	model.traverse((o) => { if ((o as THREE.Mesh).isMesh && ((o as THREE.Mesh).material as THREE.Material).name.startsWith("GunSlide")) parts.push(o); });
+	slide.add(...parts);
 	return slide;
 }
-const SLIDE_FLOOR = 0.02;
 
-/** A single-stack magazine: pressed steel box, brass floor plate, one round at the feed lips. */
+/** A single-stack magazine: pressed steel box, flat floor plate, one round at the feed lips. */
 function createMagazine(): THREE.Group {
-	const g = new THREE.Group(), steel = new THREE.MeshStandardMaterial({ name: "GunChrome" }), brass = new THREE.MeshStandardMaterial({ name: "GunBrass" });
-	const body = new THREE.Mesh(new RoundedBoxGeometry(0.0215, 0.104, 0.034, 2, 0.003), steel);
-	const floor = new THREE.Mesh(new RoundedBoxGeometry(0.027, 0.0075, 0.041, 2, 0.002), brass);
-	floor.position.y = -0.0555;
+	const g = new THREE.Group(), steel = new THREE.MeshStandardMaterial({ name: "GunSteel" }), brass = new THREE.MeshStandardMaterial({ name: "GunBrass" });
+	const body = new THREE.Mesh(new RoundedBoxGeometry(0.0185, 0.084, 0.034, 2, 0.003), steel);
+	const floor = new THREE.Mesh(new RoundedBoxGeometry(0.0216, 0.005, 0.042, 2, 0.0012), steel);
+	floor.position.y = -0.0440;
 	const round = new THREE.Mesh(new THREE.CapsuleGeometry(0.0046, 0.018, 4, 10).rotateX(Math.PI / 2), brass);
-	round.position.set(0, 0.0535, -0.002);
+	round.position.set(0, 0.0435, -0.002);
 	// Witness holes show the brass inside.
-	const slot = new THREE.Mesh(new THREE.BoxGeometry(0.0218, 0.062, 0.0032), brass);
+	const slot = new THREE.Mesh(new THREE.BoxGeometry(0.0188, 0.050, 0.0028), brass);
 	slot.position.set(0, -0.004, 0.006);
 	g.add(body, floor, round, slot);
 	g.visible = false;
@@ -306,6 +234,7 @@ export class WeaponSystem {
 	private leftArm: HandRig | null = null;
 	private rightArm: HandRig | null = null;
 	private readonly fx = new EffectPools();
+	readonly lamps = new BrokenLamps();
 	private readonly muzzleLight = new THREE.PointLight(0xffc58a, 0, 2.2, 1.6);
 	private readonly flash: THREE.Mesh;
 	private readonly flashMat: THREE.ShaderMaterial;
@@ -335,6 +264,8 @@ export class WeaponSystem {
 	private readonly targetAt = new THREE.Vector3();
 	private lungeTo = 0;
 	private takeTime = -1;
+	private takeStep = 0;
+	private takeScale = 1;
 	private readonly rackPose = new THREE.Matrix4();
 	private readonly takePos = new THREE.Vector3();
 	private readonly takeQuat = new THREE.Quaternion();
@@ -411,6 +342,7 @@ export class WeaponSystem {
 			if (m.isMesh) this.disposables.push(m.geometry);
 		});
 		this.viewRoot.add(this.magazine);
+		this.fx.group.add(this.lamps.group);
 		this.scene.add(this.fx.group);
 
 		// Procedural weapons first until GLBs finish loading
@@ -454,7 +386,7 @@ export class WeaponSystem {
 		this.tracer = new THREE.Mesh(tracerGeo, tracerMat);
 		this.tracer.visible = false;
 		this.fx.group.add(this.tracer);
-		this.disposables.push(flashGeo, this.flashMat, tracerGeo, tracerMat, this.fx);
+		this.disposables.push(flashGeo, this.flashMat, tracerGeo, tracerMat, this.fx, this.lamps);
 		for (const k of WEAPON_KINDS) this.mountViewModel(k, this.models[k]);
 	}
 
@@ -466,7 +398,7 @@ export class WeaponSystem {
 		model.scale.setScalar(VIEW_SCALE[kind]);
 		model.visible = this.equipped === kind;
 		if (kind === "gun") {
-			this.slide = splitSlide(model, this.disposables);
+			this.slide = splitSlide(model);
 			// Slide parts keep the frame of the meshes they came from (the GLB root has no offset for the gun).
 			model.add(this.slide, this.flash, this.muzzleLight);
 			this.flash.position.copy(MUZZLE);
@@ -578,6 +510,7 @@ export class WeaponSystem {
 		if (far > 3.8 || at.dot(this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion)) < far * 0.6) return;
 		this.rackPose.copy(onWall.matrixWorld);
 		this.takeTime = 0;
+		this.takeStep = clamp(far - ARM_REACH - 0.08, 0, MAX_STEP);
 		this.equipProgress = 1;
 	}
 
@@ -708,12 +641,22 @@ export class WeaponSystem {
 		if (this.sinceContact < 0.05 && this.equipped !== "gun" && !this.struck) this.stopOnTarget();
 	}
 
+	/** A shot met a ceiling lamp: the lens bursts where the ray crossed it. */
+	breakLamp(lamp: GiPanel, from: THREE.Vector3, dir: THREE.Vector3): void {
+		const at = new THREE.Vector3().copy(from).addScaledVector(dir, (lamp.y - from.y) / dir.y);
+		this.lamps.break(lamp, at);
+		at.y -= 0.03;
+		this.fx.sparks(at, 14, 2.4, this.va.set(0, -0.6, 0));
+		// Phosphor from the tube: a fine white powder that sinks.
+		for (let i = 0; i < 5; i++) this.fx.puff(at, this.va.set((Math.random() - 0.5) * 0.7, -0.35 - Math.random() * 0.5, (Math.random() - 0.5) * 0.7), 0.05, 0.4, 1.3 + Math.random() * 0.7, 0.2, 0xe8e8e2);
+	}
+
 	spawnSeveranceBurst(worldPos: THREE.Vector3): void {
 		this.fx.sparks(worldPos, 16, 3);
 	}
 
 	private ejectShell(): void {
-		const start = this.viewToWorld(new THREE.Vector3(0.02, 0.05, 0));
+		const start = this.viewToWorld(new THREE.Vector3(0.016, 0.034, -0.016));
 		const right = this.vb.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
 		const up = this.vc.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
 		const back = this.vd.set(0, 0, 1).applyQuaternion(this.camera.quaternion);
@@ -891,10 +834,12 @@ export class WeaponSystem {
 			const u = 1 - this.equipProgress, drop = u * u * (1 + 0.5 * u);
 			this.pos.y -= drop * 0.3;
 			this.quat.premultiply(this.qa.setFromAxisAngle(this.va.set(1, 0, 0), -drop * 0.7));
+			this.takeScale = VIEW_SCALE[eq];
 			if (this.takeTime >= 0) this.poseTake(eq, dt);
 			const model = this.models[eq];
+			model.scale.setScalar(this.takeScale);
 			model.quaternion.copy(this.quat);
-			if (eq === "bat") model.position.copy(this.pos).sub(this.va.set(0, BAT_HANDLE_Y * VIEW_SCALE.bat, 0).applyQuaternion(this.quat));
+			if (eq === "bat") model.position.copy(this.pos).sub(this.va.set(0, BAT_HANDLE_Y * this.takeScale, 0).applyQuaternion(this.quat));
 			else model.position.copy(this.pos);
 		}
 		this.poseArms(eq, ads, sprint);
@@ -914,16 +859,17 @@ export class WeaponSystem {
 		if (!this.ejected && this.sinceShot >= EJECT_AT) { this.ejected = true; this.ejectShell(); }
 		this.updateFlash(dt);
 		this.fx.update(dt);
+		this.lamps.update(dt);
 	}
 
 	/** The body goes with a stroke that has a target, and towards the rack. */
 	private leanIn(p: number, meets: number, dt: number): void {
 		const m = playerMotion;
 		let want = 0;
-		if (this.takeTime >= 0) want = clamp(this.takeTime / TAKE.reach, 0, 1) * (this.takeTime < TAKE.grip ? 0.5 : 0) * m.comfort;
+		if (this.takeTime >= 0) want = this.takeTime < TAKE.grip ? smooth01(this.takeTime / (TAKE.reach * 0.92)) * this.takeStep * m.comfort : 0;
 		else if (this.target && p > 0) want = p <= meets ? this.lungeTo * smooth01(p / meets) : p < 0.62 ? this.lungeTo : 0;
 		want = Math.min(want, Math.max(0, m.wallDistance + m.lunge - 0.3));
-		m.lunge += (want - m.lunge) * (1 - Math.exp(-(want > m.lunge ? 34 : 9) * dt));
+		m.lunge += (want - m.lunge) * (1 - Math.exp(-(want > m.lunge ? 34 : this.takeTime >= 0 ? 6 : 9) * dt));
 		if (m.lunge < 0.0005) m.lunge = 0;
 	}
 
@@ -942,12 +888,14 @@ export class WeaponSystem {
 		this.rackPose.decompose(pos, q, scale);
 		this.inHands(pos, pos);
 		q.premultiply(this.qb.copy(this.camera.quaternion).multiply(this.viewRoot.quaternion).invert());
-		// The rack shows the weapons larger than life. Nearer and at true size gives the same picture, within reach of an arm.
-		pos.multiplyScalar(VIEW_SCALE[eq] / scale.x);
-		if (eq === "bat") pos.add(this.va.set(0, BAT_HANDLE_Y * VIEW_SCALE.bat, 0).applyQuaternion(q));
+		// What is still out of reach is drawn nearer and smaller, which gives the same picture. It grows to its size on the way back.
+		const near = Math.min(VIEW_SCALE[eq] / scale.x, ARM_REACH / pos.length()), size = scale.x * near;
+		pos.multiplyScalar(near);
+		if (eq === "bat") pos.add(this.va.set(0, BAT_HANDLE_Y * size, 0).applyQuaternion(q));
 		// Off the peg first, then home.
 		pos.y += 0.035 * smooth01((t - TAKE.reach) / 0.07);
 		const u = smooth01((t - TAKE.grip) / (TAKE.end - TAKE.grip));
+		this.takeScale = size + (VIEW_SCALE[eq] - size) * u;
 		this.pos.lerpVectors(pos, this.va.copy(this.pos), u);
 		this.quat.copy(q.slerp(this.qb.copy(this.quat), u));
 	}
@@ -1141,7 +1089,7 @@ export class WeaponSystem {
 			const h = eq === "gun" ? GUN_HANDLE : SAW_HANDLE;
 			up.copy(h.up).applyQuaternion(q);
 			fwd.copy(h.forward).applyQuaternion(q);
-			at.copy(h.at).multiplyScalar(VIEW_SCALE[eq]).applyQuaternion(q).add(this.pos);
+			at.copy(h.at).multiplyScalar(this.takeScale).applyQuaternion(q).add(this.pos);
 			// On the wall the weapon lies across the view: the hand comes from the body and turns with the pull.
 			if (this.takeTime >= 0) fwd.lerp(this.vd.copy(at).sub(ELBOW_R).normalize(), 1 - smooth01((this.takeTime - TAKE.grip) / (TAKE.end - TAKE.grip)));
 			R.hold(eq, at, up, fwd, ELBOW_R, this.reachFor(at));
@@ -1215,7 +1163,7 @@ export class WeaponSystem {
 			return;
 		}
 		// Seated centre of the magazine in the grip, and the direction in which it leaves.
-		const seat = gun(0, h.at.y - 0.022, h.at.z + 0.0055, this.magSeat), axis = this.magAxis.copy(h.up).applyQuaternion(q);
+		const seat = gun(0, h.at.y - 0.006, h.at.z + 0.0015, this.magSeat), axis = this.magAxis.copy(h.up).applyQuaternion(q);
 		if (r >= RELOAD.out && r < RELOAD.entry - 0.06) {
 			// The old one slides out of the well, then falls free.
 			const t = (r - RELOAD.out) * this.reloadDuration, out = Math.min(MAG_TRAVEL, 0.35 * t + 4.9 * t * t);
@@ -1238,19 +1186,19 @@ export class WeaponSystem {
 				mag.quaternion.copy(q);
 				mag.visible = push < 0.98;
 			}
-			at.copy(this.magPos).addScaledVector(axis, -0.042);
+			at.copy(this.magPos).addScaledVector(axis, -0.032);
 			L.hold("magazine", at, up, fwd, ELBOW_L);
 		} else {
 			// Over the top of the slide, pull, let go, and back to the grip.
 			const reach = smooth01((r - RELOAD.seated - 0.04) / (RELOAD.reach - RELOAD.seated - 0.04)), home = smooth01((r - RELOAD.release - 0.015) / (RELOAD.home - RELOAD.release - 0.015));
-			const top = gun(0, 0.0445, 0.046 + this.slide.position.z, this.vd);
+			const top = gun(0, 0.0265, 0.056 + this.slide.position.z, this.vd);
 			if (r > RELOAD.release) top.addScaledVector(axis, 0.03 * smooth01((r - RELOAD.release) / 0.03));
 			if (home > 0.45) {
 				at.lerpVectors(top, onGrip.clone(), home);
 				L.hold("support", at, up, fwd, ELBOW_L);
 				return;
 			}
-			this.magPos.copy(seat).addScaledVector(axis, -0.042).x -= 0.05 * Math.sin(reach * Math.PI);
+			this.magPos.copy(seat).addScaledVector(axis, -0.032).x -= 0.05 * Math.sin(reach * Math.PI);
 			const grip = onGrip.clone();
 			at.lerpVectors(this.magPos, top, reach).lerp(grip, home);
 			up.lerp(this.magPos.set(0, 0, 1).applyQuaternion(q), reach).normalize();
@@ -1281,9 +1229,11 @@ export class WeaponSystem {
 		for (const k of WEAPON_KINDS) this.models[k].visible = true;
 		this.flash.visible = this.magazine.visible = true;
 		this.fx.setAllVisible(true);
+		this.lamps.setAllVisible(true);
 		renderer.compile(scene, camera);
 		renderer.compile(this.viewScene, this.viewCamera);
 		this.fx.setAllVisible(false);
+		this.lamps.setAllVisible(false);
 		this.flash.visible = this.magazine.visible = false;
 		WEAPON_KINDS.forEach((k, i) => { this.models[k].visible = vis[i]!; });
 	}
