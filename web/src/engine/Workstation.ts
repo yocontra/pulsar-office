@@ -42,7 +42,9 @@ export interface WorkstationSystem {
 	desks: Map<string, DeskInstance>;
 	setTranscriptLines(agentId: string, lines: string[]): void;
 	setHoveredDesk(deskKey: string | null): void;
-	syncChairYaws(yawsByDeskKey: Map<string, number>): void;
+	/** Chairs that are not in their home pose. */
+	syncChairs(poses: Map<string, { x: number; z: number; yaw: number }>): void;
+	chairAt(deskKey: string): { x: number; z: number } | null;
 	/** Move the terminal of a desk (props/PropPhysics.ts drives this after a hit). */
 	setTerminalPose(deskKey: string, pose: THREE.Matrix4): void;
 	update(
@@ -660,7 +662,7 @@ export function buildWorkstations(
 		}
 	}
 
-	// 2. Instance office-chair.glb across all desks (dynamic swivel updates via syncChairYaws)
+	// 2. Instance office-chair.glb across all desks (dynamic swivel updates via syncChairs)
 	const chairInstParts: Array<{ mesh: THREE.InstancedMesh; localMatrix: THREE.Matrix4 }> = [];
 	if (assets.models.officeChair && totalDesks > 0) {
 		for (const part of extractGlbParts(assets.models.officeChair.scene)) {
@@ -905,14 +907,18 @@ export function buildWorkstations(
 		hoveredDeskKey = deskKey;
 	};
 
-	const syncChairYaws = (yawsByDeskKey: Map<string, number>) => {
+	const chairAt = (key: string) => desks.get(key)?.chairGroup.position ?? null;
+	const syncChairs = (poses: Map<string, { x: number; z: number; yaw: number }>) => {
 		let dirty = false;
 		for (const di of desks.values()) {
-			const target = yawsByDeskKey.get(di.slot.key) ?? di.slot.facingYaw;
-			if (Math.abs(target - di.lastChairYaw) <= 1e-4) continue;
+			const pose = poses.get(di.slot.key), target = pose?.yaw ?? di.slot.facingYaw;
+			const x = pose?.x ?? di.slot.seatPos.x, z = pose?.z ?? di.slot.seatPos.z, at = di.chairGroup.position;
+			if (Math.abs(target - di.lastChairYaw) <= 1e-4 && Math.abs(x - at.x) + Math.abs(z - at.z) <= 1e-4) continue;
+			at.x = x;
+			at.z = z;
 			di.lastChairYaw = target;
 			di.chairGroup.rotation.y = target;
-			tmpPos.set(di.slot.seatPos.x, 0, di.slot.seatPos.z);
+			tmpPos.set(x, 0, z);
 			tmpQuat.setFromAxisAngle(yAxis, target);
 			tmpBaseMat.compose(tmpPos, tmpQuat, tmpScale);
 			for (const p of chairInstParts) {
@@ -1048,6 +1054,6 @@ export function buildWorkstations(
 		for (const d of disposables) d.dispose();
 	};
 
-	return { group, desks, setTranscriptLines, setHoveredDesk, syncChairYaws,
+	return { group, desks, setTranscriptLines, setHoveredDesk, syncChairs, chairAt,
 		setTerminalPose, update, dispose };
 }

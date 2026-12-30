@@ -204,7 +204,6 @@ export class OfficeEngine {
 	private readonly container: HTMLElement;
 	private readonly callbacks: EngineCallbacks;
 	private resizeObserver: ResizeObserver;
-	private hitStopTimer = 0;
 	private bossDeskArrivedAt = new Map<string, number>();
 	private coffeeBanterTimer = 6;
 	private coffeeBanterIdx = 0;
@@ -1436,9 +1435,6 @@ export class OfficeEngine {
 			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 3 : 2) : 0.8, 1.2);
 			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy, hitZone);
 			if (res) {
-				if (heavy || bestHeadshot || res.ko) {
-					this.hitStopTimer = res.ko ? 0.055 : heavy ? 0.048 : 0.036;
-				}
 				if (eq === "bat" || res.knockedDown || res.ko) {
 					this.props?.scatterPages(bestHitPos, heavy ? 7 : eq === "bat" ? 5 : 3);
 					this.player.addCameraKick(heavy ? 0.055 : 0.036, (Math.random() - 0.5) * (heavy ? 0.06 : 0.04));
@@ -1636,7 +1632,7 @@ export class OfficeEngine {
 		}
 		// Office chair: seat, and the five-star base close to the carpet.
 		for (const d of near(this.layout?.desksByKey.values() ?? [], (s) => s.seatPos, 9, 5)) {
-			const { x, z } = d.seatPos;
+			const { x, z } = this.workstations?.chairAt(d.key) ?? d.seatPos;
 			out.push([x, 0.46, z, 0.23, 0.04, 0.23], [x, 0.07, z, 0.2, 0.03, 0.2]);
 		}
 		// Meeting chairs, and the round tables of the coffee room: top and foot plate.
@@ -1759,12 +1755,8 @@ export class OfficeEngine {
 		}
 		const fullDt = Math.min(0.05, Math.max(0.001, rawDt));
 		const elapsed = this.timer.getElapsed();
-		let simDt = fullDt;
-		if (this.hitStopTimer > 0) {
-			this.hitStopTimer = Math.max(0, this.hitStopTimer - fullDt);
-			simDt = fullDt * 0.12;
-		}
-		const dt = simDt;
+		// Only the weapon stops on contact (Weapons.weaponHold). The struck person and the room go on.
+		const dt = fullDt;
 
 		if (rawDt > 0.0001) {
 			const instMs = rawDt * 1000;
@@ -1774,7 +1766,6 @@ export class OfficeEngine {
 
 		if (this.layout) {
 			if (!this.overviewActive) {
-				// Hit-stop belongs to the weapon and the target. Look and movement never freeze.
 				this.player.update(fullDt, this.layout);
 				const isAimingGun = this.weapons.isAiming() && this.weapons.getEquipped() === "gun";
 				const targetFov = isAimingGun ? 50 : this.player.isSprinting ? 66 : 62;
@@ -1853,7 +1844,7 @@ export class OfficeEngine {
 				(pos) => this.audio.playChairKick(pos),
 			);
 			if (this.characters) {
-				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
+				this.workstations?.syncChairs(this.characters.getChairPoses());
 			}
 			this.tubes?.update(dt);
 			if (this.power) {

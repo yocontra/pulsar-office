@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { HDRLoader } from "three/examples/jsm/loaders/HDRLoader.js";
+import { smoothBody } from "./characters/SmoothBody.ts";
 import { applyShade, unpackShade, type ShadeTable } from "./gi/BodyShade.ts";
 import type { SurfaceTextures } from "./materials/surfaceShader.ts";
 
@@ -275,6 +276,8 @@ export async function loadOfficeAssets(
 
 	const refiners = [refiner0, refiner1, refiner2, refiner3, refiner4, refiner5, refiner6, refiner7];
 	if (bodyShade) refiners.forEach((g, i) => { if (g) applyShade(g.scene, i, bodyShade); });
+	// After the stored light: it belongs to the vertices of the file, and the new vertices take the middle of it.
+	for (const g of refiners) if (g) smoothBody(g.scene);
 	return {
 		envMap,
 		models: {

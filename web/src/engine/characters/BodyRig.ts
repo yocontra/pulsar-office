@@ -22,6 +22,10 @@ interface Foot {
 	/** Offset in metres when the current corrective step began. */
 	from: number;
 	planted: boolean;
+	/** Points of the sole on the floor in the bind pose: heel in the frame of the foot, ball and tip in the frame of the toes. */
+	heel: THREE.Vector3;
+	ball: THREE.Vector3;
+	tip: THREE.Vector3;
 }
 interface Arm {
 	limb: Limb;
@@ -164,6 +168,9 @@ export class BodyRig {
 	private shiftTarget = 0;
 	private shiftTimer: number;
 	private free = 0;
+	private calm = 0;
+	/** How much lower the hips must be for a planted foot that is behind or ahead of the recorded one. */
+	private sink = 0;
 	private held = 0;
 	private keys = 0;
 	private readonly layers: Array<{ bone: THREE.Bone; clean: THREE.Quaternion }> = [];
@@ -177,6 +184,9 @@ export class BodyRig {
 	/** Cup in the frame of the right hand: centre in metres, and the turn from the hand frame to the cup frame (Y = up, Z = fingers). */
 	private readonly cupAt = new THREE.Vector3();
 	private readonly cupTurn = new THREE.Quaternion();
+	/** Stride of the legs, -1..1, as the carry arm feels it: late and soft. */
+	private stride = 0;
+	private strideVel = 0;
 	private readonly lastRoot = new THREE.Vector3(1e9, 0, 0);
 
 	static create(modelRoot: THREE.Object3D, bones: BoneMap, typing: THREE.AnimationClip | null, seed: number): BodyRig | null {
@@ -195,11 +205,29 @@ export class BodyRig {
 		const inv = modelRoot.getWorldQuaternion(new THREE.Quaternion()).invert();
 		const modelQ = (b: THREE.Bone) => inv.clone().multiply(b.getWorldQuaternion(new THREE.Quaternion()));
 		const modelP = (b: THREE.Bone) => modelRoot.worldToLocal(b.getWorldPosition(new THREE.Vector3()));
+		// The sole from the shoe itself: every body has its own shoes, some with high heels.
+		const shoePoints: THREE.Vector3[] = [];
+		modelRoot.traverse((o) => {
+			const m = o as THREE.SkinnedMesh;
+			if (!m.isSkinnedMesh || ![m.material].flat().some((x) => /shoe/i.test(x.name))) return;
+			for (let i = 0; i < m.geometry.attributes.position!.count; i++) shoePoints.push(modelRoot.worldToLocal(m.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(m.matrixWorld)));
+		});
+		const sole = (foot: THREE.Bone, toe: THREE.Bone) => {
+			const f = modelP(foot), t = modelP(toe), ahead = new THREE.Vector3(t.x - f.x, 0, t.z - f.z).normalize();
+			const mine = shoePoints.filter((p) => p.x * f.x > 0).map((p) => ({ p, d: (p.x - f.x) * ahead.x + (p.z - f.z) * ahead.z }));
+			const ballAt = (t.x - f.x) * ahead.x + (t.z - f.z) * ahead.z;
+			const lowest = (bone: THREE.Bone, from: number, to: number, guess: number) => {
+				const p = mine.filter((v) => v.d >= from && v.d < to).sort((u, v) => u.p.y - v.p.y)[0]?.p ?? new THREE.Vector3(f.x + ahead.x * guess, 0, f.z + ahead.z * guess);
+				return bone.worldToLocal(modelRoot.localToWorld(p.clone()));
+			};
+			return { heel: lowest(foot, -0.3, 0.03, -0.045), ball: lowest(toe, ballAt - 0.03, ballAt + 0.03, ballAt), tip: lowest(toe, ballAt + 0.05, 0.4, ballAt + 0.065) };
+		};
 		for (const [s, side] of [["l", 1], ["r", -1]] as const) {
 			this.feet.push({
 				limb: { a: g(`${s}_thigh`), b: g(`${s}_calf`), c: g(`${s}_foot`) }, toe: g(`${s}_toe0`),
 				restAnkle: modelP(g(`${s}_foot`)).y, restToe: modelP(g(`${s}_toe0`)).y,
 				off: new THREE.Vector3(), prevAnkle: new THREE.Vector3(), prevToe: new THREE.Vector3(), step: 0, from: 0, planted: false,
+				...sole(g(`${s}_foot`), g(`${s}_toe0`)),
 			});
 			const up = g(`${s}_upperarm`);
 			const fore = g(`${s}_forearm`);
@@ -348,7 +376,9 @@ export class BodyRig {
 		scratch.subVectors(C, this.cupMean).multiplyScalar(1.5).sub(this.cupSway);
 		this.cupVel.addScaledVector(scratch, 150 * h).multiplyScalar(Math.exp(-h * 11));
 		this.cupSway.addScaledVector(this.cupVel, h).clampLength(0, 0.06);
-		T.set(-0.2, 1.07, 0.25).multiplyScalar(tall).add(this.cupSway).applyQuaternion(qb).add(A.setFromMatrixPosition(modelRoot.matrixWorld));
+		// Shoulder and elbow give with the stride. The hand goes a little forward with the opposite leg and dips when the weight comes down.
+		const go = input.moving ? this.stride : this.stride * 0.3;
+		T.set(-0.2 + go * 0.014, 1.07 - Math.abs(go) * 0.018, 0.25 + go * 0.048).multiplyScalar(tall).add(this.cupSway).applyQuaternion(qb).add(A.setFromMatrixPosition(modelRoot.matrixWorld));
 		const head = this.head;
 		if (head && sip > 0) {
 			worldQuat(head, qa);
@@ -365,6 +395,12 @@ export class BodyRig {
 		const goal = r2q.copy(qc);
 		// Elbow low and a little out.
 		reach(arm.limb, T);
+		// The elbow swings about the line from shoulder to wrist: out and back when the hand comes in.
+		A.setFromMatrixPosition(arm.limb.a.matrixWorld);
+		axis0.setFromMatrixPosition(arm.limb.c.matrixWorld).sub(A).normalize();
+		worldQuat(arm.limb.a, qa).premultiply(r0.setFromAxisAngle(axis0, (go * 0.2 + this.strideVel * 0.012) * k));
+		arm.limb.a.quaternion.copy(worldQuat(arm.limb.a.parent!, qb).invert()).multiply(qa);
+		arm.limb.a.updateWorldMatrix(false, true);
 		worldQuat(arm.limb.b, qa).invert();
 		arm.limb.c.quaternion.slerp(qa.multiply(goal), k);
 		for (const f of arm.fingers) {
@@ -468,6 +504,15 @@ export class BodyRig {
 		const wantFree = input.swing && input.moving && !input.carrying ? 1 : 0;
 		this.free += (wantFree - this.free) * (1 - Math.exp(-dt * 7));
 		if (this.free > 0.01) this.swingArms(input.sprinting);
+		// The arms of the recorded walk swing for a brisk march. Here people walk indoors, and one with a cup keeps both arms calm.
+		A.setFromMatrixPosition(this.feet[0]!.limb.c.matrixWorld);
+		B.setFromMatrixPosition(this.feet[1]!.limb.c.matrixWorld);
+		const lead = input.moving ? clamp(scratch.subVectors(A, B).applyQuaternion(qa.copy(qp).invert()).z / 0.6, -1, 1) : 0;
+		const h = Math.min(dt, 0.033);
+		this.strideVel += ((lead - this.stride) * 95 - this.strideVel * 13) * h;
+		this.stride += this.strideVel * h;
+		this.calm += ((input.moving && !input.sprinting && !input.swing && !input.carrying ? 0.3 + 0.25 * this.cupHeld : 0) - this.calm) * (1 - Math.exp(-dt * 6));
+		if (this.calm > 0.01) this.calmArms();
 		// The hands travel to the keys or the table; they do not snap there.
 		this.held = input.holdHands ? Math.min(1, this.held + dt / 0.35) : 0;
 		if (this.free <= 0.01 && this.held > 0) {
@@ -490,6 +535,21 @@ export class BodyRig {
 		}
 		if (input.near) this.plantFeet(input, root, modelRoot);
 		else this.reset();
+	}
+
+	/** Take the arms a part of the way back to a relaxed hang. */
+	private calmArms(): void {
+		for (const arm of this.arms) {
+			if (arm.side < 0 && this.cupHeld > 0.5) continue;
+			worldQuat(arm.limb.a.parent!, qa).invert();
+			const chain = [arm.limb.a, arm.limb.b];
+			for (let i = 0; i < 2; i++) {
+				qc.copy(qp).multiply(r0.setFromAxisAngle(X, i ? -0.24 : -0.02)).multiply(arm.hang[i]!);
+				chain[i]!.quaternion.slerp(r1.copy(qa).multiply(qc), this.calm);
+				chain[i]!.updateWorldMatrix(false, true);
+				worldQuat(chain[i]!, qa).invert();
+			}
+		}
 	}
 
 	private swingArms(sprinting: boolean): void {
@@ -516,11 +576,26 @@ export class BodyRig {
 		}
 	}
 
+	/** Height of the lowest point of a shoe. A turned foot stands on its heel or its tip, not under the ankle. */
+	private soleUp(f: Foot): number {
+		return Math.min(C.copy(f.heel).applyMatrix4(f.limb.c.matrixWorld).y, C.copy(f.ball).applyMatrix4(f.toe.matrixWorld).y, C.copy(f.tip).applyMatrix4(f.toe.matrixWorld).y);
+	}
+
 	private plantFeet(input: BodyInput, root: THREE.Object3D, modelRoot: THREE.Object3D): void {
 		const { dt } = input;
 		const tall = modelRoot.scale.y;
 		const jumped = root.position.distanceToSquared(this.lastRoot) > 0.16;
 		this.lastRoot.copy(root.position);
+		if (jumped) this.sink = 0;
+		let lower = 0;
+		if (input.moving && !input.sprinting) {
+			// The hips come down until the lower shoe has the floor, and a little more, so the knee of that leg can give.
+			const gap = clamp(Math.min(this.soleUp(this.feet[0]!), this.soleUp(this.feet[1]!)) - root.position.y, 0, 0.05) + 0.004 + this.sink;
+			lower = gap;
+			this.pelvis.parent!.matrixWorld.decompose(scratch2, qb, scale);
+			this.pelvis.position.add(scratch.set(0, -gap, 0).applyQuaternion(qb.invert()).divide(scale));
+			this.pelvis.updateWorldMatrix(false, true);
+		}
 		for (let i = 0; i < 2; i++) {
 			const f = this.feet[i]!;
 			const other = this.feet[1 - i]!;
@@ -528,11 +603,13 @@ export class BodyRig {
 			B.setFromMatrixPosition(f.toe.matrixWorld);
 			const ankleUp = A.y - f.restAnkle * tall;
 			const toeUp = B.y - f.restToe * tall;
+			const shoe = this.soleUp(f) - root.position.y;
 			if (jumped) {
 				f.off.set(0, 0, 0);
 				f.step = 0;
 			}
-			const contact = Math.min(ankleUp, toeUp) < (input.moving ? (f.planted ? 0.02 : 0.016) : 0.05);
+			// The recorded step decides, without the lower hips: else the foot would hold on too long.
+			const contact = Math.min(ankleUp, toeUp) + lower < (input.moving ? (f.planted ? 0.02 : 0.016) : 0.05);
 			if (contact && f.planted && !jumped && f.step <= 0) {
 				// Cancel the travel of the lower point: heel first, then the ball of the foot.
 				const heel = ankleUp < toeUp;
@@ -560,10 +637,19 @@ export class BodyRig {
 				lift = Math.sin(Math.PI * f.step) ** 1.5 * (input.seated ? 0.022 : Math.min(input.moving ? 0.07 : 0.045, f.from * 0.45));
 			}
 			// Blended poses can put a sole under the floor: bring it back up.
-			lift += clamp(-Math.min(ankleUp, toeUp), 0, 0.2);
+			lift += clamp(-shoe, 0, 0.2);
+			if (input.moving && !input.sprinting && shoe > 0) {
+				// The shoe that carries the weight touches the floor; the other one passes close to it, as in a walk and not in a jog.
+				const near = clamp((0.075 - shoe) / 0.05, 0, 1);
+				const down = shoe * near * near * (3 - 2 * near);
+				const high = Math.max(0, ankleUp - 0.07 * tall) * 0.42;
+				lift -= Math.min(shoe, Math.max(down, Math.min(high, Math.max(0, shoe - 0.012))));
+			}
 			// A walking leg always takes this path, so the knee never jumps when a correction begins.
 			if (!input.moving && reachNow < 0.0015 && lift < 0.001) continue;
 			reach(f.limb, T.copy(A).add(f.off).setY(A.y + lift), true);
 		}
+		const left = input.moving && !input.sprinting ? Math.min(this.soleUp(this.feet[0]!), this.soleUp(this.feet[1]!)) - root.position.y : 0;
+		this.sink = clamp(this.sink + (left > 0.001 ? left * (1 - Math.exp(-dt * 40)) : -this.sink * (1 - Math.exp(-dt * 2.5))), 0, 0.05);
 	}
 }
