@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
 import { DESK_HEIGHT, DOOR_HEIGHT, type AABB, type FloorLayout } from "../FloorLayout.ts";
+import { glassMaterial } from "./Glassware.ts";
 import { buildRoomStories } from "./RoomStories.ts";
 import { Batch, buildGrimeAtlas, buildPrintAtlas, lathe, mat, type PrintAtlas, type Rect, tube, splitByRoom } from "./PropKit.ts";
 import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, CREDENZA_TOP_Y, LOBBY_BENCH, LOBBY_TABLE, pick, planProps, type PropPlan, RECEPTION_TOP_Y, type Rng, seeded, span, UMBRELLA_STAND } from "./PropPlan.ts";
@@ -48,7 +49,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	const grime = buildGrimeAtlas(maxAniso);
 	disposables.push(atlas.texture, grime.texture);
 
-	const matte = new Batch(), satin = new Batch(), metal = new Batch(), print = new Batch(), walnut = new Batch(), decal = new Batch(), exit = new Batch();
+	const matte = new Batch(), satin = new Batch(), metal = new Batch(), print = new Batch(), walnut = new Batch(), decal = new Batch(), exit = new Batch(), pane = new Batch();
 	/** Notes stuck to the terminals: they follow a terminal that is pushed. */
 	const bezel = new Batch();
 	const bezelOf = new Map<string, { from: number; to: number; home: THREE.Matrix4 }>();
@@ -483,7 +484,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 
 	// --- Furniture and room stories --------------------------------------------------------------------
 	try {
-		buildRoomStories(layout, plan, { matte, satin, metal, print, walnut, atlas, pinned, frame });
+		buildRoomStories(layout, plan, { matte, satin, metal, print, walnut, pane, atlas, pinned, frame });
 	} catch (err) {
 		console.warn("[office] room stories are off", err);
 	}
@@ -530,6 +531,8 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	mesh(walnut, new THREE.MeshStandardMaterial({ map: walnutMaps[0], normalMap: walnutMaps[1], roughnessMap: walnutMaps[2], color: walnutMaps[0] ? 0xffffff : 0x5c3a24, roughness: 0.7 }), "Walnut", group, true);
 	mesh(exit, new THREE.MeshStandardMaterial({ map: atlas.texture, emissiveMap: atlas.texture, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.4 }), "Exit", group, false);
 	mesh(decal, grimeMat, "Grime", group, false);
+	mesh(pane, glassMaterial(), "Glass", group, false);
+	group.getObjectByName("Dressing_Glass")?.traverse((o) => { o.userData.treatAsOpaque = true; o.renderOrder = 2; });
 	mesh(cSatin, satinMat, "CeilingSatin", ceiling, false);
 	mesh(cMetal, metalMat, "CeilingMetal", ceiling, false);
 	mesh(cDecal, grimeMat, "CeilingGrime", ceiling, false);

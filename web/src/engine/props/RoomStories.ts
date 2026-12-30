@@ -6,7 +6,7 @@ import { type Batch, lathe, mat, type PrintAtlas, type Rect, tube } from "./Prop
 import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, type FurniturePiece, LOBBY_BENCH, pick, type PropPlan, type Rng, seeded, span } from "./PropPlan.ts";
 
 export interface StoryKit {
-	matte: Batch; satin: Batch; metal: Batch; print: Batch; walnut: Batch;
+	matte: Batch; satin: Batch; metal: Batch; print: Batch; walnut: Batch; pane: Batch;
 	atlas: PrintAtlas;
 	/** Sheet pinned to a wall; yaw is the outward direction. */
 	pinned: (rect: Rect, x: number, y: number, z: number, yaw: number, w: number, h: number, roll: number, tint?: number) => void;
@@ -25,8 +25,63 @@ const placer = (x: number, y: number, z: number, yaw: number): Place => {
 };
 const rbox = (w: number, h: number, d: number, r: number, seg = 2) => new RoundedBoxGeometry(w, h, d, seg, r);
 
+/** Flat plate cut to a shape in the floor plane (x, z), from y0 to y1, with a soft edge. */
+const plate = (pts: Array<[number, number]>, y0: number, y1: number, soft = 0.002, hole?: [number, number, number]) => {
+	const shape = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z)));
+	if (hole) shape.holes.push(new THREE.Path().absarc(hole[0], -hole[1], hole[2], 0, Math.PI * 2, true));
+	return new THREE.ExtrudeGeometry(shape, { depth: y1 - y0 - soft * 2, bevelEnabled: true, bevelSize: soft, bevelOffset: -soft, bevelThickness: soft, bevelSegments: 2, curveSegments: 24 }).rotateX(-Math.PI / 2).translate(0, y0 + soft, 0);
+};
+/** Part of a printed cell, in pixels of a `w` x `h` drawing. */
+const crop = (c: Rect, w: number, h: number, x: number, y: number, cw: number, ch: number): Rect => ({ u: c.u + (x / w) * c.w, v: c.v + (1 - (y + ch) / h) * c.h, w: (cw / w) * c.w, h: (ch / h) * c.h });
+
+/** Overcoat on a peg: folds that open towards the hem, an overlapped front, and a hem with thickness. Front is +Z. */
+function coatGeometry(): THREE.BufferGeometry {
+	const prof: Array<[number, number, number]> = [[1.605, 0.05, 0.8], [1.585, 0.085, 0.62], [1.555, 0.15, 0.5], [1.515, 0.195, 0.47], [1.44, 0.208, 0.5], [1.3, 0.2, 0.53], [1.12, 0.188, 0.56], [0.95, 0.196, 0.58], [0.78, 0.212, 0.6], [0.62, 0.232, 0.62], [0.565, 0.238, 0.62], [0.56, 0.232, 0.62], [0.6, 0.222, 0.62]];
+	const spine = new THREE.CatmullRomCurve3(prof.map(([y, rx, k]) => new THREE.Vector3(rx, y, k))), rows = 38, seg = 112;
+	const g = new THREE.PlaneGeometry(1, 1, seg, rows), p = g.attributes.position!, v = new THREE.Vector3();
+	for (let j = 0; j <= rows; j++) {
+		spine.getPoint(j / rows, v);
+		const drop = Math.min(1, Math.max(0, (1.5 - v.y) / 0.9));
+		for (let i = 0; i <= seg; i++) {
+			// The seam of the surface is the front edge: one side lies 11 mm over the other.
+			const u = i / seg, a = Math.PI / 2 + 0.13 + u * (Math.PI * 2 + 0.24);
+			const fold = drop * (0.12 * Math.sin(a * 6 + 0.7) + 0.075 * Math.sin(a * 11 - 1.1 + v.y * 1.5)) + 0.014 * Math.sin(v.y * 26 + a * 2.5) * (1 - drop);
+			const calm = 1 - 0.75 * Math.exp(-(((a - Math.PI * 2.5) / 0.55) ** 2)) - 0.75 * Math.exp(-(((a - Math.PI / 2) / 0.55) ** 2));
+			const over = 0.011 * Math.max(0, Math.min(1, (u - 0.9) / 0.03));
+			const rad = v.x * (1 + fold * calm);
+			p.setXYZ(j * (seg + 1) + i, Math.cos(a) * rad, v.y, Math.sin(a) * (rad * v.z + over));
+		}
+	}
+	// The angle runs from +Z towards -X, so the rows turn the faces outwards.
+	g.computeVertexNormals();
+	const n = g.attributes.normal!, mid = 20 * (seg + 1) + 28;
+	if (n.getX(mid) * p.getX(mid) + n.getZ(mid) * p.getZ(mid) < 0) {
+		const ix = g.index!;
+		for (let i = 0; i < ix.count; i += 3) { const t = ix.getX(i); ix.setX(i, ix.getX(i + 1)); ix.setX(i + 1, t); }
+		g.computeVertexNormals();
+	}
+	return g;
+}
+
+/** Empty sleeve that narrows to a turned cuff and creases at the elbow. */
+function sleeveGeometry(s: number): THREE.BufferGeometry {
+	const path = new THREE.CatmullRomCurve3([[0.1, 1.535, 0], [0.185, 1.485, 0.002], [0.226, 1.4, 0.006], [0.247, 1.27, 0.014], [0.25, 1.1, 0.034], [0.243, 0.95, 0.06], [0.24, 0.9, 0.068]].map(([x, y, z]) => new THREE.Vector3(s * x!, y!, z!)));
+	const g = new THREE.TubeGeometry(path, 40, 1, 20), p = g.attributes.position!, c = new THREE.Vector3();
+	for (let j = 0; j <= 40; j++) {
+		const t = j / 40;
+		path.getPointAt(t, c);
+		const cuff = t > 0.86 ? 0.004 : 0, elbow = 0.0045 * Math.exp(-(((t - 0.52) / 0.16) ** 2));
+		for (let i = 0; i <= 20; i++) {
+			const k = j * 21 + i, r = (0.066 - 0.02 * t) * Math.min(1, 0.55 + t * 4.5) + cuff + elbow * Math.sin(t * 95 + i * 0.6) + 0.002 * Math.sin(i * 0.94 + t * 7);
+			p.setXYZ(k, c.x + (p.getX(k) - c.x) * r, c.y + (p.getY(k) - c.y) * r, c.z + (p.getZ(k) - c.z) * r);
+		}
+	}
+	g.computeVertexNormals();
+	return g;
+}
+
 export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: StoryKit): void {
-	const { matte, satin, metal, print, walnut, atlas, pinned, frame } = kit;
+	const { matte, satin, metal, print, walnut, pane, atlas, pinned, frame } = kit;
 	const story = atlas.story;
 	const flat = (rect: Rect, m: THREE.Matrix4, tint = 0xffffff) => print.add(quad, m, tint, rect);
 
@@ -132,12 +187,24 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 			}
 			walnut.add(new THREE.SphereGeometry(0.026, 16, 12), at(0, 1.775, 0), 0xffffff);
 			// Overcoat with a dust line on the shoulders, and a hat that nobody has claimed
-			const coat = lathe([[0.035, 1.6], [0.1, 1.55], [0.15, 1.42], [0.155, 1.15], [0.17, 0.85], [0.2, 0.6], [0.19, 0.6], [0.14, 1.1], [0.02, 1.56]], 20);
-			const v = coat.attributes.position!;
-			for (let i = 0; i < v.count; i++) { const a = Math.atan2(v.getZ(i), v.getX(i)), f = 1 + 0.07 * Math.sin(a * 7) * Math.min(1, (1.62 - v.getY(i)) * 1.6); v.setX(i, v.getX(i) * f); v.setZ(i, v.getZ(i) * f * 0.62); }
-			coat.computeVertexNormals();
-			matte.add(coat, at(0.1, 0, 0.06, 0.4), 0x6d5c46);
-			for (const s of [-1, 1]) matte.add(tube([[s * 0.11, 1.5, 0.02], [s * 0.18, 1.32, 0.03], [s * 0.19, 1.1, 0.04], [s * 0.18, 0.93, 0.05]], 0.042, 14, 10), at(0.1, 0, 0.06, 0.4), 0x655540);
+			const coat = placerFrom(at(0.1, 0, 0.06, 0.4)), wool = 0x6d5c46, dark = 0x5d4d3a;
+			matte.add(coatGeometry(), coat(0, 0, 0), wool);
+			for (const s of [-1, 1]) {
+				matte.add(sleeveGeometry(s), coat(0, 0, 0), wool);
+				matte.add(new THREE.CircleGeometry(0.043, 20).rotateX(Math.PI / 2), coat(s * 0.24, 0.908, 0.067), 0x2f2a24);
+				// Lapel, collar, pocket flap
+				const lapel = plate([[0, 0], [0.062, 0.035], [0.092, 0.1], [0.07, 0.112], [0.086, 0.135], [0.012, 0.33], [0, 0.33]].map(([x, y]) => [s * x!, y!] as [number, number]), 0, 0.007, 0.0025);
+				matte.add(lapel, coat(s * 0.006, 1.565, 0.094, 0, Math.PI / 2 - 0.115, 0), dark);
+				matte.add(rbox(0.1, 0.05, 0.014, 0.006), coat(s * 0.118, 1.02, 0.113, s * 0.5, -0.02, s * -0.06), dark);
+				for (let i = 0; i < 3; i++) satin.add(lathe([[0, 0.005], [0.008, 0.0045], [0.0105, 0.0065], [0.013, 0.004], [0.012, 0], [0, 0]], 16), coat(s * 0.042, 1.2 - i * 0.13, 0.113 + i * 0.002, 0, Math.PI / 2), 0x35291d);
+			}
+			// Collar: stands at the neck, falls over the shoulder, open at the front
+			const fall = new THREE.LatheGeometry([[0.068, 1.575], [0.066, 1.625], [0.074, 1.637], [0.086, 1.63], [0.128, 1.562], [0.124, 1.556], [0.086, 1.6], [0.076, 1.58]].map(([x, y]) => new THREE.Vector2(x, y)), 36, 0.42, Math.PI * 2 - 0.84);
+			for (const side of [false, true]) {
+				const f = fall.clone(), ix = f.index!;
+				if (side) { for (let i = 0; i < ix.count; i += 3) { const k = ix.getX(i); ix.setX(i, ix.getX(i + 1)); ix.setX(i + 1, k); } f.computeVertexNormals(); }
+				matte.add(f, coat(0, 0, 0.004, 0, 0, 0, [1.06, 1, 0.8]), dark);
+			}
 			matte.add(lathe([[0.15, 0], [0.152, 0.006], [0.09, 0.012], [0.086, 0.09], [0.06, 0.112], [0, 0.098]], 28), at(-0.09, 1.73, 0.03, 0, 0.18, 0.3), 0x36393c);
 			satin.add(lathe([[0.0915, 0.014], [0.0905, 0.036], [0.088, 0.036]], 28), at(-0.09, 1.73, 0.03, 0, 0.18, 0.3), 0x363a3c);
 		},
@@ -185,39 +252,85 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		},
 		fridge: (p, at, r) => {
 			const w = p.hx * 2, d = p.hz * 2, G = 0x7b7f4c, split = p.h * 0.72;
-			satin.add(rbox(w, p.h - 0.05, d - 0.07, 0.03, 3), at(0, p.h / 2 + 0.025, -0.035), G);
-			matte.add(cube, at(0, 0.04, 0, 0, 0, 0, [w - 0.06, 0.07, d - 0.08]), CHAR);
-			for (const [y0, y1] of [[0.09, split - 0.005], [split + 0.005, p.h - 0.005]] as const) {
-				satin.add(rbox(w - 0.004, y1 - y0, 0.062, 0.024, 4), at(0, (y0 + y1) / 2, d / 2 - 0.036), G);
-				const hy = y0 < 0.2 ? y1 - 0.24 : y0 + 0.13, len = y0 < 0.2 ? 0.34 : 0.18;
-				metal.add(tube([[-w / 2 + 0.07, hy - len / 2, 0], [-w / 2 + 0.07, hy - len / 2 + 0.015, 0.035], [-w / 2 + 0.07, hy + len / 2 - 0.015, 0.035], [-w / 2 + 0.07, hy + len / 2, 0]], 0.0095, 20, 8), at(0, 0, d / 2 - 0.005), STEEL);
+			satin.add(rbox(w - 0.008, p.h - 0.075, d - 0.085, 0.045, 5), at(0, p.h / 2 + 0.0375, -0.0425), G);
+			matte.add(cube, at(0, 0.05, -0.01, 0, 0, 0, [w - 0.07, 0.09, d - 0.09]), CHAR);
+			// Kick plate with slots
+			for (let i = 0; i < 6; i++) metal.add(rbox(w - 0.1, 0.006, 0.012, 0.0025, 1), at(0, 0.024 + i * 0.0105, d / 2 - 0.052), 0x7d8280);
+			for (const [y0, y1] of [[0.095, split - 0.006], [split + 0.006, p.h - 0.002]] as const) {
+				const h = y1 - y0, y = (y0 + y1) / 2;
+				// Dark gasket, then a deep door with a soft front
+				matte.add(rbox(w - 0.03, h - 0.02, 0.016, 0.006, 1), at(0, y, d / 2 - 0.079), 0x34352c);
+				satin.add(rbox(w, h, 0.07, 0.032, 6), at(0, y, d / 2 - 0.035), G);
+				const low = y0 < 0.2, len = low ? 0.42 : 0.2, hy = low ? y1 - 0.05 - len / 2 : y0 + 0.05 + len / 2, hx = -w / 2 + 0.055;
+				metal.add(rbox(0.026, len, 0.013, 0.006, 3), at(hx, hy, d / 2 + 0.034), STEEL);
+				satin.add(rbox(0.014, len - 0.05, 0.004, 0.0018, 2), at(hx, hy, d / 2 + 0.0412), 0x4a3020);
+				for (const s of [-1, 1]) metal.add(rbox(0.024, 0.03, 0.036, 0.007, 2), at(hx, hy + s * (len / 2 - 0.017), d / 2 + 0.013), STEEL);
+				for (const s of low ? [-1, 1] : [1]) metal.add(rbox(0.07, 0.012, 0.05, 0.005, 2), at(w / 2 - 0.06, s > 0 ? y1 + 0.004 : y0 - 0.006, d / 2 - 0.04), 0x8f9491);
 			}
-			metal.add(rbox(0.11, 0.018, 0.006, 0.002, 1), at(w / 2 - 0.12, p.h - 0.07, d / 2 - 0.003), STEEL);
+			metal.add(rbox(w - 0.06, 0.012, 0.005, 0.002, 1), at(0, split + 0.036, d / 2 + 0.0012), STEEL);
+			metal.add(rbox(0.13, 0.024, 0.007, 0.003, 2), at(w / 2 - 0.13, p.h - 0.075, d / 2 + 0.002), STEEL);
+			flat(story.label.get("MISC.")!, at(w / 2 - 0.13, p.h - 0.075, d / 2 + 0.0058, 0, 0, 0, [0.072, 0.018, 1]));
 			// The correspondence
-			const z = d / 2 - 0.0035;
+			const z = d / 2 + 0.0015;
 			const notes: Array<[Rect, number, number, number, number]> = [[story.fridge[0]!, 0.05, 0.98, 0.2, 0.15], [story.fridge[1]!, 0.16, 0.77, 0.17, 0.1275], [story.fridge[2]!, -0.03, 0.6, 0.19, 0.1425], [atlas.sticky[2]!, 0.02, 1.32, 0.075, 0.075], [atlas.sticky[0]!, 0.2, 1.06, 0.075, 0.075]];
 			for (const [rect, x, y, nw, nh] of notes) {
 				flat(rect, at(x, y, z, 0, 0, span(r, -0.1, 0.1), [nw, nh, 1]));
 				satin.add(new THREE.CylinderGeometry(0.011, 0.011, 0.006, 14).rotateX(Math.PI / 2), at(x, y + nh * 0.4, z + 0.003), pick(r, [0x9c2a24, 0x2b5f86, 0xd8c14e]));
 			}
 			// On top: a cereal box, and a plant that did its best
-			matte.add(cube, at(0.2, p.h + 0.14, -0.06, 0.25, 0, 0, [0.19, 0.28, 0.06]), 0xb5652a);
+			const box = placerFrom(at(0.2, p.h, -0.06, 0.25));
+			matte.add(rbox(0.19, 0.27, 0.06, 0.003, 1), box(0, 0.135, 0), 0xb5652a);
+			for (const q of [-1, 1]) matte.add(cube, box(0, 0.276, q * 0.012, 0, q * 0.62, 0, [0.186, 0.0016, 0.034]), 0xa3895e);
+			flat(crop(story.vending, 400, 640, 0, 0, 400, 92), box(0, 0.215, 0.0306, 0, 0, 0, [0.184, 0.042, 1]));
+			flat(crop(story.vending, 400, 640, 14, 108, 54, 76), box(0, 0.105, 0.0306, 0, 0, 0, [0.1, 0.14, 1]));
 			satin.add(lathe([[0, 0], [0.055, 0], [0.07, 0.1], [0.064, 0.1], [0.05, 0.08], [0, 0.08]], 24), at(-0.18, p.h, 0), 0x9a5a3c);
 			for (let i = 0; i < 5; i++) matte.add(tube([[0, 0.08, 0], [0.02, 0.2 - i * 0.015, 0], [0.07, 0.19 - i * 0.03, 0], [0.105, 0.07 - i * 0.01, 0]], 0.0035, 10, 5), at(-0.18, p.h, 0, i * 1.26), 0x7a6a3a);
 		},
 		vending: (p, at) => {
-			const w = p.hx * 2, d = p.hz * 2;
-			satin.add(rbox(w, p.h - 0.06, d - 0.02, 0.018, 3), at(0, p.h / 2 + 0.03, -0.01), 0x8a7d62);
-			for (const q of [-1, 1]) satin.add(cube, at(q * (w / 2 + 0.0008), p.h * 0.56, -0.01, 0, 0, 0, [0.002, 0.26, d - 0.06]), 0x5a3a24);
+			const w = p.hx * 2, d = p.hz * 2, C = 0x8a7d62, F = d / 2, wx = -0.1, ww = w * 0.72, s = (p.h * 0.7) / 640, y0 = p.h * 0.21, y1 = y0 + 548 * s, top = p.h - 0.012, DEEP = 0.17;
+			// Carcass, and a front frame round an open cabinet
+			satin.add(rbox(w, p.h - 0.06, d - DEEP - 0.012, 0.022, 4), at(0, p.h / 2 + 0.03, -DEEP / 2 - 0.006), C);
+			const left = wx - ww / 2, right = wx + ww / 2, zc = F - DEEP / 2;
+			for (const [x0, x1, a, b] of [[-w / 2, left, 0.06, top], [right, w / 2, 0.06, top], [left - 0.01, right + 0.01, 0.06, y0], [left - 0.01, right + 0.01, y1, top]] as const) satin.add(rbox(x1 - x0, b - a, DEEP, 0.014, 3), at((x0 + x1) / 2, (a + b) / 2, zc - (x0 > -w / 2 && x1 < w / 2 ? 0.003 : 0)), C);
+			for (const q of [-1, 1]) satin.add(rbox(0.006, 0.26, d - 0.07, 0.0028, 1), at(q * (w / 2 + 0.001), p.h * 0.56, 0), 0x5a3a24);
 			matte.add(cube, at(0, 0.035, 0, 0, 0, 0, [w - 0.06, 0.07, d - 0.08]), CHAR);
-			flat(story.vending, at(-0.1, p.h * 0.56, d / 2 + 0.001, 0, 0, 0, [w * 0.72, p.h * 0.7, 1]));
-			for (const s of [-1, 1]) metal.add(cube, at(-0.1 + s * w * 0.365, p.h * 0.56, d / 2 + 0.004, 0, 0, 0, [0.012, p.h * 0.71, 0.014]), STEEL).add(cube, at(-0.1, p.h * 0.56 + s * p.h * 0.353, d / 2 + 0.004, 0, 0, 0, [w * 0.742, 0.012, 0.014]), STEEL);
-			metal.add(rbox(0.14, 0.42, 0.012, 0.004, 1), at(w / 2 - 0.105, p.h * 0.66, d / 2 + 0.002), 0x8f9491);
-			for (let i = 0; i < 8; i++) satin.add(rbox(0.034, 0.024, 0.014, 0.004), at(w / 2 - 0.128 + (i % 2) * 0.046, p.h * 0.66 + 0.15 - Math.floor(i / 2) * 0.036, d / 2 + 0.012), 0xd8d0b4);
-			matte.add(cube, at(w / 2 - 0.105, p.h * 0.66 - 0.05, d / 2 + 0.0085, 0, 0, 0, [0.004, 0.03, 0.002]), 0x393939);
-			matte.add(rbox(w * 0.6, 0.15, 0.02, 0.008), at(-0.1, 0.2, d / 2), 0x393939);
-			metal.add(rbox(w * 0.56, 0.11, 0.008, 0.004, 1), at(-0.1, 0.2, d / 2 + 0.012, 0, 0.12), 0x6d7371);
-			flat(story.label.get("OUT OF ORDER SINCE 09:00")!, at(-0.08, p.h * 0.5, d / 2 + 0.012, 0, 0, -0.12, [0.5, 0.125, 1]));
+			matte.add(cube, at(wx, (y0 + y1) / 2, F - DEEP + 0.004, 0, 0, 0, [ww, y1 - y0, 0.004]), 0x35332d);
+			// Sign box above the window
+			satin.add(rbox(ww + 0.03, 92 * s + 0.024, 0.034, 0.01, 3), at(wx, y1 + 46 * s + 0.008, F + 0.004), 0x5a3a24);
+			flat(crop(story.vending, 400, 640, 0, 0, 400, 92), at(wx, y1 + 46 * s + 0.008, F + 0.0216, 0, 0, 0, [ww, 92 * s, 1]));
+			// Shelves, wire coils, and one flavour
+			const px = ww / 400;
+			for (let k = 0; k < 5; k++) {
+				const sy = y1 - (108 + k * 105 + 78 - 92) * s;
+				metal.add(cube, at(wx, sy - 0.003, F - DEEP / 2 - 0.008, 0, 0, 0, [ww, 0.005, DEEP - 0.028]), 0x9da3a0);
+				flat(crop(story.vending, 400, 640, 0, 108 + k * 105 + 78, 400, 24), at(wx, sy - 24 * s * 0.5, F - 0.019, 0, 0.0, 0, [ww, 24 * s, 1]));
+				for (let i = 0; i < 6; i++) {
+					const x = left + (14 + i * 63 + 27) * px, sold = (k * 5 + i * 3) % 11 === 4, n = sold ? 5 : 3;
+					metal.add(tube(Array.from({ length: n * 6 + 1 }, (_, q) => [Math.cos(q * 1.047) * 0.036, 0.04 + Math.sin(q * 1.047) * 0.036, -0.008 - q * (0.115 / (n * 6))] as [number, number, number]), 0.0014, n * 9, 4), at(x, sy, F - 0.026), 0x8d938f);
+					if (sold) continue;
+					for (const [z, tilt] of [[F - 0.05, -0.05 - (i % 3) * 0.02], [F - 0.105, -0.03]] as const) {
+						const bag = placerFrom(at(x, sy, z, ((i * 7 + k * 3) % 5 - 2) * 0.03, tilt));
+						satin.add(rbox(0.082, 0.136, 0.034, 0.013, 2), bag(0, 0.069, 0), 0xb3a27a);
+						if (z > F - 0.06) flat(crop(story.vending, 400, 640, 14, 108, 54, 76), bag(0, 0.069, 0.0174, 0, 0, 0, [0.06, 0.112, 1]));
+					}
+				}
+			}
+			pane.add(quad, at(wx, (y0 + y1) / 2, F - 0.008, 0, 0, 0, [ww, y1 - y0, 1]), 0xffffff);
+			for (const q of [-1, 1]) metal.add(rbox(0.016, y1 - y0 + 0.02, 0.022, 0.005, 2), at(wx + q * (ww / 2), (y0 + y1) / 2, F + 0.003), STEEL).add(rbox(ww + 0.016, 0.016, 0.022, 0.005, 2), at(wx, (y0 + y1) / 2 + q * (y1 - y0) / 2, F + 0.003), STEEL);
+			// Coin side: keys, slot, coin return
+			const cx = (right + w / 2) / 2 + 0.003, cy = p.h * 0.66;
+			metal.add(rbox(0.118, 0.46, 0.014, 0.006, 2), at(cx, cy, F + 0.004), 0x8f9491);
+			matte.add(rbox(0.09, 0.034, 0.006, 0.0025, 1), at(cx, cy + 0.185, F + 0.0105), 0x343735);
+			for (let i = 0; i < 8; i++) satin.add(rbox(0.032, 0.024, 0.016, 0.005, 2), at(cx - 0.021 + (i % 2) * 0.042, cy + 0.13 - Math.floor(i / 2) * 0.036, F + 0.0145), 0xd8d0b4);
+			metal.add(lathe([[0, 0], [0.021, 0], [0.021, 0.005], [0.017, 0.008], [0, 0.008]], 24), at(cx, cy - 0.055, F + 0.01, 0, Math.PI / 2), STEEL);
+			matte.add(cube, at(cx, cy - 0.055, F + 0.0186, 0, 0, 0, [0.0035, 0.026, 0.001]), 0x343434);
+			matte.add(rbox(0.07, 0.056, 0.012, 0.005, 2), at(cx, cy - 0.165, F + 0.008), 0x343735);
+			metal.add(rbox(0.058, 0.034, 0.004, 0.0018, 1), at(cx, cy - 0.16, F + 0.0155, 0, 0.22), 0x9da3a0);
+			// Delivery flap
+			matte.add(rbox(ww * 0.86, 0.16, 0.018, 0.008, 2), at(wx, 0.215, F - 0.001), 0x343735);
+			metal.add(rbox(ww * 0.8, 0.115, 0.01, 0.004, 2), at(wx, 0.215, F + 0.013, 0, 0.13), 0x6d7371);
+			metal.add(rbox(ww * 0.4, 0.012, 0.014, 0.005, 2), at(wx, 0.176, F + 0.024), STEEL);
+			flat(story.label.get("OUT OF ORDER SINCE 09:00")!, at(-0.08, p.h * 0.5, F - 0.0065, 0, 0, -0.12, [0.5, 0.125, 1]));
 		},
 		mailCart: (p, at, r) => {
 			const w = p.hx * 2, d = p.hz * 2, top = 0.82;
@@ -295,12 +408,47 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		flat(story.label.get("IN")!, inbox(0, 0.02, 0.167, 0, 0, 0, [0.12, 0.03, 1])); flat(story.label.get("OUT")!, outbox(0, 0.02, 0.167, 0, 0, 0, [0.12, 0.03, 1]));
 		metal.add(tube([[-0.012, 0.008, 0], [0.012, 0.008, 0.001], [0.014, 0.008, 0.006], [-0.01, 0.008, 0.007]], 0.0006, 12, 5), outbox(0.03, 0, 0.02, 0.8), STEEL);
 		// Putting green
-		const gx = b.minX + 2.5, gz = -1.42;
-		matte.add(rbox(2.7, 0.01, 0.34, 0.004, 1), mat(gx, 0.005, gz), 0x44683a);
-		matte.add(new THREE.ExtrudeGeometry(new THREE.Shape([[0, 0], [0.34, 0], [0.34, 0.05], [0.28, 0.05]].map(([x, y]) => new THREE.Vector2(x, y))), { depth: 0.34, bevelEnabled: false }), mat(gx + 1.05, 0.01, gz - 0.17), 0x3b5c32);
-		matte.add(new THREE.CylinderGeometry(0.054, 0.054, 0.001, 28), mat(gx + 1.36, 0.0606, gz), 0x383937);
+		const gx = b.minX + 2.34, gz = -1.42;
+		// Turf 12 mm thick on a felt back. One end is still rolled, the other climbs a walnut ramp to a real cup.
+		const ramp = 0.75, end = gx + 1.42, cup = gx + 1.24, half = 0.19;
+		matte.add(rbox(2.2, 0.006, half * 2 + 0.008, 0.0025, 1), mat(gx - 0.42, 0.003, gz), 0x3a3c34);
+		matte.add(rbox(2.2, 0.009, half * 2, 0.004, 2), mat(gx - 0.42, 0.0105, gz), 0x3f6336);
+		const roll: Array<[number, number]> = [];
+		for (let i = 0; i <= 44; i++) { const a = -Math.PI / 2 - i * 0.3, q = 0.062 - i * 0.00105; roll.push([Math.cos(a) * q, 0.062 + Math.sin(a) * q]); }
+		const spiral = new THREE.PlaneGeometry(1, half * 2, 44, 1), sp = spiral.attributes.position!;
+		for (const [skin, color] of [[0, 0x3a3c34], [-0.005, 0x3f6336]] as const) {
+			for (let i = 0; i <= 44; i++) for (let k = 0; k < 2; k++) { const [x, y] = roll[i]!, l = Math.hypot(x, y - 0.062) || 1, f = 1 + skin / l; sp.setXYZ(k * 45 + i, x * f, 0.062 + (y - 0.062) * f, (k ? 1 : -1) * half); }
+			for (let i = 0; i < spiral.index!.count && skin; i += 3) { const ix = spiral.index!, t = ix.getX(i); ix.setX(i, ix.getX(i + 1)); ix.setX(i + 1, t); }
+			spiral.computeVertexNormals();
+			matte.add(spiral, mat(gx - 1.52, 0.001, gz), color);
+		}
+		const slope = 0.045, flatY = 0.058, wedge = (z: number, t: number, lift: number) => new THREE.ExtrudeGeometry(new THREE.Shape([[end - ramp, 0], [end, 0], [end, flatY + lift], [end - ramp + 0.32, flatY + lift], [end - ramp, 0.014 + lift]].map(([x, y]) => new THREE.Vector2(x, y))), { depth: t, bevelEnabled: true, bevelSize: 0.002, bevelThickness: 0.002, bevelSegments: 1 }).translate(0, 0, z);
+		for (const q of [-1, 1]) walnut.add(wedge(gz + q * (half + 0.011) - 0.007, 0.014, 0.016), null, 0xffffff);
+		walnut.add(rbox(0.02, 0.15, half * 2 + 0.05, 0.005, 2), mat(end + 0.012, 0.075, gz), 0xffffff);
+		matte.add(plate([[end - ramp + 0.32, gz - half], [end, gz - half], [end, gz + half], [end - ramp + 0.32, gz + half]], flatY - 0.004, flatY + 0.005, 0.001, [cup, gz, 0.054]), null, 0x3f6336);
+		matte.add(cube, mat(end - ramp + 0.16, 0.007 + (flatY + 0.014) / 2, gz, 0, 0, Math.atan2(slope - 0.001, 0.32), [0.324, 0.008, half * 2]), 0x3f6336);
+		matte.add(lathe([[0.054, 0.0045], [0.054, -0.052], [0, -0.052]], 32, false), mat(cup, flatY, gz), 0x34342f);
+		metal.add(new THREE.TorusGeometry(0.0545, 0.0018, 8, 40).rotateX(Math.PI / 2), mat(cup, flatY + 0.005, gz), 0xd5d6d0);
+		// Pile: short blades, thickest where the light meets the edge
+		const blade = new THREE.BufferGeometry();
+		blade.setAttribute("position", new THREE.Float32BufferAttribute([-0.0016, 0, 0, 0.0016, 0, 0, 0.0004, 0.009, 0.002], 3));
+		blade.setAttribute("normal", new THREE.Float32BufferAttribute([0, 1, 0.2, 0, 1, 0.2, 0, 1, 0.2], 3));
+		for (let i = 0; i < 2600; i++) {
+			const x = span(r, gx - 1.5, end - 0.01), z = span(r, -1, 1), zz = gz + Math.sign(z) * (i % 3 ? Math.abs(z) : 1 - z * z * 0.04) * (half - 0.003);
+			if (Math.hypot(x - cup, zz - gz) < 0.058) continue;
+			const y = x > end - ramp + 0.32 ? flatY + 0.004 : x > end - ramp ? 0.015 + ((x - end + ramp) / 0.32) * slope : 0.0145;
+			matte.add(blade, mat(x, y, zz, r() * 6.28, span(r, -0.3, 0.3), 0, span(r, 0.75, 1.2)), pick(r, [0x4a7340, 0x3f6637, 0x567d48, 0x44693b]));
+		}
+		metal.add(new THREE.CylinderGeometry(0.0028, 0.0028, 0.5, 10), mat(cup, flatY + 0.2, gz), 0xd5d6d0);
+		const flag = new THREE.PlaneGeometry(0.13, 0.085, 8, 2), fp = flag.attributes.position!;
+		for (let i = 0; i < fp.count; i++) { const u = fp.getX(i) / 0.13 + 0.5; fp.setZ(i, 0.012 * Math.sin(u * 5) * u); fp.setY(i, fp.getY(i) * (1 - 0.5 * u) - 0.016 * u * u); }
+		flag.computeVertexNormals();
+		const back = flag.clone(), bi = back.index!;
+		for (let i = 0; i < bi.count; i += 3) { const k = bi.getX(i); bi.setX(i, bi.getX(i + 1)); bi.setX(i + 1, k); }
+		back.computeVertexNormals();
+		for (const f of [flag, back]) matte.add(f, mat(cup + 0.067, flatY + 0.4, gz), 0x9c3b2e);
 		const ball = new THREE.SphereGeometry(0.0213, 20, 14);
-		for (const [x, z] of [[gx + 1.32, gz + 0.3], [gx + 0.9, gz - 0.33], [gx + 1.72, gz + 0.12], [gx + 1.55, gz - 0.42], [gx - 1.1, gz + 0.02]] as const) satin.add(ball, mat(x, x === gx - 1.1 ? 0.0313 : 0.0213, z), 0xe9e7de);
+		for (const [x, z] of [[gx + 1.32, gz + 0.3], [gx + 0.9, gz - 0.33], [gx + 1.72, gz + 0.12], [gx + 1.55, gz - 0.42], [gx - 1.0, gz + 0.02]] as const) satin.add(ball, mat(x, x === gx - 1.0 ? 0.0383 : 0.0213, z), 0xe9e7de);
 		const putter = placer(b.minX + 3.2, 0, b.minZ + 0.62, 0);
 		metal.add(new THREE.CylinderGeometry(0.0055, 0.0045, 0.8, 10).translate(0, 0.42, 0), putter(0, 0, 0, 0, -0.2, 0.18), STEEL);
 		matte.add(new THREE.CylinderGeometry(0.0125, 0.0095, 0.25, 12).translate(0, 0.85, 0), putter(0, 0, 0, 0, -0.2, 0.18), 0x383939);
@@ -332,11 +480,46 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		matte.add(new THREE.TorusGeometry(0.072, 0.007, 8, 28, Math.PI), mat(bx + 0.05, Y + 0.055, -0.66, 1.57), 0x383939);
 		metal.add(lathe([[0, 0], [0.036, 0], [0.036, 0.07], [0.012, 0.1], [0.006, 0.11], [0.003, 0.2], [0, 0.2]], 20), mat(bx - 0.12, Y, -0.86), 0x8d3a28);
 		matte.add(rbox(0.2, 0.016, 0.15, 0.007), mat(bx + 0.12, Y + 0.008, -0.9, 0.4), 0x9c8f74).add(rbox(0.14, 0.014, 0.12, 0.006), mat(bx + 0.1, Y + 0.022, -0.88, 0.9), 0x8f8267);
-		// Ammunition cans below the bench
-		for (const [z, yaw] of [[-0.9, 0.1], [-0.62, -0.06], [0.75, 0.2]] as const) {
-			const at = placer(w.minX + 0.62, 0, z, Math.PI / 2 + yaw);
-			satin.add(rbox(0.15, 0.17, 0.28, 0.006, 1), at(0, 0.086, 0), 0x3d4632).add(rbox(0.156, 0.022, 0.29, 0.005, 1), at(0, 0.18, 0), 0x46503a);
-			metal.add(tube([[0, 0.19, -0.06], [0, 0.215, -0.05], [0, 0.215, 0.05], [0, 0.19, 0.06]], 0.004, 14, 6), at(0, 0, 0), 0x6d7371);
+		// Workbench: tube frame, steel edge, a drawer unit, a slatted shelf
+		const wx = w.minX + 0.64, front = wx + 0.46, G = 0x59635e;
+		metal.add(rbox(0.006, 0.05, 4.79, 0.002, 1), mat(front + 0.001, 0.828, 0), 0x9da3a0);
+		for (let i = 0; i < 17; i++) metal.add(new THREE.SphereGeometry(0.006, 10, 6), mat(front + 0.0035, 0.826, -2.3 + i * 0.2875, 0, 0, 0, [0.45, 1, 1]), STEEL);
+		for (const x of [wx - 0.38, wx + 0.38]) satin.add(rbox(0.04, 0.07, 4.6, 0.008), mat(x, 0.783, 0), G);
+		for (const z of [-2.26, -0.75, 0.75, 2.26]) {
+			for (const x of [wx - 0.38, wx + 0.38]) {
+				satin.add(rbox(0.045, 0.79, 0.045, 0.009, 3), mat(x, 0.4, z), G);
+				metal.add(new THREE.CylinderGeometry(0.027, 0.03, 0.014, 20), mat(x, 0.007, z), 0x6d7371);
+			}
+			satin.add(rbox(0.72, 0.035, 0.035, 0.008), mat(wx, 0.13, z), G);
+		}
+		for (let i = 0; i < 5; i++) walnut.add(rbox(0.125, 0.018, 4.5, 0.004, 1), mat(wx - 0.29 + i * 0.145, 0.157, 0), 0xffffff);
+		{
+			const unit = placer(front - 0.03, 0, 1.5, Math.PI / 2);
+			satin.add(rbox(0.86, 0.36, 0.7, 0.008), unit(0, 0.585, -0.37), 0x4f5a54);
+			for (let i = 0; i < 2; i++) for (let k = 0; k < 2; k++) {
+				const x = -0.212 + i * 0.424, y = 0.675 - k * 0.176, out = i === 1 && k === 0 ? 0.05 : 0;
+				satin.add(rbox(0.412, 0.164, 0.022, 0.007, 3), unit(x, y, -0.008 + out), 0x66716b);
+				if (out) satin.add(cube, unit(x, y - 0.01, -0.02, 0, 0, 0, [0.38, 0.12, 0.09]), 0x4f5a54);
+				metal.add(tube([[-0.055, 0, 0], [-0.05, 0, 0.026], [0.05, 0, 0.026], [0.055, 0, 0]], 0.0045, 16, 8), unit(x, y - 0.03, 0.002 + out), STEEL);
+				metal.add(rbox(0.082, 0.03, 0.004, 0.0015, 1), unit(x, y + 0.035, 0.0045 + out), STEEL);
+				flat(story.label.get(["MISC.", "A - A", "B - Z", "A - A (CONT.)"][i * 2 + k]!)!, unit(x, y + 0.035, 0.0072 + out, 0, 0, 0, [0.07, 0.0175, 1]));
+			}
+		}
+		// Ammunition cans on the shelf: pressed sides, a lid with a rolled edge, a latch, a wire bail
+		for (const [z, yaw] of [[-1.18, 0.08], [-0.98, -0.05], [-0.36, 0.14], [0.1, -0.03], [0.3, 0.06]] as const) {
+			const at = placer(w.minX + 0.86, 0.166, z, Math.PI / 2 + yaw), O = 0x3d4632, L = 0x46503a;
+			satin.add(rbox(0.145, 0.168, 0.272, 0.014, 4), at(0, 0.086, 0), O);
+			for (const s of [-1, 1]) {
+				satin.add(rbox(0.006, 0.1, 0.2, 0.0028, 2), at(s * 0.0725, 0.082, 0), L);
+				satin.add(rbox(0.09, 0.1, 0.006, 0.0028, 2), at(0, 0.075, s * 0.136), L);
+				metal.add(tube([[-0.036, 0, 0], [-0.034, -0.04, 0.008], [0.034, -0.04, 0.008], [0.036, 0, 0]], 0.0028, 18, 6), at(0, 0.152, s * 0.1395, s > 0 ? 0 : Math.PI), 0x6d7371);
+			}
+			satin.add(rbox(0.158, 0.03, 0.288, 0.011, 4), at(0, 0.181, 0), L);
+			satin.add(rbox(0.118, 0.006, 0.24, 0.0028, 2), at(0, 0.1965, 0), O);
+			metal.add(rbox(0.044, 0.062, 0.008, 0.003, 2), at(0, 0.158, 0.1465, 0, -0.03), 0x7a807d);
+			metal.add(new THREE.CylinderGeometry(0.004, 0.004, 0.06, 10).rotateZ(Math.PI / 2), at(0, 0.187, 0.148), 0x9da3a0);
+			satin.add(tube([[0, 0.197, -0.062], [0, 0.216, -0.054], [0, 0.219, 0], [0, 0.216, 0.054], [0, 0.197, 0.062]], 0.0045, 24, 8), at(0, 0, 0), 0x343a2b);
+			flat(story.label.get("RETURN TO: US")!, at(0, 0.09, 0.1396, 0, 0, 0, [0.082, 0.0205, 1]));
 		}
 	}
 
@@ -355,18 +538,53 @@ export function buildRoomStories(layout: FloorLayout, plan: PropPlan, kit: Story
 		// Cake with one slice gone, plates that were not needed, two hats
 		const Y = CAFE_TOP_Y, at = placer(t.x + 0.02, Y, t.z - 0.03, 0.35);
 		matte.add(rbox(0.4, 0.008, 0.29, 0.003, 1), at(0, 0.004, 0), 0xd9d2bd);
-		satin.add(rbox(0.33, 0.07, 0.22, 0.01, 3), at(-0.012, 0.043, 0), 0xe9e2cf);
-		matte.add(cube, at(0.1545, 0.043, 0.0, 0, 0, 0, [0.0015, 0.05, 0.2]), 0x8a5a34);
-		flat(story.cake, at(-0.012, 0.0786, 0, 0, UP, 0, [0.31, 0.2, 1]));
-		for (let i = 0; i < 26; i++) { const s = i / 26 * 2 * (0.32 + 0.21); let x = 0, z = 0; if (s < 0.32) { x = -0.16 + s; z = -0.105; } else if (s < 0.53) { x = 0.16; z = -0.105 + s - 0.32; } else if (s < 0.85) { x = 0.16 - (s - 0.53); z = 0.105; } else { x = -0.16; z = 0.105 - (s - 0.85); } satin.add(new THREE.SphereGeometry(0.009, 8, 6), at(x - 0.012, 0.08, z), 0x2f6b52); }
+		// One corner is cut out, so the cake shows its layers
+		const ICING = 0xe9e2cf, SPONGE = 0xb98a4e, crumb = [0xa87a40, 0xc4965a, 0x93652f];
+		const slab = (m: Place, x0: number, x1: number, z0: number, z1: number, cut?: [number, number]) => {
+			const pts: Array<[number, number]> = cut ? [[x0, z0], [x1, z0], [x1, cut[1]], [cut[0], cut[1]], [cut[0], z1], [x0, z1]] : [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+			for (const [a, b, c, soft] of [[0.009, 0.036, SPONGE, 0.0025], [0.035, 0.0415, 0xeee3c6, 0.002], [0.0405, 0.067, SPONGE, 0.0025]] as const) matte.add(plate(pts, a, b, soft), m(0, 0, 0), c);
+			satin.add(plate(pts, 0.066, 0.0775, 0.0038), m(0, 0, 0), ICING);
+		};
+		const cakeAt = placerFrom(at(-0.012, 0, 0)), nx = 0.079, nz = 0.036;
+		slab(cakeAt, -0.161, 0.161, -0.106, 0.106, [nx, nz]);
+		for (const [x, z, a, b] of [[0, -0.107, 0.33, 0.008], [-0.041, 0.107, 0.248, 0.008], [-0.161, 0, 0.008, 0.22], [0.161, -0.036, 0.008, 0.148]] as const) satin.add(rbox(a, 0.07, b, 0.0036, 3), cakeAt(x, 0.043, z), ICING);
+		for (let i = 0; i < 90; i++) { // crumbs on the cut faces and on the board
+			const k = i % 3, y = span(r, 0.011, 0.064), dot = span(r, 0.0016, 0.0036);
+			matte.add(new THREE.IcosahedronGeometry(dot, 0), k === 0 ? cakeAt(nx, y, span(r, nz, 0.1)) : k === 1 ? cakeAt(span(r, nx, 0.156), y, nz) : cakeAt(span(r, nx, 0.17), 0.009, span(r, nz, 0.12)), pick(r, crumb));
+		}
+		{
+			const w0 = 0.31, d0 = 0.2, g = new THREE.ShapeGeometry(new THREE.Shape([[-w0 / 2, -d0 / 2], [nx - 0.004, -d0 / 2], [nx - 0.004, -nz + 0.004], [w0 / 2, -nz + 0.004], [w0 / 2, d0 / 2], [-w0 / 2, d0 / 2]].map(([x, y]) => new THREE.Vector2(x, y)))), q = g.attributes.position!, t = g.attributes.uv!;
+			for (let i = 0; i < q.count; i++) t.setXY(i, q.getX(i) / w0 + 0.5, q.getY(i) / d0 + 0.5);
+			print.add(g, cakeAt(0, 0.0779, 0, 0, UP), 0xffffff, story.cake);
+		}
+		for (let i = 0; i < 26; i++) { const s = i / 26 * 2 * (0.32 + 0.21); let x = 0, z = 0; if (s < 0.32) { x = -0.16 + s; z = -0.105; } else if (s < 0.53) { x = 0.16; z = -0.105 + s - 0.32; } else if (s < 0.85) { x = 0.16 - (s - 0.53); z = 0.105; } else { x = -0.16; z = 0.105 - (s - 0.85); } if (x > nx - 0.012 && z > nz - 0.012) continue; satin.add(new THREE.SphereGeometry(0.009, 8, 6), at(x - 0.012, 0.08, z), 0x2f6b52); }
 		satin.add(new THREE.CylinderGeometry(0.0035, 0.0035, 0.06, 8), at(0.09, 0.108, -0.05), 0xd0c8b0); matte.add(new THREE.CylinderGeometry(0.0006, 0.0006, 0.01, 5), at(0.09, 0.142, -0.05), 0x393937);
-		const plate = lathe([[0, 0], [0.055, 0], [0.085, 0.01], [0.086, 0.0118], [0.054, 0.002], [0, 0.002]], 28);
-		for (let i = 0; i < 9; i++) matte.add(plate, mat(t.x + 0.3, Y + i * 0.0032, t.z + 0.24, i), 0xe8e4d8);
-		matte.add(plate, mat(t.x - 0.3, Y, t.z - 0.22), 0xe8e4d8);
-		satin.add(rbox(0.055, 0.05, 0.06, 0.008), mat(t.x - 0.3, Y + 0.028, t.z - 0.22, 0.7), 0xe9e2cf); matte.add(cube, mat(t.x - 0.3 + 0.0215, Y + 0.028, t.z - 0.22 - 0.0182, 0.7, 0, 0, [0.0012, 0.036, 0.046]), 0x8a5a34);
-		const hat = lathe([[0.062, 0], [0.004, 0.17], [0, 0.17]], 24);
+		const dish = lathe([[0, 0], [0.055, 0], [0.085, 0.01], [0.086, 0.0118], [0.054, 0.002], [0, 0.002]], 28);
+		for (let i = 0; i < 9; i++) matte.add(dish, mat(t.x + 0.3, Y + i * 0.0032, t.z + 0.24, i), 0xe8e4d8);
+		matte.add(dish, mat(t.x - 0.3, Y, t.z - 0.22), 0xe8e4d8);
+		{
+			const slice = placer(t.x - 0.3, Y + 0.0015, t.z - 0.22, 2.3), sat = placerFrom(slice(0, -0.007, 0));
+			slab(sat, -0.034, 0.034, -0.029, 0.029);
+			satin.add(rbox(0.007, 0.069, 0.063, 0.0033, 3), sat(-0.036, 0.0432, 0.001), ICING).add(rbox(0.074, 0.069, 0.007, 0.0033, 3), sat(-0.0015, 0.0432, 0.031), ICING);
+			satin.add(new THREE.SphereGeometry(0.0085, 14, 10), sat(-0.024, 0.08, 0.02, 0, 0, 0, [1, 0.8, 1]), 0x2f6b52);
+			for (let i = 0; i < 34; i++) matte.add(new THREE.IcosahedronGeometry(span(r, 0.001, 0.0034), 0), i % 2 ? sat(0.034, span(r, 0.012, 0.064), span(r, -0.026, 0.026)) : slice(span(r, 0.03, 0.062), 0.003, span(r, -0.04, 0.04)), pick(r, crumb));
+			// Cake fork, not used
+			const fork = placerFrom(slice(-0.004, 0.0065, -0.058, 0.12));
+			metal.add(tube([[-0.075, 0.0055, 0], [-0.03, 0.002, 0], [0.012, 0.0045, 0], [0.03, 0.001, 0]], 0.0021, 20, 6), fork(0, 0, 0, 0, 0, 0, [1, 0.7, 1.7]), STEEL);
+			for (const z of [-0.0055, 0, 0.0055]) metal.add(tube([[0.026, 0.0013, z * 0.6], [0.036, 0.001, z], [0.058, 0.003, z]], 0.0011, 10, 5), fork(0, 0, 0), STEEL);
+		}
+		// Paper hats: striped card, a glued seam, a rolled edge, a tissue tuft and an elastic
 		const hatAt = [mat(t.x + 0.3, Y + 0.002, t.z - 0.24), mat(c.counterPos.x - 0.2, COUNTER_TOP_Y + 0.002, c.counterPos.z + 1.45)];
-		hatAt.forEach((m, i) => { matte.add(hat, m, [0x9c3b2e, 0x2f6b52][i]!); matte.add(new THREE.IcosahedronGeometry(0.014, 1), m.clone().multiply(mat(0, 0.174, 0)), 0xe6dfc9); });
+		hatAt.forEach((m, n) => {
+			const [main, alt] = [[0x9c3b2e, 0xe6dfc9], [0x2f6b52, 0xe0d8bd]][n]!, H = 0.17, R0 = 0.062, rad = (y: number) => R0 * (1 - y / H) + 0.0035;
+			const hat = placerFrom(m);
+			for (let i = 0; i < 9; i++) { const a = (i / 9) * H * 0.97, b = ((i + 1) / 9) * H * 0.97; matte.add(lathe([[rad(a), a], [rad(b), b]], 40, false), hat(0, 0, 0), i % 2 ? alt! : main!); }
+			matte.add(lathe([[rad(0.05) - 0.002, 0.05], [rad(0) - 0.0012, 0]], 40, false), hat(0, 0, 0), 0xb9b19b);
+			matte.add(new THREE.TorusGeometry(rad(0) - 0.0004, 0.0014, 6, 44).rotateX(Math.PI / 2), hat(0, 0.0012, 0), alt!);
+			matte.add(cube, hat(0, H / 2, (rad(0) + rad(H)) / 2 + 0.0004, 0, -Math.atan2(R0, H), 0, [0.007, Math.hypot(H, R0) * 0.97, 0.0009]), main!);
+			for (let i = 0; i < 26; i++) { const a = i * 2.4, lift = 0.25 + (i % 5) * 0.28, q = 0.023; matte.add(tube([[0, 0, 0], [Math.cos(a) * q * 0.6, lift * q, Math.sin(a) * q * 0.6], [Math.cos(a) * q, lift * q - 0.004, Math.sin(a) * q]], 0.0013, 5, 4), hat(0, H - 0.003, 0), i % 3 ? 0xe6dfc9 : 0xc8a62e); }
+			satin.add(tube([[-rad(0.006), 0.006, 0], [-0.085, 0.0015, 0.03], [-0.045, 0.0012, 0.088], [0.03, 0.0012, 0.082], [0.078, 0.0015, 0.035], [rad(0.006), 0.006, 0]], 0.0008, 36, 4), hat(0, 0, 0, n * 1.3), 0xe9e4d6);
+		});
 		// Confetti, one handful
 		for (let i = 0; i < 70; i++) { const a = r() * 6.28, d = 0.62 + r() * r() * 1.1; matte.add(quad, mat(t.x + Math.cos(a) * d, 0.0014, t.z + Math.sin(a) * d, r() * 6.28, UP, 0, [0.009, 0.009, 1]), pick(r, [0x9c3b2e, 0x2f6b52, 0xc8a62e, 0x2b5f86])); }
 	}

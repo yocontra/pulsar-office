@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type {
 	BossFolderItem,
 	ConferenceScreenContent,
@@ -2124,17 +2125,12 @@ export function buildArchitecture(
 	const weaponsGroup = new THREE.Group();
 	weaponsGroup.name = "WeaponsRoomRack";
 	// Workbench along west wall (clear of steel pegboard at minX + 0.14)
-	const wBenchTop = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.07, 4.8), benchMat);
-	wBenchTop.position.set(weapons.minX + 0.64, 0.82, 0);
+	const wBenchTop = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.036, 4.8, 3, 0.012), benchMat);
+	wBenchTop.position.set(weapons.minX + 0.64, 0.837, 0);
 	wBenchTop.castShadow = true;
 	wBenchTop.receiveShadow = true;
 	weaponsGroup.add(wBenchTop);
-	for (const lz of [-2.15, 0, 2.15]) {
-		const leg = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.79, 0.10), pegMat);
-		leg.position.set(weapons.minX + 0.64, 0.395, lz);
-		leg.castShadow = true;
-		weaponsGroup.add(leg);
-	}
+	// Legs, drawers and shelf: RoomStories.ts
 	// Vertical steel pegboard rack behind workbench
 	const pegboard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.58, 4.76), pegBoardMat);
 	pegboard.position.set(weapons.minX + 0.14, 1.66, 0);
