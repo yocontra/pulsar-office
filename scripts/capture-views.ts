@@ -4,7 +4,7 @@
  */
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { GPU_ARGS, chromium, getViews, openOffice, serveWeb, setView } from "./lib-harness.ts";
+import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView } from "./lib-harness.ts";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const ROOT = join(import.meta.dir, "..");
@@ -13,7 +13,8 @@ const only = arg("views").split(",").filter(Boolean);
 const [shard, shards] = arg("shard", "1/1").split("/").map(Number) as [number, number];
 const [w, h] = arg("size", "1920x1080").split("x").map(Number) as [number, number];
 await mkdir(OUT, { recursive: true });
-const server = serveWeb(resolve(arg("web", join(ROOT, "dist/web"))), process.env.OFFICE_CSP);
+const server = serveWeb(resolve(arg("web", join(ROOT, "dist/web"))));
+await gpuLock();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
 const errors: string[] = [];
 const t0 = performance.now();

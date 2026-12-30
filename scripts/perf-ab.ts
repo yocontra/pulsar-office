@@ -3,15 +3,16 @@
  *   bun scripts/perf-ab.ts --a <web> --b <web> [--views lobby,face] [--size 3440x1440] [--frames 40] [--rounds 3]
  */
 import { resolve } from "node:path";
-import { GPU_ARGS, chromium, getViews, openOffice, serveWeb, setView } from "./lib-harness.ts";
+import { GPU_ARGS, chromium, getViews, gpuLock, openOffice, serveWeb, setView } from "./lib-harness.ts";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
 const [w, h] = arg("size", "3440x1440").split("x").map(Number) as [number, number];
 const only = arg("views", "lobby,corridor,room,face,boss,conference").split(",");
 const frames = Number(arg("frames", "40")), rounds = Number(arg("rounds", "3"));
-const sides = [arg("a"), arg("b")].filter(Boolean).map((p) => serveWeb(resolve(p), process.env.OFFICE_CSP));
+const sides = [arg("a"), arg("b")].filter(Boolean).map((p) => serveWeb(resolve(p)));
 const errors: string[] = [];
 const t0 = performance.now();
+await gpuLock();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
 const q = (d: number[], p: number) => +[...d].sort((x, y) => x - y)[Math.floor(d.length * p)]!.toFixed(2);
 try {

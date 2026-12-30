@@ -1,5 +1,7 @@
 /** Shared browser harness: production-like server, seeded virtual clock, fixed views. */
 import { createRequire } from "node:module";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
@@ -7,8 +9,40 @@ export const { chromium } = require(
 	process.env.PLAYWRIGHT_PATH || "/Users/contra/Projects/pulsar/node_modules/@playwright/test",
 );
 
+/** The CSP the daemon sends for this plugin (src/plugin/index.ts), so a blocked worker or WASM fails here too. */
+const PLUGIN_CSP = [
+	"default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self' blob:",
+	"connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co",
+	"media-src 'self' blob: data:", "img-src 'self' data: blob:", "frame-src 'self'",
+	"style-src 'self' 'unsafe-inline'", "base-uri 'self'",
+].join("; ");
+
+/**
+ * One GPU job at a time across every worktree. Frame times are meaningless when captures overlap,
+ * and the machine is shared. The lock frees itself when its owner process is gone.
+ */
+export async function gpuLock(maxWaitMs = 240_000): Promise<() => void> {
+	const dir = join(tmpdir(), "pulsar-office-gpu.lock");
+	const deadline = Date.now() + maxWaitMs;
+	for (;;) {
+		try {
+			mkdirSync(dir);
+			writeFileSync(join(dir, "pid"), String(process.pid));
+			const release = () => { try { if (readFileSync(join(dir, "pid"), "utf8") === String(process.pid)) rmSync(dir, { recursive: true }); } catch {} };
+			process.on("exit", release);
+			return release;
+		} catch {
+			let alive = true;
+			try { process.kill(Number(readFileSync(join(dir, "pid"), "utf8")), 0); } catch (e: any) { alive = e?.code === "EPERM" || (e?.code === "ENOENT" && Date.now() - (statSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? 0) < 3000); }
+			if (!alive) { rmSync(dir, { recursive: true, force: true }); continue; }
+			if (Date.now() > deadline) throw new Error("GPU lock is busy; try again later");
+			await Bun.sleep(250);
+		}
+	}
+}
+
 /** Mirrors how the plugin serves the app: under /p/office/ and with the daemon's CSP. */
-export function serveWeb(web: string, csp?: string) {
+export function serveWeb(web: string, csp = PLUGIN_CSP) {
 	return Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -16,7 +50,7 @@ export function serveWeb(web: string, csp?: string) {
 			const path = decodeURIComponent(new URL(req.url).pathname).replace(/^\/p\/office/, "");
 			const f = Bun.file(join(web, path === "" || path === "/" ? "index.html" : path));
 			if (!(await f.exists())) return new Response("not found", { status: 404 });
-			return new Response(f, { headers: csp ? { "Content-Security-Policy": csp } : {} });
+			return new Response(f, { headers: { "Content-Security-Policy": csp } });
 		},
 	});
 }
