@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+const PALETTE_KEY = /Mac|iP/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+
 /** Every key the game answers to. The full legend is drawn from this list. */
 const GROUPS: Array<{ title: string; keys: Array<[string[], string]> }> = [
 	{
@@ -26,7 +28,7 @@ const GROUPS: Array<{ title: string; keys: Array<[string[], string]> }> = [
 		title: "Floor",
 		keys: [
 			[["Tab"], "Floor plan"],
-			[["⌘ K"], "Go to anything"],
+			[[PALETTE_KEY], "Go to anything"],
 			[["M"], "Wing meeting"],
 			[["L"], "Leads meeting"],
 			[["C"], "Intercom"],

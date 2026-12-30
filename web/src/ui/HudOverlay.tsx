@@ -82,6 +82,8 @@ interface HudOverlayProps {
 
 export const WEAPON_NAMES: Record<WeaponKind, string> = { bat: "Walnut bat", saw: "Hand saw", gun: "Sidearm" };
 const SLOTS: WeaponKind[] = ["bat", "saw", "gun"];
+/** A new alert is spelled out for this long, then only the count stays while the player looks around. */
+const ALERT_TEXT_MS = 7000;
 /** How long the equipment slots stay up after a change while the player looks around. */
 const SLOTS_MS = 2500;
 
@@ -168,13 +170,21 @@ function promptFor(props: HudOverlayProps): PromptSpec | null {
 function Alerts(props: HudOverlayProps) {
 	const { alertAgents, hud } = props;
 	const [open, setOpen] = useState(false);
+	const [fresh, setFresh] = useState(true);
 	const count = alertAgents.length;
 	const first = alertAgents[0];
 	useEffect(() => {
-		if (count === 0) setOpen(false);
+		if (count === 0) {
+			setOpen(false);
+			return;
+		}
+		setFresh(true);
+		const t = window.setTimeout(() => setFresh(false), ALERT_TEXT_MS);
+		return () => window.clearTimeout(t);
 	}, [count]);
 	if (!first) return null;
 	const expanded = open && hud.controls;
+	const text = count === 1 ? `${first.name} ${waitingFor(first)}` : `${count} people are waiting for you`;
 	return (
 		<div className="hud-alerts">
 			<button
@@ -186,9 +196,7 @@ function Alerts(props: HudOverlayProps) {
 				onClick={() => setOpen((v) => !v)}
 			>
 				<span className="hud-alert-mark" aria-hidden>!</span>
-				<span className="hud-ellipsis" role="status">
-					{count === 1 ? `${first.name} ${waitingFor(first)}` : `${count} people are waiting for you`}
-				</span>
+				<span className="hud-ellipsis" role="status" aria-label={text}>{fresh || hud.controls ? text : count}</span>
 				<Key>G</Key>
 			</button>
 			{expanded && (

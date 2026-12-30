@@ -1,13 +1,13 @@
 :root {
 	--lumon-bg: #071310;
-	--lumon-surface: rgba(9, 25, 21, 0.88);
-	--lumon-surface-strong: rgba(8, 22, 19, 0.96);
-	--lumon-border: rgba(96, 206, 173, 0.34);
-	--lumon-border-strong: rgba(96, 206, 173, 0.65);
-	--lumon-accent: #5ef2c2;
-	--lumon-text: #e4faf2;
-	--lumon-muted: #84c0ae;
-	--lumon-brass: #c9a65a;
+	--lumon-surface: rgba(10, 22, 19, 0.88);
+	--lumon-surface-strong: rgba(10, 22, 19, 0.97);
+	--lumon-border: rgba(241, 243, 236, 0.2);
+	--lumon-border-strong: rgba(241, 243, 236, 0.3);
+	--lumon-accent: #a9dcc6;
+	--lumon-text: #f1f3ec;
+	--lumon-muted: #b9c6be;
+	--lumon-brass: #d6c08c;
 	--lumon-alert: #ff2e42;
 	--lumon-alert-bg: rgba(110, 12, 24, 0.9);
 	--font-sans: "Helvetica Neue", Helvetica, "Inter", Arial, sans-serif;
@@ -353,10 +353,10 @@ select {
 	cursor: pointer;
 }
 
-/* Alerts: one line below the toolbar row, so it never moves. */
+/* Alerts: one line at the end of the toolbar row. Its place does not depend on the toolbar. */
 .hud-alerts {
 	position: absolute;
-	top: calc(var(--hud-edge) + 48px);
+	top: calc(var(--hud-edge) + 4px);
 	right: var(--hud-edge);
 	display: flex;
 	flex-direction: column;
@@ -419,7 +419,8 @@ select {
 .hud-prompt {
 	position: absolute;
 	left: 50%;
-	bottom: 124px;
+	/* Clears a subtitle of three lines, so the two never touch. */
+	bottom: 156px;
 	transform: translateX(-50%);
 	max-width: min(560px, calc(100vw - 2 * var(--hud-edge)));
 	animation: hudIn var(--hud-fade) ease-out;
@@ -716,7 +717,7 @@ select {
 }
 
 .is-touch .hud-subtitle {
-	bottom: 216px;
+	bottom: 290px;
 }
 
 .is-touch .hud-alerts,
@@ -724,9 +725,19 @@ select {
 	top: calc(var(--hud-edge) + 58px);
 }
 
-@media (max-width: 1480px) {
+/* Labels give way to icons before the toolbar can reach the alert line. Names stay in the tooltips. */
+@media (max-width: 1720px) {
 	.hud-tool span {
 		display: none;
+	}
+}
+
+@media (max-width: 1100px) {
+	.hud-alerts {
+		top: calc(var(--hud-edge) + 48px);
+	}
+	.hud-toast {
+		top: calc(var(--hud-edge) + 92px);
 	}
 }
 
@@ -806,7 +817,7 @@ select {
 	align-items: center;
 	justify-content: space-between;
 	padding: 12px 18px;
-	background: #0b241f;
+	background: transparent;
 	border-bottom: 1px solid var(--lumon-border);
 }
 
@@ -817,10 +828,8 @@ select {
 
 .lumon-panel-title {
 	font-family: var(--font-mono);
-	font-size: 12px;
-	font-weight: 700;
-	letter-spacing: 0.14em;
-	text-transform: uppercase;
+	font-size: 15px;
+	font-weight: 600;
 }
 
 .lumon-panel-body {
@@ -847,7 +856,7 @@ select {
 
 .lumon-panel-foot {
 	padding: 12px 18px;
-	background: #081c18;
+	background: transparent;
 	border-top: 1px solid var(--lumon-border);
 	flex-shrink: 0;
 }
@@ -876,31 +885,34 @@ select {
 
 .lumon-btn {
 	padding: 9px 16px;
-	background: rgba(94, 242, 194, 0.14);
-	border: 1px solid var(--lumon-accent);
+	background: rgba(241, 243, 236, 0.1);
+	border: 1px solid var(--lumon-border-strong);
 	color: var(--lumon-text);
 	font-family: var(--font-mono);
-	font-size: 11px;
-	font-weight: 700;
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
+	font-size: 13px;
+	font-weight: 500;
+	border-radius: 2px;
 	cursor: pointer;
 }
 
 .lumon-btn:hover {
-	background: rgba(94, 242, 194, 0.28);
+	background: rgba(241, 243, 236, 0.22);
 }
 
 .lumon-btn.is-approve {
-	background: rgba(34, 197, 94, 0.22);
-	border-color: #4ade80;
-	color: #dcfce7;
+	background: var(--hud-ink);
+	border-color: var(--hud-ink);
+	color: #0a1613;
+}
+
+.lumon-btn.is-approve:hover {
+	background: #fff;
 }
 
 .lumon-btn.is-danger {
-	background: rgba(255, 46, 66, 0.22);
-	border-color: var(--lumon-alert);
-	color: #ffe3e6;
+	background: transparent;
+	border-color: rgba(255, 141, 134, 0.6);
+	color: #ffb9b4;
 }
 
 .lumon-btn.is-ghost {
@@ -917,10 +929,8 @@ select {
 
 .lumon-field label {
 	font-family: var(--font-mono);
-	font-size: 11px;
-	letter-spacing: 0.12em;
+	font-size: 12px;
 	color: var(--lumon-muted);
-	text-transform: uppercase;
 }
 
 .floorplan-svg {
@@ -1076,7 +1086,8 @@ select {
 
 .manager-status-badge {
 	padding: 2px 6px;
-	border: 1px solid rgba(96, 206, 173, 0.35);
+	border: 1px solid transparent;
+	color: var(--lumon-muted);
 	text-align: center;
 	font-size: 11px;
 }
@@ -1113,29 +1124,25 @@ select {
 	justify-content: space-between;
 	gap: 12px;
 	padding: 9px 12px;
-	background: rgba(6, 22, 18, 0.9);
-	border: 1px solid rgba(96, 206, 173, 0.22);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 2px;
 	color: var(--lumon-text);
 	font-family: var(--font-mono);
 	cursor: pointer;
 }
 
 .quickjump-item.is-selected {
-	border-color: var(--lumon-accent);
-	background: rgba(16, 54, 44, 0.94);
-}
-
-.quickjump-item.is-alert {
-	border-color: rgba(255, 62, 78, 0.55);
+	background: rgba(241, 243, 236, 0.13);
 }
 
 .quickjump-label {
-	font-size: 12px;
-	font-weight: 700;
+	font-size: 14px;
+	font-weight: 500;
 }
 
 .quickjump-sub {
-	font-size: 11px;
+	font-size: 12px;
 	color: var(--lumon-muted);
 	margin-top: 2px;
 	overflow: hidden;
@@ -1173,7 +1180,7 @@ select {
 
 .conference-overlay {
 	position: fixed;
-	right: 16px;
+	right: var(--hud-edge);
 	bottom: 68px;
 	z-index: 30;
 	width: min(440px, 92vw);
@@ -1197,7 +1204,7 @@ select {
 .conference-overlay.is-quiet > :not(.conference-head),
 .conference-overlay.is-quiet .conference-head > :not(:first-child),
 .conference-overlay.is-quiet .conference-sub {
-	display: none;
+	display: none !important;
 }
 
 .conference-head {

@@ -1303,6 +1303,7 @@ export function OfficeApp() {
 				<ConferenceOverlay
 					meeting={meeting}
 					quiet={!hud.controls}
+					hidden={cinemaMode && !hud.legend}
 					agents={agents}
 					bargeInActive={bargeInActive}
 					onToggleBargeIn={() => {
@@ -1485,8 +1486,8 @@ export function OfficeApp() {
 				>
 					<div className="lumon-panel" style={{ width: "min(440px, 92vw)" }} onClick={(e) => e.stopPropagation()}>
 						<div className="lumon-panel-head">
-							<span className="lumon-panel-title" style={{ color: "#ff7884" }}>
-								TERMINATE {confirmTerminate.name.toUpperCase()}?
+							<span className="lumon-panel-title" style={{ color: "var(--hud-ink)" }}>
+								Terminate {confirmTerminate.name}?
 							</span>
 						</div>
 						<div className="lumon-panel-body" style={{ gap: 14 }}>
@@ -1504,19 +1505,19 @@ export function OfficeApp() {
 										flashToast(`${confirmTerminate.name} is walking it off`);
 									}}
 								>
-									SPARE · WALK IT OFF
+									Let them walk it off
 								</button>
 								<button
 									type="button"
 									className="lumon-btn"
-									style={{ background: "#b60e22", borderColor: "#ff5c6a", color: "#fff" }}
+									style={{ background: "#b3261e", borderColor: "#b3261e", color: "#fff" }}
 									onClick={() => {
 										const target = confirmTerminate;
 										setConfirmTerminate(null);
 										executeKillNow(target);
 									}}
 								>
-									TERMINATE AGENT
+									Terminate
 								</button>
 							</div>
 						</div>

@@ -43,32 +43,32 @@ export function QuickJumpModal({
 
 	const items = useMemo<QuickJumpItem[]>(() => {
 		const list: QuickJumpItem[] = [
-			{ id: "act-webui", label: "Open Web Console (/p/web/)", sub: "Full dashboard modal from anywhere", badge: "WEB UI", run: () => onJumpSpecial("webui") },
-			{ id: "act-leads", label: "Call Project Leads Meeting [L]", sub: "Gather 1 lead from every project wing in the Boardroom", badge: "LEADS", run: () => onCallLeadsMeeting() },
-			{ id: "act-overview", label: "Toggle Floor Overview (Cutaway)", sub: "Isometric roof-off view [O]", badge: "CAMERA", run: () => onJumpSpecial("overview") },
-			{ id: "act-breaker", label: "Main Breaker [B]", sub: "Cut or restore the power to the whole floor", badge: "POWER", run: () => onJumpSpecial("breaker") },
-			{ id: "act-map", label: "Floor Plan [Tab]", sub: "Map of every wing and desk", badge: "MAP", run: () => onJumpSpecial("map") },
-			{ id: "act-intercom", label: "Intercom [C]", sub: "Broadcast to a project or everyone, and read the message log", badge: "COMMS", run: () => onJumpSpecial("intercom") },
-			{ id: "act-controls", label: "Show Controls [H]", sub: "Every key and what it does", badge: "HELP", run: () => onJumpSpecial("controls") },
-			{ id: "room-conf", label: "Conference Room", sub: "Project meetings & live voice barge-in", badge: "ROOM", run: () => onJumpSpecial("conference") },
-			{ id: "room-coffee", label: "Coffee Room", sub: "Break lounge, espresso bar & idle chat", badge: "LOUNGE", run: () => onJumpSpecial("coffee") },
-			{ id: "room-boss", label: "Boss's Office", sub: "Manager terminal & delivered folders", badge: "ROOM", run: () => onJumpSpecial("boss") },
-			{ id: "room-weapons", label: "Weapons Room", sub: "Bat, Hand Saw, Tactical Sidearm", badge: "ARMORY", run: () => onJumpSpecial("weapons") },
-			{ id: "room-lobby", label: "Reception Lobby", sub: "Fleet Board & elevator", badge: "ROOM", run: () => onJumpSpecial("lobby") },
+			{ id: "act-webui", label: "Open Web Console (/p/web/)", sub: "Full dashboard modal from anywhere", badge: "Web", run: () => onJumpSpecial("webui") },
+			{ id: "act-leads", label: "Call Project Leads Meeting [L]", sub: "Gather 1 lead from every project wing in the Boardroom", badge: "Leads", run: () => onCallLeadsMeeting() },
+			{ id: "act-overview", label: "Toggle Floor Overview (Cutaway)", sub: "Isometric roof-off view [O]", badge: "Camera", run: () => onJumpSpecial("overview") },
+			{ id: "act-breaker", label: "Main Breaker [B]", sub: "Cut or restore the power to the whole floor", badge: "Power", run: () => onJumpSpecial("breaker") },
+			{ id: "act-map", label: "Floor Plan [Tab]", sub: "Map of every wing and desk", badge: "Map", run: () => onJumpSpecial("map") },
+			{ id: "act-intercom", label: "Intercom [C]", sub: "Broadcast to a project or everyone, and read the message log", badge: "Comms", run: () => onJumpSpecial("intercom") },
+			{ id: "act-controls", label: "Show Controls [H]", sub: "Every key and what it does", badge: "Help", run: () => onJumpSpecial("controls") },
+			{ id: "room-conf", label: "Conference Room", sub: "Project meetings & live voice barge-in", badge: "Room", run: () => onJumpSpecial("conference") },
+			{ id: "room-coffee", label: "Coffee Room", sub: "Break lounge, espresso bar & idle chat", badge: "Lounge", run: () => onJumpSpecial("coffee") },
+			{ id: "room-boss", label: "Boss's Office", sub: "Manager terminal & delivered folders", badge: "Room", run: () => onJumpSpecial("boss") },
+			{ id: "room-weapons", label: "Weapons Room", sub: "Bat, Hand Saw, Tactical Sidearm", badge: "Armory", run: () => onJumpSpecial("weapons") },
+			{ id: "room-lobby", label: "Reception Lobby", sub: "Fleet Board & elevator", badge: "Room", run: () => onJumpSpecial("lobby") },
 		];
 		for (const r of rooms) {
 			list.push({
 				id: `mtg-${r.id}`,
 				label: `Call Meeting: ${r.displayName}`,
 				sub: `Gather ${r.agentCount} agents in Conference Room`,
-				badge: "MEETING",
+				badge: "Meeting",
 				run: () => onCallMeeting(r),
 			});
 			list.push({
 				id: `wing-${r.id}`,
 				label: `${r.displayName} Wing`,
 				sub: `${r.agentCount}/${r.desks.length} desks · ${r.busyCount} busy`,
-				badge: r.hasAlert ? `! ${r.alertCount} ALERT` : "WING",
+				badge: r.hasAlert ? `! ${r.alertCount} waiting` : "Wing",
 				alert: r.hasAlert,
 				run: () => onJumpRoom(r.id),
 			});
@@ -79,7 +79,7 @@ export function QuickJumpModal({
 				id: `agent-${a.id}`,
 				label: a.name,
 				sub: `${a.project} · ${a.branch ?? "main"} · ${a.needsYou?.detail ?? a.activity ?? a.status}`,
-				badge: isAlert ? "NEEDS YOU" : a.status.toUpperCase(),
+				badge: isAlert ? "! Waiting" : a.status,
 				alert: isAlert,
 				run: () => onJumpAgent(a.id),
 			});
@@ -119,13 +119,13 @@ export function QuickJumpModal({
 		<div className="modal-backdrop" onClick={onClose}>
 			<div className="lumon-panel" style={{ width: "min(680px, 94vw)" }} onClick={(e) => e.stopPropagation()}>
 				<div className="lumon-panel-head">
-					<span className="lumon-panel-title">Quick-Jump · Command Palette (Cmd/Ctrl+K)</span>
-					<button type="button" className="lumon-btn is-ghost" onClick={onClose}>ESC</button>
+					<span className="lumon-panel-title">Go to</span>
+					<button type="button" className="lumon-btn is-ghost" onClick={onClose}>Close</button>
 				</div>
 				<div className="lumon-panel-body" style={{ gap: 10 }}>
 					<input
 						className="lumon-input"
-						placeholder="Jump to agent, wing, call meeting, open Web UI..."
+						placeholder="A person, a wing, a meeting or a command"
 						value={query}
 						onChange={(e) => setQuery(e.target.value)}
 						autoFocus
@@ -134,6 +134,7 @@ export function QuickJumpModal({
 						{filtered.map((it, idx) => (
 							<button
 								key={it.id}
+								ref={idx === selected ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
 								type="button"
 								className={`quickjump-item ${idx === selected ? "is-selected" : ""} ${it.alert ? "is-alert" : ""}`}
 								onMouseEnter={() => setSelected(idx)}
@@ -152,8 +153,8 @@ export function QuickJumpModal({
 					</div>
 					{bossFolders.length > 0 && (
 						<div className="boss-inbox-strip">
-							<div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--lumon-brass)", letterSpacing: "0.1em", marginBottom: 6 }}>
-								BOSS INBOX ({bossFolders.length} DELIVERED)
+							<div style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--lumon-brass)", marginBottom: 6 }}>
+								Delivered to your desk ({bossFolders.length})
 							</div>
 							{bossFolders.slice(0, 4).map((f) => (
 								<div key={f.agentId} className="boss-inbox-row">
@@ -161,8 +162,8 @@ export function QuickJumpModal({
 										<strong>{f.agentName}</strong> · {f.summary}
 									</span>
 									<span style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-										<button type="button" className="hud-key-btn" onClick={() => { onClose(); onOpenFolder(f.agentId); }}>OPEN</button>
-										<button type="button" className="hud-key-btn is-danger" onClick={() => onDismissFolder(f.agentId)}>DISMISS</button>
+										<button type="button" className="hud-key-btn" onClick={() => { onClose(); onOpenFolder(f.agentId); }}>Open</button>
+										<button type="button" className="hud-key-btn is-danger" onClick={() => onDismissFolder(f.agentId)}>Dismiss</button>
 									</span>
 								</div>
 							))}
