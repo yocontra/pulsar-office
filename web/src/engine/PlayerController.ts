@@ -58,6 +58,7 @@ export class PlayerController {
 	private recoilYaw = 0;
 	private verticalOffset = 0;
 	private verticalVel = 0;
+	private lastStrafeInput = 0;
 	private grounded = true;
 
 	get isSprinting(): boolean {
@@ -66,6 +67,14 @@ export class PlayerController {
 
 	get bobPhase(): number {
 		return this.headBobPhase;
+	}
+
+	getStrafeInput(): number {
+		return this.lastStrafeInput;
+	}
+
+	getVerticalVel(): number {
+		return this.verticalVel;
 	}
 
 	get isLeaningIn(): boolean {
@@ -355,6 +364,7 @@ export class PlayerController {
 			moveF /= mag;
 			moveR /= mag;
 		}
+		this.lastStrafeInput = moveR;
 
 		const sprinting = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
 		this.sprintingNow = sprinting;
