@@ -256,10 +256,21 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		}
 	}
 
-	const capsuleBodyGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.24, 14);
-	capsuleBodyGeo.rotateX(Math.PI / 2);
-	const capsuleCapGeo = new THREE.SphereGeometry(0.044, 12, 10);
-	disposables.push(capsuleBodyGeo, capsuleCapGeo);
+	// The carrier: a clear barrel with a rolled sheet inside, felt rings that seal against the pipe, and brass end caps.
+	const along = (r0: number, r1: number, len: number, seg = 24, open = false) => new THREE.CylinderGeometry(r0, r1, len, seg, 1, open).rotateX(Math.PI / 2);
+	const carrier = {
+		barrel: along(0.05, 0.05, 0.27, 24, true),
+		roll: along(0.034, 0.036, 0.22, 20),
+		band: along(0.0368, 0.0368, 0.034, 20, true),
+		felt: along(0.057, 0.057, 0.024),
+		cap: along(0.052, 0.044, 0.022),
+		knob: along(0.014, 0.018, 0.016, 14),
+	};
+	const barrelMat = new THREE.MeshStandardMaterial({ color: 0xe9e4d2, roughness: 0.08, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false });
+	const paperMat = new THREE.MeshStandardMaterial({ color: 0xe8e2cf, roughness: 0.9 });
+	const feltMat = new THREE.MeshStandardMaterial({ color: 0x15231c, roughness: 1 });
+	const sharedMats: THREE.Material[] = [brassMat, barrelMat, paperMat, feltMat];
+	disposables.push(...Object.values(carrier), barrelMat, paperMat, feltMat);
 
 	const activeCapsules: ActiveCapsule[] = [];
 	const slips: PaperSlip[] = [];
@@ -349,21 +360,22 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		if (curve.curves.length === 0) return;
 		const urgent = priority === "urgent";
 		const color = urgent ? 0xff2f42 : priority === "fyi" ? 0x70f0c8 : 0xffbe5c;
-		const glowMat = new THREE.MeshStandardMaterial({
-			color,
-			emissive: color,
-			emissiveIntensity: 2.8,
-			roughness: 0.15,
-			metalness: 0.4,
-		});
+		// Only the paper band shows the priority. It glows a little, so that it reads through the pipe.
+		const bandMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.45, roughness: 0.6 });
 		const cap = new THREE.Group();
-		const bodyMesh = new THREE.Mesh(capsuleBodyGeo, glowMat);
-		bodyMesh.scale.set(1.18, 1.18, 1.35);
-		cap.add(bodyMesh);
-		for (const sz of [-0.14, 0.14]) {
-			const end = new THREE.Mesh(capsuleCapGeo, brassMat);
-			end.position.z = sz;
-			cap.add(end);
+		const add = (geo: THREE.BufferGeometry, mat: THREE.Material, z = 0, flip = false) => {
+			const m = new THREE.Mesh(geo, mat);
+			m.position.z = z;
+			if (flip) m.rotation.y = Math.PI;
+			cap.add(m);
+		};
+		add(carrier.roll, paperMat);
+		add(carrier.band, bandMat);
+		add(carrier.barrel, barrelMat);
+		for (const side of [-1, 1]) {
+			add(carrier.felt, feltMat, side * 0.128);
+			add(carrier.cap, brassMat, side * 0.15, side > 0);
+			add(carrier.knob, brassMat, side * 0.168, side > 0);
 		}
 
 		const startPt = curve.getPoint(0);
@@ -390,7 +402,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 		pulseElapsed += dt;
 		capsuleLights.forEach((l, k) => {
 			const c = activeCapsules[activeCapsules.length - 1 - k];
-			l.intensity = c ? 0.55 : 0;
+			l.intensity = c ? 0.2 : 0;
 			if (!c) return;
 			l.position.copy(c.mesh.position);
 			l.color.setHex(c.color);
@@ -406,7 +418,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 				c.mesh.traverse((o) => {
 					if ((o as THREE.Mesh).isMesh) {
 						const m = (o as THREE.Mesh).material;
-						if (m !== brassMat && !Array.isArray(m)) m.dispose();
+						if (!Array.isArray(m) && !sharedMats.includes(m)) m.dispose();
 					}
 				});
 				activeCapsules.splice(i, 1);
@@ -447,7 +459,7 @@ export function buildPneumaticTubes(layout: FloorLayout, maxAniso = 8): Pneumati
 			c.mesh.traverse((o) => {
 				if ((o as THREE.Mesh).isMesh) {
 					const m = (o as THREE.Mesh).material;
-					if (m !== brassMat && !Array.isArray(m)) m.dispose();
+					if (!Array.isArray(m) && !sharedMats.includes(m)) m.dispose();
 				}
 			});
 		}
