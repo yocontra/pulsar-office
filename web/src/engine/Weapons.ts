@@ -486,6 +486,13 @@ export class WeaponSystem {
 		return this.aiming && this.equipped !== null;
 	}
 
+	private shellSpawner: ((pos: THREE.Vector3, vel: THREE.Vector3) => boolean) | null = null;
+
+	/** Hands casings to the prop physics. Return false to keep the short-lived particle. */
+	setShellSpawner(fn: (pos: THREE.Vector3, vel: THREE.Vector3) => boolean): void {
+		this.shellSpawner = fn;
+	}
+
 	/**
 	 * Run fn when the current bat or saw stroke lands. Returns false when there is no stroke to wait for,
 	 * and then fn is not used.
@@ -571,6 +578,8 @@ export class WeaponSystem {
 		// The case keeps the speed of the person who fired.
 		const m = playerMotion, sideways = this.va.set(1, 0, 0).applyQuaternion(this.camera.quaternion).setY(0);
 		vel.addScaledVector(sideways, m.velRight).addScaledVector(back.setY(0).normalize(), -m.velForward);
+		// Casings stay on the floor when the prop physics takes them.
+		if (this.shellSpawner?.(start, vel)) return;
 		this.fx.shell(start, vel, this.qa.setFromAxisAngle(this.vc.set(1, 0, 0), Math.PI / 2).premultiply(this.camera.quaternion));
 	}
 

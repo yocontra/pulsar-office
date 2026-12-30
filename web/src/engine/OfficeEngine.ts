@@ -124,8 +124,6 @@ export class OfficeEngine {
 	private power: PowerGrid | null = null;
 	private dressing: SetDressing | null = null;
 	private props: PropPhysics | null = null;
-	/** Melee strokes on their way: the hit is resolved when the bat arrives, not at the click. */
-	private strokes: Array<{ left: number; land: () => void }> = [];
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
 	private readonly tmpSkyColor = new THREE.Color();
@@ -232,6 +230,10 @@ export class OfficeEngine {
 
 		this.audio = new SpatialAudio();
 		this.weapons = new WeaponSystem(this.scene, this.camera);
+		this.weapons.setShellSpawner((pos, vel) => {
+			this.props?.spawnCasing(pos, vel);
+			return this.props !== null;
+		});
 		this.weapons.setShellBounceHandler((pos) => {
 			this.audio.playShellCasing({ x: pos.x, y: pos.y, z: pos.z });
 		});
@@ -1249,9 +1251,9 @@ export class OfficeEngine {
 		else if (eq === "bat") this.player.addCameraKick(heavy ? 0.048 : 0.028, heavy ? -0.088 : -0.055);
 		else this.player.addCameraKick(0.022, (Math.random() - 0.5) * 0.026);
 
-		const wait = this.weapons.timeToContact();
-		if (wait > 0) this.strokes.push({ left: wait, land: () => this.landHit(eq, heavy, onCombatHit) });
-		else this.landHit(eq, heavy, onCombatHit);
+		// A bat or saw hits when it gets there, not on the click.
+		const land = () => this.landHit(eq, heavy, onCombatHit);
+		if (!this.weapons.whenContact(land)) land();
 		return true;
 	}
 
@@ -1334,6 +1336,8 @@ export class OfficeEngine {
 		if (bestId && bestHitPos) {
 			this.weapons.spawnImpactSparks(bestHitPos, heavy || bestHeadshot);
 			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z }, heavy, bestHeadshot);
+			// A struck person shakes what stands near them.
+			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 1.6 : 1) : 0.4, 1);
 			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy);
 			if (res) {
 				if (heavy || bestHeadshot || res.ko) {
@@ -1516,11 +1520,12 @@ export class OfficeEngine {
 
 		if (this.layout) {
 			if (!this.overviewActive) {
-				this.player.update(dt, this.layout);
+				// Hit-stop belongs to the weapon and the target. Look and movement never freeze.
+				this.player.update(fullDt, this.layout);
 				const isAimingGun = this.weapons.isAiming() && this.weapons.getEquipped() === "gun";
 				const targetFov = isAimingGun ? 50 : this.player.isSprinting ? 66 : 62;
 				if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-					this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
+					this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-fullDt * 10));
 					this.camera.updateProjectionMatrix();
 				}
 			}
@@ -1528,17 +1533,13 @@ export class OfficeEngine {
 			const pitchDelta = this.overviewActive ? 0 : this.player.pitch - this.lastPlayerPitch;
 			this.lastPlayerYaw = this.player.yaw;
 			this.lastPlayerPitch = this.player.pitch;
-			this.weapons.update(dt, elapsed, this.overviewActive ? 0 : this.player.getSpeed(), this.player.bobPhase, {
+			this.weapons.update(fullDt, elapsed, this.overviewActive ? 0 : this.player.getSpeed(), this.player.bobPhase, {
 				yawDelta,
 				pitchDelta,
 				strafeInput: this.overviewActive ? 0 : this.player.getStrafeInput(),
 				verticalVel: this.overviewActive ? 0 : this.player.getVerticalVel(),
 				isSprinting: !this.overviewActive && this.player.isSprinting,
 			});
-			for (const s of this.strokes) s.left -= dt;
-			const landed = this.strokes.filter((s) => s.left <= 0);
-			this.strokes = this.strokes.filter((s) => s.left > 0);
-			for (const s of landed) s.land();
 			this.dressing?.update(dt);
 			if (this.props && dt > 0) {
 				const p = this.player.pos;
