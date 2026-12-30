@@ -183,7 +183,10 @@ export class Breakables {
 	}
 
 	/** Tells the engine that a thing is gone. */
-	onGone: ((o: Breakable) => void) | null = null;
+	onGone: ((o: { box: THREE.Box3 }) => void) | null = null;
+	/** Boxes of fixtures that fell or broke, for a floor that is built again. */
+	readonly cleared: THREE.Box3[] = [];
+	clearSpace(box: THREE.Box3): void { this.cleared.push(box.clone()); this.onGone?.({ box }); }
 
 	private hide(o: Breakable): void {
 		o.broken = true;

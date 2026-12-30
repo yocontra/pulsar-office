@@ -38,7 +38,7 @@ export interface VoiceCallbacks {
  *         with seamless Browser Web Speech API streaming fallback.
  *  - Barge-In: Continuous Web Audio mic VAD + SpeechRecognition during Conference Room meetings
  *              cuts agent speech instantly (< 20ms) the moment the operator starts talking.
- *  - TTS: Sentence-pipelined fetch to `/api/plugins/office/tts` played through Web Audio HRTF
+ *  - TTS: Sentence-pipelined fetch to `/api/plugins/office/tts` played through Web Audio
  *         with RMS lip-sync and `speechSynthesis` fallback.
  */
 export class VoiceController {

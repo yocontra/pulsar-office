@@ -383,18 +383,20 @@ export class SpatialAudio {
 		const turn = Math.hypot(forward.x - dir.x, forward.y - dir.y, forward.z - dir.z);
 		if (L.positionX) {
 			// Only when something changed: a still player adds no automation events.
+			// A jump in direction is a click in every sound that plays. The ear follows the head within a few hundredths of a second.
+			const glide = (q: AudioParam, v: number) => { if (this.lastListenerAt === 0) q.setValueAtTime(v, t); else q.setTargetAtTime(v, t, 0.025); };
 			if (Math.abs(moved.x) + Math.abs(moved.y) + Math.abs(moved.z) > 1e-4 || this.lastListenerAt === 0) {
-				L.positionX.setValueAtTime(pos.x, t);
-				L.positionY.setValueAtTime(pos.y, t);
-				L.positionZ.setValueAtTime(pos.z, t);
+				glide(L.positionX, pos.x);
+				glide(L.positionY, pos.y);
+				glide(L.positionZ, pos.z);
 			}
 			if (turn > 1e-4 || this.lastListenerAt === 0) {
-				L.forwardX.setValueAtTime(forward.x, t);
-				L.forwardY.setValueAtTime(forward.y, t);
-				L.forwardZ.setValueAtTime(forward.z, t);
-				L.upX.setValueAtTime(up.x, t);
-				L.upY.setValueAtTime(up.y, t);
-				L.upZ.setValueAtTime(up.z, t);
+				glide(L.forwardX, forward.x);
+				glide(L.forwardY, forward.y);
+				glide(L.forwardZ, forward.z);
+				glide(L.upX, up.x);
+				glide(L.upY, up.y);
+				glide(L.upZ, up.z);
 			}
 		} else {
 			(L as unknown as { setPosition(x: number, y: number, z: number): void }).setPosition(pos.x, pos.y, pos.z);
@@ -418,7 +420,8 @@ export class SpatialAudio {
 
 	private makePanner(pos: Vec3, refDist = 1.8, maxDist = 24.0, rolloff = 1.15): PannerNode {
 		const p = this.ctx!.createPanner();
-		p.panningModel = "HRTF";
+		// HRTF changes its filters in steps while the head turns: measured clicks of -24 dBFS, against -56 dBFS here.
+		p.panningModel = "equalpower";
 		p.distanceModel = "inverse";
 		p.refDistance = refDist;
 		p.maxDistance = maxDist;
@@ -592,7 +595,7 @@ export class SpatialAudio {
 		return this.playAudioBuffer(agentId, pos, decoded, pitchRate);
 	}
 
-	/** Play raw neural TTS Float32Array PCM samples through the agent's 3D HRTF panner & lip-sync analyser. */
+	/** Play raw neural TTS Float32Array PCM samples through the agent's 3D panner & lip-sync analyser. */
 	async playPcmBuffer(
 		agentId: string,
 		pos: Vec3,

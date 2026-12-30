@@ -1236,6 +1236,25 @@ export class WeaponSystem {
 		renderer.autoClear = prevAuto;
 	}
 
+	/**
+	 * Shows every weapon, arm and effect for one picture, so that all their shaders exist. Returns the way back.
+	 * The gun brings a light, and a light changes every shader near it: both cases need a picture.
+	 */
+	showAll(gunLight: boolean): () => void {
+		const hidden: THREE.Object3D[] = [];
+		this.viewScene.traverse((o) => { if (!o.visible) { o.visible = true; hidden.push(o); } });
+		if (!this.tracer.visible) { this.tracer.visible = true; hidden.push(this.tracer); }
+		this.muzzleLight.visible = gunLight;
+		this.fx.setAllVisible(true);
+		this.lamps.setAllVisible(true);
+		return () => {
+			this.fx.setAllVisible(false);
+			this.lamps.setAllVisible(false);
+			for (const o of hidden) o.visible = false;
+			this.muzzleLight.visible = true;
+		};
+	}
+
 	prewarm(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
 		this.ensureEnvironment(renderer);
 		const vis = WEAPON_KINDS.map((k) => this.models[k].visible);

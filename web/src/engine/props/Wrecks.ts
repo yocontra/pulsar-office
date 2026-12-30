@@ -310,6 +310,7 @@ export class Wrecks {
 		this.smashed.add(f.key);
 		const box = this.boxOf(f), at = box.getCenter(new THREE.Vector3()), d = dir ?? { x: 0, y: 0, z: 0 };
 		if (!quiet) this.props.clearDecals(box.clone().expandByScalar(0.01));
+		if (f.kind === "shatter" || f.kind === "fall" || f.kind === "topple") this.breakables.clearSpace(box);
 		if (!quiet && f.sparks) this.fx.sparks(h?.pos ?? at, 16, 2.6);
 		switch (f.kind) {
 			case "shatter": {

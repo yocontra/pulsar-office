@@ -851,6 +851,7 @@ export class OfficeEngine {
 		const gone = ({ box: { min, max } }: { box: THREE.Box3 }) => this.solids?.remove(min.x, max.x, min.z, max.z, min.y);
 		if (this.breakables) {
 			for (const o of this.breakables.objects) if (o.broken) gone(o);
+			for (const box of this.breakables.cleared) gone({ box });
 			this.breakables.onGone = gone;
 		}
 		this.scene.add(this.tubes.group);
@@ -1769,13 +1770,18 @@ export class OfficeEngine {
 	 */
 	private drawEverythingOnce(): void {
 		const undo: Array<() => void> = [];
+		if (this.weaponPass) this.weaponPass.enabled = true;
 		this.scene.traverse((o) => {
 			const { mask } = o.layers, { frustumCulled } = o;
 			o.layers.mask = 1;
 			o.frustumCulled = false;
 			undo.push(() => { o.layers.mask = mask; o.frustumCulled = frustumCulled; });
 		});
-		this.composer.render(0);
+		for (const gunLight of [true, false]) {
+			const hide = this.weapons.showAll(gunLight);
+			this.composer.render(0);
+			hide();
+		}
 		for (const f of undo) f();
 	}
 
