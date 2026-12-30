@@ -87,7 +87,9 @@ export interface RagdollInstance {
 	/** Direction in which the last push takes the balance. */
 	lean: THREE.Vector3;
 	/** Sets the brake of all joints: strong at the hit, weak when the muscles are off. */
-	setTone: ((k: number) => void) | null;
+	setTone: ((k: number, buckle: boolean) => void) | null;
+	/** The person stood inside a chair when the fall began. The chair then pushes the legs out slowly. */
+	inChair: boolean;
 	onImpact: ((pos: Vec3, impactSpeed: number) => void) | undefined;
 }
 
@@ -127,6 +129,7 @@ export function loadRagdollPhysics(): Promise<void> {
 		const w = new R.World({ x: 0, y: -9.81, z: 0 });
 		w.timestep = STEP;
 		w.integrationParameters.numSolverIterations = 10;
+		w.integrationParameters.contact_natural_frequency = 55;
 		const floor = R.ColliderDesc.cuboid(500, 0.5, 500).setTranslation(0, -0.5, 0).setFriction(0.9).setCollisionGroups(SOLID);
 		w.createCollider(floor);
 		world = { R, w, time: 0, advances: 0, dolls: new Set(), statics: new Map(), chairs: new Map() };
@@ -195,6 +198,7 @@ export function createRagdollFromActor(
 		posed: false,
 		lean: new THREE.Vector3(),
 		setTone: null,
+		inChair: false,
 		onImpact: undefined,
 	};
 	// A person has one body: a new fall replaces the old one.
@@ -233,8 +237,8 @@ function build(wd: World, rd: RagdollInstance): void {
 	shape("chest", R.ColliderDesc.roundCuboid(0.105 * size, 0.08 * size, 0.055 * size, 0.055 * size), ribs, chestF);
 	capsule("head", P("head").at.clone().addScaledVector(axisOf(headF, Z), 0.025 * size), axisOf(headF, Y), -0.02 * size, 0.2 * size, 0.095 * size);
 
-	const brakes: Array<(k: number) => void> = [];
-	rd.setTone = (k) => { for (const b of brakes) b(k); };
+	const brakes: Array<(k: number, buckle: boolean) => void> = [];
+	rd.setTone = (k, buckle) => { for (const b of brakes) b(k, buckle); };
 	const joint = (child: RagdollPart, fParent: THREE.Quaternion, fChild: THREE.Quaternion, limits: Limits, tone: number, hinge = false) => {
 		const ci = INDEX[child], pi = INDEX[PARTS[ci]!.parent!];
 		const at = rd.parts[ci]!.at, from = rd.parts[pi]!.at;
@@ -258,7 +262,8 @@ function build(wd: World, rd: RagdollInstance): void {
 			raw.jointSetLimits(j.handle, 3 + k, Math.min(-half, is - 0.01), Math.max(half, is + 0.01));
 			// Muscles without tension still brake a joint.
 			raw.jointConfigureMotorVelocity(j.handle, 3 + k, 0, tone);
-			brakes.push((f) => raw.jointConfigureMotorVelocity(j.handle, 3 + k, 0, tone * f));
+			const knee = child.endsWith("Shin");
+			brakes.push((f, buckle) => knee && buckle ? raw.jointConfigureMotorVelocity(j.handle, 3, 5, 22) : raw.jointConfigureMotorVelocity(j.handle, 3 + k, 0, tone * f));
 		}
 	};
 	const at = (n: RagdollPart) => P(n).at;
@@ -284,8 +289,8 @@ function build(wd: World, rd: RagdollInstance): void {
 		const foreF = frame(elbow.clone().negate(), fore.clone().negate());
 		joint(`${s}Forearm`, upperF, foreF, [[-140, -3], [0, 0], [0, 0]], 0.35, true);
 		joint(`${s}Hand`, foreF, foreF, [[-35, 35], [-25, 25], [-25, 25]], 0.12);
-		capsule(`${s}UpperArm`, at(`${s}UpperArm`), upper, -0.03, upper.length() + 0.02, 0.046 * size);
-		capsule(`${s}Forearm`, at(`${s}Forearm`), fore, -0.02, fore.length() + 0.02, 0.038 * size);
+		capsule(`${s}UpperArm`, at(`${s}UpperArm`), upper, -0.045, upper.length() + 0.02, 0.054 * size);
+		capsule(`${s}Forearm`, at(`${s}Forearm`), fore, -0.02, fore.length() + 0.02, 0.041 * size);
 		const hand = axisOf(P(`${s}Hand`).world, X);
 		capsule(`${s}Hand`, at(`${s}Hand`), hand, 0, 0.16 * size, 0.026 * size);
 
@@ -352,6 +357,8 @@ const solidShape = (R: typeof Rapier, s: Solid) => s.r === undefined
 	: R.ColliderDesc.cylinder((s.maxY - s.minY) / 2, s.r);
 
 function mirrorChair(wd: World, rd: RagdollInstance, chair: ChairBody): void {
+	const hip = rd.parts[0]!.at;
+	if (hip.y > 0.7 && Math.hypot(hip.x - chair.x, hip.z - chair.z) < 0.42) rd.inChair = true;
 	if (wd.chairs.has(chair)) return;
 	const { R, w } = wd;
 	const free = !chair.fixed;
@@ -503,10 +510,21 @@ function stepWorld(wd: World): void {
 	}
 	const before = live.map((d) => {
 		// The legs give way in a quarter of a second, not at once: the body tips over them in the direction of the push.
-		if (d.elapsed < 2.4) d.setTone!(1 + 7 * Math.exp(-d.elapsed / 0.22) + 3 * THREE.MathUtils.smoothstep(d.elapsed, 1, 2.2));
+		// Two straight legs can carry a body that is folded over them. So the knees buckle while the hips are high.
+		if (d.elapsed < 2.4) d.setTone!(1 + 7 * Math.exp(-d.elapsed / 0.22) + 3 * THREE.MathUtils.smoothstep(d.elapsed, 1, 2.2), d.elapsed > 0.25 && d.elapsed < 2.3 && d.pos[0]!.y > 0.38);
 		// Without balance a body does not stop on its knees or in a chair.
-		if (d.elapsed < 2.6) for (const [i, high, a] of LEAN) if (d.pos[i]!.y > (d.elapsed < 1.3 ? high : 0.32)) d.bodies![i]!.applyImpulse(_v.copy(d.lean).multiplyScalar(PARTS[i]!.mass * a * STEP), true);
+		// A body that already goes that way fast enough needs no help.
+		const go = d.bodies![0]!.linvel(), drift = go.x * d.lean.x + go.z * d.lean.z;
+		if (d.elapsed < 2.6 && drift < 1.2) for (const [i, high, a] of LEAN) if (d.pos[i]!.y > (d.elapsed < 1.3 ? high : 0.32)) d.bodies![i]!.applyImpulse(_v.copy(d.lean).multiplyScalar(PARTS[i]!.mass * a * STEP), true);
 		for (let i = 0; i < PARTS.length; i++) { d.prevPos[i]!.copy(d.pos[i]!); d.prevQuat[i]!.copy(d.quat[i]!); }
+		// Folded over the knees with the hips on top is no place to rest: the body rolls to the side that is lower.
+		const hip = d.pos[0]!, over = d.pos[INDEX.chest]!.y < hip.y + 0.05;
+		if (d.elapsed > 0.45 && d.elapsed < 2.8 && over && hip.y > 0.24) {
+			_v.copy(X).applyQuaternion(trunkFrame(_q.copy(d.quat[0]!).multiply(d.parts[0]!.world)));
+			const side = _v.y > 0 ? -1 : 1;
+			_v.setY(0).normalize().multiplyScalar(side * 4 * STEP);
+			for (const i of [INDEX.pelvis, INDEX.belly, INDEX.lThigh, INDEX.rThigh]) d.bodies![i]!.applyImpulse(_v2.copy(_v).multiplyScalar(PARTS[i]!.mass), true);
+		}
 		return [0, 2, 3].map((i) => d.bodies![i]!.linvel().y);
 	});
 	wd.w.step();
@@ -530,7 +548,12 @@ function stepWorld(wd: World): void {
 		// Muscles and carpet take the last energy out of the body, so it comes to rest instead of creeping.
 		const calm = THREE.MathUtils.clamp((d.elapsed - 0.9) / 1.4, 0, 1);
 		for (let i = 0; i < PARTS.length; i++) {
-			const b = d.bodies![i]!, v = b.linvel(), a = b.angvel();
+			const b = d.bodies![i]!;
+			let v = b.linvel(), a = b.angvel();
+			// A guard for deep contacts: no part of a falling person is faster than this.
+			const slow = d.inChair && d.elapsed < 0.7, vk = (slow ? 1.8 : 8) / Math.hypot(v.x, v.y, v.z), ak = (slow ? 4 : 25) / Math.hypot(a.x, a.y, a.z);
+			if (vk < 1) b.setLinvel(v = { x: v.x * vk, y: v.y * vk, z: v.z * vk }, true);
+			if (ak < 1) b.setAngvel(a = { x: a.x * ak, y: a.y * ak, z: a.z * ak }, true);
 			d.pos[i]!.copy(b.translation() as THREE.Vector3);
 			d.quat[i]!.copy(b.rotation() as THREE.Quaternion);
 			fast = Math.max(fast, v.x * v.x + v.y * v.y + v.z * v.z, (a.x * a.x + a.y * a.y + a.z * a.z) * 0.04);

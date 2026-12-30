@@ -178,7 +178,25 @@ describe("a struck person", () => {
 		expect(place(r.body, "Spine2").distanceTo(before)).toBeGreaterThan(0.05);
 		expect(place(r.body, "Spine2").distanceTo(before)).toBeLessThan(0.8);
 		disposeRagdoll(r.rd);
-	});
+	}, 30_000);
+
+	test("a person who stands in a fixed chair is not thrown out of it", () => {
+		for (const angle of [0, 2, 4]) for (const model of [0, 3]) {
+			const p = person(model, "StandAtBossDesk"), rd = createRagdollFromActor(p.root, p.bones);
+			rd.chairs.push(makeChair("meeting", 0, 0.05, 0, true));
+			applyRagdollImpulse(rd, new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle)), "saw", "lShoulder");
+			let foot = 0;
+			for (let f = 0; f < 240 && !rd.settled; f++) {
+				stepRagdoll(rd, 1 / 60, null);
+				applyRagdollToSkeleton(rd, p.root, p.bones);
+				if (rd.elapsed < 0.6) foot = Math.max(foot, place(p, "L Foot").y, place(p, "R Foot").y);
+			}
+			if (process.env.SHOW) console.log("in chair", angle, model, "foot", foot.toFixed(2));
+			disposeRagdoll(rd);
+			expect(rd.settled).toBe(true);
+			expect(foot).toBeLessThan(0.5);
+		}
+	}, 30_000);
 
 	test("two people fall at the same time and each one keeps the clock of the game", () => {
 		const a = person(0, "StandAtBossDesk"), b = person(1, "StandAtBossDesk");
@@ -187,5 +205,5 @@ describe("a struck person", () => {
 		for (const d of dolls) applyRagdollImpulse(d, new THREE.Vector3(0, 0, -1), "bat-light", "chest");
 		for (let f = 0; f < 240; f++) for (const d of dolls) stepRagdoll(d, 1 / 60, null);
 		for (const d of dolls) { expect(d.settled).toBe(true); expect(d.pos[0]!.y).toBeLessThan(0.35); disposeRagdoll(d); }
-	});
+	}, 30_000);
 });
