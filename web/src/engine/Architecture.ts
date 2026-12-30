@@ -1338,14 +1338,12 @@ export function buildArchitecture(
 	};
 
 	for (const cRoom of layout.conferenceRooms) {
-		const confFloor = new THREE.Mesh(
-			new THREE.PlaneGeometry(cRoom.maxX - cRoom.minX, cRoom.maxZ - cRoom.minZ),
-			bossCarpetMat,
-		);
-		confFloor.rotation.x = -Math.PI / 2;
-		confFloor.position.set(cRoom.center.x, 0, cRoom.center.z);
-		confFloor.receiveShadow = true;
-		group.add(confFloor);
+		addFloor(cRoom.maxX - cRoom.minX, cRoom.maxZ - cRoom.minZ, cRoom.center.x, cRoom.center.z, bossCarpetMat, [
+			cRoom.door.pos.x - cRoom.center.x,
+			cRoom.center.z - cRoom.door.pos.z,
+			1.5,
+			2.9,
+		]);
 
 		const confTableGroup = new THREE.Group();
 		confTableGroup.position.set(cRoom.tablePos.x, 0, cRoom.tablePos.z);
@@ -1442,7 +1440,7 @@ export function buildArchitecture(
 			lastDoorKey: "",
 		};
 		renderConfBoard(handle, null);
-		const wbFrame = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.6, 0.08), brassFrameMat);
+		const wbFrame = new THREE.Mesh(pictureFrame(5.0, 2.42, 0.03), brassFrameMat);
 		wbFrame.position.set(cRoom.whiteboardPos.x, cRoom.whiteboardPos.y, cRoom.whiteboardPos.z);
 		wbFrame.rotation.y = cRoom.side === "west" ? Math.PI / 2 : cRoom.side === "east" ? -Math.PI / 2 : 0;
 		group.add(wbFrame);
@@ -1450,7 +1448,7 @@ export function buildArchitecture(
 			new THREE.PlaneGeometry(5.0, 2.42),
 			createEmissiveCanvasMat(wbTex, 0.9, 0.88),
 		);
-		wbScreen.position.z = 0.046;
+		wbScreen.position.z = 0.03;
 		wbFrame.add(wbScreen);
 		confHandles.push(handle);
 	}

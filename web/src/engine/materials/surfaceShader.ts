@@ -94,7 +94,7 @@ const BODY: Record<SurfaceKind, string> = {
 	vec3 tone = vec3(t.b / uSfMean.x) * (1.0 + (h.y - 0.5) * 0.09 + (mac.r - 0.5) * 0.06);
 	tone *= mix(vec3(1.0), vec3(1.0, 0.975, 0.92), h3 * h3);
 	float wet = step(0.91, h3) * mac.b * smoothstep(0.62, 0.2, length(f - h));
-	tone *= mix(vec3(1.0), vec3(0.74, 0.58, 0.36), min(wet * 1.3, 1.0));
+	tone *= mix(vec3(1.0), vec3(0.74, 0.58, 0.36), min(wet * 1.2, 0.75));
 	vec2 e2 = min(f, 1.0 - f) * 0.6;
 	float e = min(e2.x, e2.y) - 0.012;
 	tone *= mix(0.60, 1.0, smoothstep(-0.001, 0.010, e));
@@ -125,7 +125,7 @@ const BODY: Record<SurfaceKind, string> = {
 	if (vSfData.z < 0.0) {
 		wear = exp(-pow(u.x / 0.62, 2.0));
 	} else {
-		vec2 door = vSfData.xy, toward = vec2(sign(-door.x) * (abs(door.x) - vSfData.z), 0.0);
+		vec2 door = vSfData.xy, toward = clamp(door, -vSfData.zw, vSfData.zw) - door;
 		vec2 pd = u - door;
 		float s = clamp(dot(pd, toward) / max(dot(toward, toward), 0.01), 0.0, 1.0);
 		float d1 = length(pd - toward * s);
@@ -191,10 +191,10 @@ const BODY: Record<SurfaceKind, string> = {
 	vec3 t = texture2D(uSfDetail, u * 2.0 + h).rgb;
 	vec3 mac = texture2D(uSfMacro, u * 0.23 + h).rgb;
 	vec3 low = texture2D(uSfMacro, u * vec2(0.9, 1.3) + h.yx).rgb;
-	float tone = t.b / uSfMean.x * (1.0 + (h.x - 0.5) * 0.028 + (mac.r - 0.5) * 0.07);
+	float tone = t.b / uSfMean.x * (1.0 + (h.x - 0.5) * 0.028 + (mac.r - 0.5) * 0.035);
 	float base = exp(-max(u.y - 0.1, 0.0) / 0.2);
 	float rub = min(1.0, low.g * (base * 1.7 + 0.10)) * smoothstep(0.34, 0.56, mac.r + base * 0.12);
-	tone *= 1.0 - 0.07 * base * (0.4 + mac.r) - rub * 0.55;
+	tone *= 1.0 - 0.06 * base * (0.4 + mac.r) - rub * 0.42;
 	diffuseColor.rgb *= tone * mix(vec3(1.0), vec3(1.0, 0.985, 0.95), base * 0.5);
 	vec2 n = sfUnpack(t) * 0.55 + (mac.rb - 0.5) * 0.012;
 	sfRough = roughness + (mac.r - 0.5) * 0.12 + rub * 0.15;

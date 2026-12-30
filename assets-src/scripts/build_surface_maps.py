@@ -112,15 +112,21 @@ info["terrazzo"] = (lin(Image.open(p)).reshape(-1, 3).mean(0).round(4).tolist(),
 
 # --- Macro breakup: R slow tone, G scuffs and scratches, B old water stains (tide lines). Tileable ---
 n = 512
+rng = np.random.default_rng(9)
 slow = np.clip(0.5 + fbm(n, 200) * 0.16, 0, 1)
 scr = np.zeros((n, n))
-for _ in range(150):
-    x, y, a, l = rng.uniform(0, n), rng.uniform(0, n), rng.normal(0, 0.5), rng.uniform(6, 46)
-    s, amp, bend = np.arange(0, l, 0.4), rng.uniform(0.25, 1), rng.normal(0, 0.012)
+for k in range(170):
+    # Two families: long straight rubs from furniture and trolleys, short shallow arcs from shoes.
+    rub = k % 3 == 0
+    x, y, a = rng.uniform(0, n), rng.uniform(0, n), rng.normal(0, 0.07 if rub else 0.3)
+    l, bend = (rng.uniform(40, 150), rng.normal(0, 0.0008)) if rub else (rng.uniform(5, 26), rng.normal(0, 0.006))
+    s, amp = np.arange(0, l, 0.4), rng.uniform(0.12, 0.5) if rub else rng.uniform(0.2, 1)
+    skip = 0.55 + 0.45 * np.sin(s * rng.uniform(0.15, 0.6) + rng.uniform(0, 6))  # the pressure is uneven along the mark
     px = (x + np.cos(a + bend * s) * s).astype(int) % n
     py = (y + np.sin(a + bend * s) * s).astype(int) % n
-    np.maximum.at(scr, (py, px), amp * np.sin(np.pi * s / l) ** 0.5)
-scr = np.clip(ndi.gaussian_filter(scr, 0.6, mode="wrap") * 1.7, 0, 1)
+    for w in range(rng.integers(1, 4)):
+        np.maximum.at(scr, ((py + w) % n, px), amp * skip * np.sin(np.pi * s / l) ** 0.5 * rng.uniform(0.4, 1))
+scr = np.clip(ndi.gaussian_filter(scr, 0.55, mode="wrap") * 1.5, 0, 1)
 f = spectrum(n, 24, 120) + 0.22 * spectrum(n, 6, 24)
 rings = sum(w * np.exp(-(((f - k) / s) ** 2)) for k, s, w in ((0.9, 0.05, 1.0), (1.25, 0.04, 0.65), (1.7, 0.05, 0.45)))
 stain = np.clip(0.75 * rings + 0.28 * np.clip((f - 0.85) * 2, 0, 1), 0, 1)

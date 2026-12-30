@@ -52,7 +52,7 @@ export function doorFrame(width: number, height: number, wall: number, jamb: num
 		for (const s of [-1, 1]) add(casing + 0.02, height + casing, 0.024, s * (half + casing / 2 - 0.01), (height + casing) / 2, z);
 		add(width - 0.02, casing + 0.02, 0.0236, 0, height + casing / 2 - 0.01, z);
 	}
-	add(width - jamb * 2, 0.007, wall - 0.01, 0, 0.0035, mid, 0.0025);
+	add(width - jamb * 2, 0.007, wall + 0.012, 0, 0.0035, mid, 0.003);
 	return mergeParts(parts);
 }
 
@@ -70,7 +70,7 @@ export function cabinet(w: number, h: number, l: number, doors: number, top = tr
 	if (top) add(w, lid, l + 0.012, 0, h - lid / 2, 0, 0.004);
 	const dl = l / doors;
 	for (let i = 0; i < doors; i++) {
-		for (const s of [-1, 1]) add(0.019, h - plinth - lid - 0.012, dl - 0.005, s * (w / 2 - 0.0125), plinth + (h - plinth - lid) / 2, -l / 2 + (i + 0.5) * dl, 0.002);
+		for (const s of [-1, 1]) add(0.019, h - plinth - lid - 0.004, dl - 0.005, s * (w / 2 - 0.0125), plinth + 0.004 + (h - plinth - lid - 0.004) / 2, -l / 2 + (i + 0.5) * dl, 0.002);
 	}
 	return mergeParts(parts);
 }
