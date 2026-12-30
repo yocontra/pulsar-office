@@ -169,7 +169,10 @@ const SAW_DRAWN = 0.72;
 /** From the handle to the part of the barrel that hits, in view metres. */
 const SWEET_SPOT = 0.47;
 /** Taking a weapon from the wall: reach, close the hand, pull. Seconds. */
-const TAKE = { reach: 0.15, grip: 0.2, end: 0.39 };
+const TAKE = { reach: 0.3, grip: 0.35, end: 0.6 };
+/** A hand goes about this far from the eyes; the body steps in for the rest. */
+const ARM_REACH = 0.58;
+const MAX_STEP = 1.35;
 
 const VIEW_SCALE: Record<WeaponKind, number> = { bat: 0.86, saw: 0.94, gun: 1 };
 /** Handle centre and direction in weapon space, for the hands. */
@@ -261,6 +264,8 @@ export class WeaponSystem {
 	private readonly targetAt = new THREE.Vector3();
 	private lungeTo = 0;
 	private takeTime = -1;
+	private takeStep = 0;
+	private takeScale = 1;
 	private readonly rackPose = new THREE.Matrix4();
 	private readonly takePos = new THREE.Vector3();
 	private readonly takeQuat = new THREE.Quaternion();
@@ -505,6 +510,7 @@ export class WeaponSystem {
 		if (far > 3.8 || at.dot(this.vb.set(0, 0, -1).applyQuaternion(this.camera.quaternion)) < far * 0.6) return;
 		this.rackPose.copy(onWall.matrixWorld);
 		this.takeTime = 0;
+		this.takeStep = clamp(far - ARM_REACH - 0.08, 0, MAX_STEP);
 		this.equipProgress = 1;
 	}
 
@@ -828,10 +834,12 @@ export class WeaponSystem {
 			const u = 1 - this.equipProgress, drop = u * u * (1 + 0.5 * u);
 			this.pos.y -= drop * 0.3;
 			this.quat.premultiply(this.qa.setFromAxisAngle(this.va.set(1, 0, 0), -drop * 0.7));
+			this.takeScale = VIEW_SCALE[eq];
 			if (this.takeTime >= 0) this.poseTake(eq, dt);
 			const model = this.models[eq];
+			model.scale.setScalar(this.takeScale);
 			model.quaternion.copy(this.quat);
-			if (eq === "bat") model.position.copy(this.pos).sub(this.va.set(0, BAT_HANDLE_Y * VIEW_SCALE.bat, 0).applyQuaternion(this.quat));
+			if (eq === "bat") model.position.copy(this.pos).sub(this.va.set(0, BAT_HANDLE_Y * this.takeScale, 0).applyQuaternion(this.quat));
 			else model.position.copy(this.pos);
 		}
 		this.poseArms(eq, ads, sprint);
@@ -858,10 +866,10 @@ export class WeaponSystem {
 	private leanIn(p: number, meets: number, dt: number): void {
 		const m = playerMotion;
 		let want = 0;
-		if (this.takeTime >= 0) want = clamp(this.takeTime / TAKE.reach, 0, 1) * (this.takeTime < TAKE.grip ? 0.5 : 0) * m.comfort;
+		if (this.takeTime >= 0) want = this.takeTime < TAKE.grip ? smooth01(this.takeTime / (TAKE.reach * 0.92)) * this.takeStep * m.comfort : 0;
 		else if (this.target && p > 0) want = p <= meets ? this.lungeTo * smooth01(p / meets) : p < 0.62 ? this.lungeTo : 0;
 		want = Math.min(want, Math.max(0, m.wallDistance + m.lunge - 0.3));
-		m.lunge += (want - m.lunge) * (1 - Math.exp(-(want > m.lunge ? 34 : 9) * dt));
+		m.lunge += (want - m.lunge) * (1 - Math.exp(-(want > m.lunge ? 34 : this.takeTime >= 0 ? 6 : 9) * dt));
 		if (m.lunge < 0.0005) m.lunge = 0;
 	}
 
@@ -880,12 +888,14 @@ export class WeaponSystem {
 		this.rackPose.decompose(pos, q, scale);
 		this.inHands(pos, pos);
 		q.premultiply(this.qb.copy(this.camera.quaternion).multiply(this.viewRoot.quaternion).invert());
-		// The rack shows the weapons larger than life. Nearer and at true size gives the same picture, within reach of an arm.
-		pos.multiplyScalar(VIEW_SCALE[eq] / scale.x);
-		if (eq === "bat") pos.add(this.va.set(0, BAT_HANDLE_Y * VIEW_SCALE.bat, 0).applyQuaternion(q));
+		// What is still out of reach is drawn nearer and smaller, which gives the same picture. It grows to its size on the way back.
+		const near = Math.min(VIEW_SCALE[eq] / scale.x, ARM_REACH / pos.length()), size = scale.x * near;
+		pos.multiplyScalar(near);
+		if (eq === "bat") pos.add(this.va.set(0, BAT_HANDLE_Y * size, 0).applyQuaternion(q));
 		// Off the peg first, then home.
 		pos.y += 0.035 * smooth01((t - TAKE.reach) / 0.07);
 		const u = smooth01((t - TAKE.grip) / (TAKE.end - TAKE.grip));
+		this.takeScale = size + (VIEW_SCALE[eq] - size) * u;
 		this.pos.lerpVectors(pos, this.va.copy(this.pos), u);
 		this.quat.copy(q.slerp(this.qb.copy(this.quat), u));
 	}
@@ -1079,7 +1089,7 @@ export class WeaponSystem {
 			const h = eq === "gun" ? GUN_HANDLE : SAW_HANDLE;
 			up.copy(h.up).applyQuaternion(q);
 			fwd.copy(h.forward).applyQuaternion(q);
-			at.copy(h.at).multiplyScalar(VIEW_SCALE[eq]).applyQuaternion(q).add(this.pos);
+			at.copy(h.at).multiplyScalar(this.takeScale).applyQuaternion(q).add(this.pos);
 			// On the wall the weapon lies across the view: the hand comes from the body and turns with the pull.
 			if (this.takeTime >= 0) fwd.lerp(this.vd.copy(at).sub(ELBOW_R).normalize(), 1 - smooth01((this.takeTime - TAKE.grip) / (TAKE.end - TAKE.grip)));
 			R.hold(eq, at, up, fwd, ELBOW_R, this.reachFor(at));

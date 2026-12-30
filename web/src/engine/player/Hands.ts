@@ -12,6 +12,13 @@ const DIGITS = ["T", "I", "M", "R", "P"] as const;
 /** Bones in the order of the model: Hand, Forearm, then three for each digit. */
 const BONES = 17;
 
+/** Wrist to elbow, elbow to shoulder, and where the shoulder is when the arm reaches out: metres, view space, right side. */
+const FOREARM = 0.27;
+const UPPER = 0.31;
+const SHOULDER = new THREE.Vector3(0.23, -0.27, -0.17);
+/** The elbow falls outwards and down. */
+const POLE = new THREE.Vector3(1, -0.7, 0.1);
+
 interface Pose { at: THREE.Vector3[]; turn: THREE.Quaternion[]; centre: THREE.Vector3 }
 
 const frame = (dir: THREE.Vector3, back: THREE.Vector3): THREE.Quaternion => {
@@ -71,6 +78,9 @@ export class HandRig {
 	private readonly q = new THREE.Quaternion();
 	private readonly v = new THREE.Vector3();
 	private readonly m = new THREE.Matrix4();
+	private readonly bend = new THREE.Vector3();
+	private readonly upper = new THREE.Vector3();
+	private elbow: THREE.Bone | null = null;
 
 	private constructor(side: Side) { this.side = side; }
 
@@ -115,7 +125,7 @@ export class HandRig {
 		const old = this.forearm.children[0];
 		old?.traverse((o) => { if ((o as THREE.Mesh).isMesh && !/Watch/.test(o.name)) o.visible = false; });
 		for (const name of ["Cuff", "Sleeve"]) {
-			const c = side(model.getObjectByName(name)), mesh = new THREE.Mesh(c.geo, c.mat);
+			const c = side(model.getObjectByName(name)), mesh = name === "Sleeve" ? this.jointed(own(sleeveWithElbow(c.geo, left ? 2.1 : 0)), c.mat) : new THREE.Mesh(c.geo, c.mat);
 			mesh.frustumCulled = false;
 			this.forearm.add(mesh);
 		}
@@ -123,6 +133,25 @@ export class HandRig {
 		this.skin = skin;
 		this.grip = null;
 		this.group.add(skin);
+	}
+
+	private jointed(geo: THREE.BufferGeometry, mat: THREE.Material): THREE.SkinnedMesh {
+		const mesh = new THREE.SkinnedMesh(geo, mat), fore = new THREE.Bone(), elbow = (this.elbow = new THREE.Bone());
+		elbow.position.z = FOREARM;
+		fore.add(elbow);
+		mesh.add(fore);
+		mesh.bind(new THREE.Skeleton([fore, elbow], [new THREE.Matrix4(), new THREE.Matrix4().makeTranslation(0, 0, -FOREARM)]), new THREE.Matrix4());
+		return mesh;
+	}
+
+	/** Two bones from the wrist to the shoulder. Writes the directions wrist to elbow and elbow to shoulder. */
+	private solveElbow(fore: THREE.Vector3, upper: THREE.Vector3, flip: number): void {
+		const to = upper.copy(SHOULDER).setX(SHOULDER.x * flip).sub(this.wrist), d = Math.min(to.length(), FOREARM + UPPER - 0.012);
+		to.normalize();
+		const cos = Math.min(1, (FOREARM * FOREARM + d * d - UPPER * UPPER) / (2 * FOREARM * d)), sin = Math.sqrt(1 - cos * cos);
+		fore.copy(POLE).setX(POLE.x * flip);
+		fore.addScaledVector(to, -fore.dot(to)).normalize().multiplyScalar(sin).addScaledVector(to, cos);
+		upper.multiplyScalar(d).addScaledVector(fore, -FOREARM).normalize();
 	}
 
 	/** Set how far the fingers move to their grip in this frame. */
@@ -143,15 +172,23 @@ export class HandRig {
 		this.hand.setFromRotationMatrix(this.m.makeBasis(this.x, this.y, this.z));
 		this.wrist.copy(this.centre).applyQuaternion(this.hand).negate().add(at);
 		// A wrist bends about 60 degrees at most; beyond that the elbow gives way.
-		const back = this.v.copy(elbow).sub(this.wrist).normalize(), bend = back.angleTo(this.z);
+		const back = this.v.copy(elbow).sub(this.wrist), far = back.length();
+		back.normalize();
+		// Near the body the elbow is out of view and has a fixed place. A hand that reaches out shows it, so there it is solved.
+		const out = this.elbow ? THREE.MathUtils.smoothstep(far, 0.5, 0.6) : 0;
+		if (out > 0) { this.solveElbow(this.bend, this.upper, flip); back.lerp(this.bend, out).normalize(); }
+		const bend = back.angleTo(this.z);
 		if (bend > 1.0) back.lerp(this.z, 1 - 1.0 / bend).normalize();
 		// The forearm shares the hand's roll as far as its own direction permits.
 		this.x.addScaledVector(back, -this.x.dot(back)).normalize();
 		this.y.crossVectors(back, this.x);
 		this.forearm.quaternion.setFromRotationMatrix(this.m.makeBasis(this.x, this.y, back));
 		this.forearm.position.copy(this.wrist);
-		// The sleeve covers the whole arm when the hand reaches far out.
-		this.forearm.scale.z = Math.max(1, this.wrist.distanceTo(elbow) / 0.46);
+		if (this.elbow) {
+			// The upper sleeve in the frame of the forearm.
+			if (out > 0) this.elbow.quaternion.setFromUnitVectors(Z, this.upper.applyQuaternion(this.q.copy(this.forearm.quaternion).invert())).slerp(STRAIGHT, 1 - out);
+			else this.elbow.quaternion.identity();
+		} else this.forearm.scale.z = Math.max(1, far / 0.46);
 		const body = this.skin ?? this.standIn;
 		body.position.copy(this.wrist);
 		body.quaternion.copy(this.hand);
@@ -166,6 +203,56 @@ export class HandRig {
 			b.quaternion.slerp(this.q, t);
 		}
 	}
+}
+
+const Z = new THREE.Vector3(0, 0, 1);
+const STRAIGHT = new THREE.Quaternion();
+
+/**
+ * The sleeve model ends below the elbow. Its last part is drawn out to the shoulder, two bones bend it, and the
+ * cloth gets the folds of a jacket: slack rings that gather at the elbow, and long pulls that run round the forearm.
+ */
+function sleeveWithElbow(src: THREE.BufferGeometry, turn: number): THREE.BufferGeometry {
+	const g = src.clone(), pos = g.getAttribute("position"), n = pos.count;
+	const index = new Uint16Array(n * 4), weight = new Float32Array(n * 4);
+	for (let i = 0; i < n; i++) {
+		const x = pos.getX(i), y = pos.getY(i);
+		let z = pos.getZ(i);
+		if (z > 0.24) z = 0.24 + (z - 0.24) * 1.95;
+		const a = Math.atan2(y, x) + turn, r = Math.hypot(x, y), near = Math.exp(-(((z - FOREARM) / 0.07) ** 2)), low = THREE.MathUtils.smoothstep(z, 0.05, 0.12) * (1 - THREE.MathUtils.smoothstep(z, 0.2, 0.3));
+		// A fold is a narrow ridge with a wide valley. Each ring is open on one side.
+		const ridge = (p: number) => Math.exp(2.2 * (Math.cos(p) - 1)) - 0.36;
+		const rings = ridge(z * 235 + 1.5 * Math.sin(a + 0.6) + 0.7 * Math.sin(2 * a + z * 18)) * (0.45 + 0.55 * Math.cos(a - 1.2));
+		const pulls = ridge(z * 82 + 2.1 * a) * (0.5 + 0.5 * Math.sin(a * 1.0 + z * 30 + 0.8));
+		const upper = THREE.MathUtils.smoothstep(z, 0.32, 0.4) * ridge(z * 95 - 1.4 * Math.sin(a + 2)) * 0.0035;
+		const k = 1 + (near * rings * 0.0062 + low * pulls * 0.0036 + upper) / r;
+		pos.setXYZ(i, x * k, y * k, z);
+		const w = THREE.MathUtils.smoothstep(z, FOREARM - 0.055, FOREARM + 0.055);
+		index[i * 4 + 1] = 1;
+		weight[i * 4] = 1 - w;
+		weight[i * 4 + 1] = w;
+	}
+	g.setAttribute("skinIndex", new THREE.BufferAttribute(index, 4));
+	g.setAttribute("skinWeight", new THREE.BufferAttribute(weight, 4));
+	// The first and last column share their place; their normals must stay equal, or the seam shows.
+	const seam = new Map<string, number[]>();
+	for (let i = 0; i < n; i++) { const k = `${Math.round(pos.getX(i) * 2e4)},${Math.round(pos.getY(i) * 2e4)},${Math.round(pos.getZ(i) * 2e4)}`, s = seam.get(k); if (s) s.push(i); else seam.set(k, [i]); }
+	g.deleteAttribute("normal"); // stored in 8 bits, too coarse to add up in
+	g.computeVertexNormals();
+	const pending: number[] = [];
+	const was = src.getAttribute("normal"), nor = g.getAttribute("normal"), sum = new THREE.Vector3(), v = new THREE.Vector3(), old = new THREE.Vector3();
+	for (const ids of seam.values()) for (const i of ids) {
+		old.fromBufferAttribute(was, i);
+		sum.set(0, 0, 0);
+		// Only neighbours that face the same way: the lining shares places with the cloth at the hem.
+		for (const k of ids) if (v.fromBufferAttribute(was, k).dot(old) > 0.5) sum.add(v.fromBufferAttribute(nor, k));
+		// A triangle without area has no normal, and a zero normal turns the picture black.
+		if (!(sum.lengthSq() > 1e-6)) sum.copy(old);
+		sum.normalize();
+		pending.push(i, sum.x, sum.y, sum.z);
+	}
+	for (let i = 0; i < pending.length; i += 4) nor.setXYZ(pending[i]!, pending[i + 1]!, pending[i + 2]!, pending[i + 3]!);
+	return g;
 }
 
 function mirrored(src: THREE.BufferGeometry): THREE.BufferGeometry {
