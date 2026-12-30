@@ -12,6 +12,7 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 import { BodyRig, withSteadyFingers, type BodyInput } from "./characters/BodyRig.ts";
+import { buildMotions, loadMotion, type MotionLibrary, type MotionName, type Pace } from "./characters/MotionClips.ts";
 import { FaceRig } from "./characters/FaceRig.ts";
 import { classifyMaterial, enhanceCharacterMaterial, measureFaceFrame } from "./characters/CharacterMaterials.ts";
 import {
@@ -58,7 +59,9 @@ export interface ActorSnapshot {
 
 const CLIP_NAMES = Object.keys(CHARACTER_CLIPS.clips) as CharacterClipName[];
 /** Crossfade length (seconds) into each clip. */
-const CLIP_FADE: Record<CharacterClipName, number> = {
+const CLIP_FADE: Record<MotionName, number> = {
+	WalkFree: 0.3,
+	SprintFree: 0.3,
 	SeatedTyping: 0.35,
 	SeatedIdle: 0.45,
 	SeatedAlertWave: 0.28,
@@ -141,8 +144,12 @@ interface AgentActor {
 	lastAgent: OfficeAgent;
 	/** Baked-clip playback; null when the GLB has no usable clips (procedural fallback). */
 	mixer: THREE.AnimationMixer | null;
-	actions: Partial<Record<CharacterClipName, THREE.AnimationAction>>;
-	currentClip: CharacterClipName | null;
+	actions: Partial<Record<MotionName, THREE.AnimationAction>>;
+	currentClip: MotionName | null;
+	/** Ground speed and length of the walk and run loops of this body, at scale 1. */
+	pace: Pace;
+	/** Legs run instead of walk. */
+	running: boolean;
 	/** Eyes, lids, brows and mouth; null when the rig lacks the bones. */
 	face: FaceRig | null;
 	/** Planted feet, hands on keys, free arms, posture; null when the rig lacks the bones. */
@@ -674,7 +681,8 @@ const ZONE_BONE: Record<RagdollHitZone, string> = {
 	lShoulder: "Bip01 L UpperArm", rShoulder: "Bip01 R UpperArm", lLeg: "Bip01 L Calf", rLeg: "Bip01 R Calf",
 };
 /** Clips that only some models have, with the clip to use in their place. */
-const CLIP_STAND_IN: Partial<Record<CharacterClipName, CharacterClipName>> = {
+const CLIP_STAND_IN: Partial<Record<MotionName, MotionName>> = {
+	WalkFree: "WalkCarryFolder", SprintFree: "SprintCarryFolder",
 	SeatedTalking: "SeatedIdle", StandTalking: "StandAtBossDesk", StandCoffeeHold: "StandAtBossDesk",
 };
 const HIT_CHAIN: ReadonlyArray<readonly [string, number]> = [["Bip01 Spine1", 0.6], ["Bip01 Spine2", 0.4], ["Bip01 Head", 0.8]];
@@ -685,6 +693,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	const actors = new Map<string, AgentActor>();
 	let nextActorIndex = 0;
 	let mixerFrame = 0;
+	let motion: MotionLibrary | null = null;
+	const motionCache = new Map<number, ReturnType<typeof buildMotions>>();
+	const motionWaiting = new Set<AgentActor>();
+	void loadMotion().then((lib) => {
+		if (!lib) return;
+		motion = lib;
+		for (const actor of actors.values()) motionWaiting.add(actor);
+	});
 	/** View of the player, taken from the camera that draws the people. */
 	const viewFrom = new THREE.Vector3();
 	const viewDir = new THREE.Vector3(0, 0, -1);
@@ -1033,6 +1049,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			mixer,
 			actions,
 			currentClip: null,
+			pace: { walk: CHARACTER_CLIPS.walkSpeed, walkLoop: CHARACTER_CLIPS.clips.WalkCarryFolder.duration, run: CHARACTER_CLIPS.sprintSpeed, runLoop: CHARACTER_CLIPS.clips.SprintCarryFolder.duration },
+			running: false,
 			face,
 			body,
 			gaze: "work",
@@ -1092,16 +1110,18 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	 * Make `name` the active clip. `fade` = 0 switches instantly (snaps and first frame).
 	 * Returns false when the GLB does not contain the clip (the caller then poses procedurally).
 	 */
-	const playClip = (actor: AgentActor, name: CharacterClipName, fade: number): boolean => {
+	const playClip = (actor: AgentActor, name: MotionName, fade: number): boolean => {
 		const next = actor.actions[name] ?? actor.actions[(name = CLIP_STAND_IN[name] ?? name)];
 		if (!actor.mixer || !next) return false;
 		if (actor.currentClip === name) return true;
 		const prev = actor.currentClip ? actor.actions[actor.currentClip] : undefined;
-		const locomotionClip = name === "WalkCarryFolder" || name === "SprintCarryFolder";
+		const strides = (n: MotionName | null) => n === "WalkCarryFolder" || n === "SprintCarryFolder" || n === "WalkFree" || n === "SprintFree";
+		const locomotionClip = strides(name);
 		if (!next.isRunning()) {
 			next.reset();
 			// Seated / standing loops start out of phase so a pod of four never moves in unison
-			next.time = locomotionClip ? 0 : (actor.phase / (Math.PI * 2)) * next.getClip().duration;
+			// Between two gaits the same foot stays in front.
+			next.time = locomotionClip ? (prev && strides(actor.currentClip) ? (prev.time / prev.getClip().duration) * next.getClip().duration : 0) : (actor.phase / (Math.PI * 2)) * next.getClip().duration;
 		}
 		next.enabled = true;
 		next.setEffectiveTimeScale(1);
@@ -1118,6 +1138,34 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		}
 		actor.currentClip = name;
 		return true;
+	};
+
+	/** Replace the base poses by motion capture. Safe at any moment: the next frame starts the wanted clip again. */
+	const installMotion = (actor: AgentActor, lib: MotionLibrary) => {
+		const models = assets.models.refiners;
+		const slot = actor.lastAgent.avatarIndex % Math.max(1, models.length);
+		const gltf = models[slot];
+		if (!actor.mixer || !gltf || actor.combatState !== "none") return;
+		// Measured on the untouched scene of the model, so the pose of the actor does not matter.
+		gltf.scene.updateMatrixWorld(true);
+		const source = new Map<string, { bone: THREE.Bone; restQuat: THREE.Quaternion; restPos: THREE.Vector3 }>();
+		gltf.scene.traverse((o) => {
+			if ((o as THREE.Bone).isBone) source.set(normBone(o.name), { bone: o as THREE.Bone, restQuat: o.quaternion, restPos: o.position });
+		});
+		const own = gltf.animations.map((c) => (c.name === "SeatedTyping" ? withSteadyFingers(c) : c));
+		// Odd models are the women of the library (scripts/blender/build_characters.py).
+		const built = motionCache.get(slot) ?? buildMotions(lib, slot % 2 === 1, gltf.scene, source, own);
+		motionCache.set(slot, built);
+		if (!built) return;
+		actor.body?.restore();
+		actor.mixer.stopAllAction();
+		for (const [name, clip] of Object.entries(built.clips) as Array<[MotionName, THREE.AnimationClip]>) {
+			const action = actor.mixer.clipAction(clip);
+			action.setLoop(THREE.LoopRepeat, Infinity);
+			actor.actions[name] = action;
+		}
+		actor.pace = built.pace;
+		actor.currentClip = null;
 	};
 
 	const stopClips = (actor: AgentActor) => {
@@ -1543,6 +1591,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				continue;
 			}
 			const created = createActor(a, slot, badgeScale);
+			if (motion) installMotion(created, motion);
 			actors.set(a.id, created);
 			if (!isInitialLoad) {
 				created.root.position.set(ELEVATOR_POS.x, 0, ELEVATOR_POS.z + 0.55);
@@ -1786,7 +1835,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.mugMesh.visible = false;
 		actor.sitSlide = 0;
 		// A snap is a cut, not a blend: the stride must already be in full swing on the next frame
-		playClip(actor, mode === "walking-to-boss" ? "WalkCarryFolder" : "SprintCarryFolder", 0);
+		actor.running = mode !== "walking-to-boss";
+		actor.groundSpeed = actor.running ? Math.min(SPRINT_SPEED, actor.pace.run * 1.2) : actor.pace.walk;
+		playClip(actor, actor.running ? "SprintCarryFolder" : "WalkCarryFolder", 0);
 	};
 
 	const snapAtBossDesk: AgentCharacterSystem["snapAtBossDesk"] = (agentId, layout, slotIndex) => {
@@ -1985,7 +2036,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		return true;
 	};
 
-	const bodyInput: BodyInput = { dt: 0, seated: false, moving: false, sprinting: false, carrying: false, breath: 0, holdHands: false, typing: false, near: false, cup: false, sip: 0 };
+	const bodyInput: BodyInput = { dt: 0, seated: false, moving: false, sprinting: false, carrying: false, breath: 0, holdHands: false, typing: false, near: false, swing: false, cup: false, sip: 0 };
 	const gazeInput = { dt: 0, headQuat: new THREE.Quaternion(), eyePos: new THREE.Vector3(), target: new THREE.Vector3(), shifted: false, talk: 0, alert: 0, reading: false };
 	const tmpScale = new THREE.Vector3();
 
@@ -2070,6 +2121,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		for (const actor of actors.values()) {
 			const agent = agentsById.get(actor.agentId) ?? actor.lastAgent;
 			actor.lastAgent = agent;
+			if (motion && motionWaiting.size > 0 && actor.combatState === "none" && motionWaiting.delete(actor)) installMotion(actor, motion);
 
 			// Kicked swivel chair
 			if (Math.abs(actor.chairKickSpin) > 0.05) {
@@ -2287,7 +2339,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					actor.locomotion === "sprinting-back" ||
 					actor.locomotion === "walking-to-conference" ||
 					actor.locomotion === "walking-to-huddle";
-				const cruise: number = sprinting ? SPRINT_SPEED : WALK_SPEED;
+				const cruise: number = sprinting ? Math.min(SPRINT_SPEED, actor.pace.run * 1.2) : Math.min(WALK_SPEED, actor.pace.walk * actor.baseScale.z);
 				const accel = sprinting ? 5.2 : 2.3;
 				const wp0 = actor.path[actor.pathIdx];
 				if (wp0) {
@@ -2351,7 +2403,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					}
 				}
 				// Two steps in one clip loop, at the rate of the clip.
-				actor.stridePhase += dt * (speed / cruise) * Math.PI * 2 / (sprinting ? CHARACTER_CLIPS.clips.SprintCarryFolder.duration : CHARACTER_CLIPS.clips.WalkCarryFolder.duration);
+				actor.running = speed > (actor.running ? 1.9 : 2.25);
+				actor.stridePhase += dt * (speed / ((actor.running ? actor.pace.run : actor.pace.walk) * actor.baseScale.z)) * Math.PI * 2 / (actor.running ? actor.pace.runLoop : actor.pace.walkLoop);
 				const stepCount = Math.floor(actor.stridePhase / Math.PI);
 				if (stepCount > actor.lastStepCount) {
 					actor.lastStepCount = stepCount;
@@ -2576,17 +2629,19 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					talkAmp > 0.06 ||
 					(isInMeeting && meetingSpeakerId === actor.agentId) ||
 					(isCoffee && coffeeSpeakerId === actor.agentId);
-				const wanted: CharacterClipName =
+				const walk: MotionName = actor.carryFolder ? "WalkCarryFolder" : "WalkFree";
+				const run: MotionName = actor.carryFolder ? "SprintCarryFolder" : "SprintFree";
+				const wanted: MotionName =
 					isMoving && speed === 0
 						? "StandAtBossDesk"
 						: actor.locomotion === "walking-to-boss" ||
 					actor.locomotion === "walking-to-coffee" ||
 					actor.locomotion === "leaving-to-elevator"
-						? "WalkCarryFolder"
+						? walk
 						: actor.locomotion === "sprinting-back" ||
 							actor.locomotion === "walking-to-conference" ||
 							actor.locomotion === "walking-to-huddle"
-							? "SprintCarryFolder"
+							? (actor.running ? run : walk)
 							: isCoffee
 								? isSpeakingNow
 									? "StandTalking"
@@ -2701,11 +2756,12 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					actor.modelRoot.position.set(0, 0, 0);
 					actor.modelRoot.rotation.set(actor.leanPitch, 0, actor.leanRoll);
 					const action = actor.actions[desired]!;
-					if (desired === "WalkCarryFolder") action.timeScale = speed > 0 ? speed / (CHARACTER_CLIPS.walkSpeed * actor.baseScale.z) : 1;
-					else if (desired === "SprintCarryFolder") action.timeScale = speed > 0 ? speed / (CHARACTER_CLIPS.sprintSpeed * actor.baseScale.z) : 1;
+					const gait = desired === walk ? actor.pace.walk : desired === run ? actor.pace.run : 0;
+					if (gait > 0 && isMoving) action.timeScale = speed > 0 ? speed / (gait * actor.baseScale.z) : 1;
 					else if (desired === "SeatedTyping") {
+						// Captured body motion never stops; only the model's own typing loop is slowed for a pause.
 						const baseRate = 0.92 + ((actor.actorIndex * 37) % 19) * 0.015;
-						action.timeScale = actor.deskMode === "burst" ? baseRate : actor.deskMode === "pause" ? 0.16 : 0.08;
+						action.timeScale = actor.actions.WalkFree || actor.deskMode === "burst" ? baseRate : actor.deskMode === "pause" ? 0.16 : 0.08;
 					} else {
 						action.timeScale = 1;
 					}
@@ -2744,7 +2800,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						bodyInput.dt = poseDt;
 						bodyInput.seated = isSeated || isInMeeting;
 						bodyInput.moving = isMoving && speed > 0;
-						bodyInput.sprinting = desired === "SprintCarryFolder";
+						bodyInput.sprinting = desired === run;
+						bodyInput.swing = !actor.actions.WalkFree;
 						bodyInput.carrying = actor.carryFolder;
 						bodyInput.holdHands = (isSeated || isInMeeting) && !actor.waving;
 						bodyInput.typing = isSeated && desired === "SeatedTyping";
@@ -2848,7 +2905,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						if ((isMoving || (isAtBoss && actor.handoffTimer > 0 && !actor.handoffFolderCommitted)) && actor.carryFolder) {
 							actor.folderMesh.visible = placeFolderFromBones(
 								actor,
-								desired === "SprintCarryFolder" ? "SprintCarryFolder" : "WalkCarryFolder",
+								desired === run ? "SprintCarryFolder" : "WalkCarryFolder",
 							);
 						} else {
 							actor.folderMesh.visible = false;

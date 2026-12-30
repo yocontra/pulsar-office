@@ -27,6 +27,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+`dist/web/models/motion.bin` holds walk, run, stand, talk, cup and seated motion capture loops from the same library (`Assets/Animations`: `m_`/`f_` `walk_neutral`, `run_neutral`, `idle_neutral_01`, `gestic_talk_neutral_01`, `drink_idle`, `sit_table_idle_neutral_01`), converted by `scripts/blender/bake_motion.py`. Same copyright holder and MIT License: Copyright (c) 2020 Microsoft.
+
 ## Poly Haven (CC0 1.0)
 The bundled PBR surface texture maps and indoor environment HDRI (`dist/web/textures/`) are sourced from [Poly Haven](https://polyhaven.com/) under CC0 1.0 Universal (public domain).
 
