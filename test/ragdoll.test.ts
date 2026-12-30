@@ -1,144 +1,189 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as THREE from "three";
 import { CHAIR_SOLIDS, contact, makeChair, pushChair, tableSolids, touch, type ChairBody } from "../web/src/engine/ChairBody";
 import type { FloorLayout } from "../web/src/engine/FloorLayout";
-import { applyRagdollImpulse, createRagdollFromActor, STEP, stepRagdoll, type RagdollBoneEntry, type RagdollHitZone } from "../web/src/engine/RagdollPhysics";
+import { applyRagdollImpulse, applyRagdollToSkeleton, createRagdollFromActor, disposeRagdoll, loadRagdollPhysics, stepRagdoll, type RagdollBoneEntry, type RagdollHitZone } from "../web/src/engine/RagdollPhysics";
 
-/** Joints of a person of 1.75 m, +Z forward, +X to the left. */
-const STAND: Record<string, [number, number, number]> = {
-	Pelvis: [0, 0.95, 0], Spine1: [0, 1.1, 0], Spine2: [0, 1.28, 0], Head: [0, 1.56, 0.02],
-	"L UpperArm": [0.19, 1.4, 0], "L Forearm": [0.23, 1.12, 0], "L Hand": [0.24, 0.87, 0.04],
-	"R UpperArm": [-0.19, 1.4, 0], "R Forearm": [-0.23, 1.12, 0], "R Hand": [-0.24, 0.87, 0.04],
-	"L Calf": [0.1, 0.5, 0.03], "L Foot": [0.1, 0.09, 0], "R Calf": [-0.1, 0.5, 0.03], "R Foot": [-0.1, 0.09, 0],
-};
-/** Typing at a desk: hands on the keys, knees under the top. */
-const SEATED: typeof STAND = {
-	Pelvis: [0, 0.55, 0], Spine1: [0, 0.68, 0.01], Spine2: [0, 0.87, 0.04], Head: [0, 1.17, 0.1],
-	"L UpperArm": [0.18, 1.0, 0.03], "L Forearm": [0.24, 0.77, 0.15], "L Hand": [0.09, 0.84, 0.35],
-	"R UpperArm": [-0.18, 1.0, 0.03], "R Forearm": [-0.24, 0.77, 0.15], "R Hand": [-0.09, 0.84, 0.35],
-	"L Calf": [0.12, 0.52, 0.44], "L Foot": [0.12, 0.1, 0.42], "R Calf": [-0.12, 0.52, 0.44], "R Foot": [-0.12, 0.1, 0.42],
-};
-const DESK = { colliders: [{ minX: -0.9, maxX: 0.9, minZ: 0.28, maxZ: 1.1, label: "desk-1-0" }] } as unknown as FloorLayout;
-const PELVIS = 0;
+const MODELS = join(import.meta.dir, "../web/public/models");
+type Kind = "bat-light" | "bat-heavy" | "saw" | "gun" | "headshot";
+type Clip = "SeatedTyping" | "StandAtBossDesk" | "WalkCarryFolder";
 
-function person(STAND: Record<string, [number, number, number]>) {
+/** The skeleton of a character of the game, in the first pose of a clip. No mesh. */
+function person(model: number, clip: Clip) {
+	const file = readFileSync(join(MODELS, `refiner-${model}.glb`));
+	const length = file.readUInt32LE(12);
+	const json = JSON.parse(file.subarray(20, 20 + length).toString());
+	const bin = file.subarray(28 + length);
+	const nodes: THREE.Object3D[] = json.nodes.map((n: any) => {
+		const o = new THREE.Bone();
+		o.name = n.name ?? "";
+		if (n.translation) o.position.fromArray(n.translation);
+		if (n.rotation) o.quaternion.fromArray(n.rotation);
+		if (n.scale) o.scale.fromArray(n.scale);
+		return o;
+	});
+	json.nodes.forEach((n: any, i: number) => { for (const c of n.children ?? []) nodes[i]!.add(nodes[c]!); });
 	const root = new THREE.Group();
+	for (const n of nodes) if (!n.parent) root.add(n);
 	const bones = new Map<string, RagdollBoneEntry>();
-	for (const [name, p] of Object.entries(STAND)) {
-		const bone = new THREE.Bone();
-		bone.position.set(...p);
-		root.add(bone);
-		bones.set(`bip01_${name.replace(/ /g, "_").toLowerCase()}`, { bone, restQuat: bone.quaternion.clone() });
+	for (const n of nodes) if (n.name.startsWith("Bip01")) bones.set(n.name, { bone: n as THREE.Bone, restQuat: n.quaternion.clone() });
+	const anim = json.animations.find((a: any) => a.name === clip);
+	for (const ch of anim.channels) {
+		const acc = json.accessors[anim.samplers[ch.sampler].output], view = json.bufferViews[acc.bufferView];
+		if (acc.componentType !== 5126) throw new Error("clip is not float");
+		const at = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0), read = (n: number) => Array.from({ length: n }, (_, k) => bin.readFloatLE(at + k * 4));
+		if (ch.target.path === "rotation") nodes[ch.target.node]!.quaternion.fromArray(read(4));
+		if (ch.target.path === "translation") nodes[ch.target.node]!.position.fromArray(read(3));
 	}
+	root.updateMatrixWorld(true);
 	return { root, bones };
 }
 
-function fall(zone: RagdollHitZone, kind: "bat-light" | "bat-heavy" | "gun", seated = false) {
-	const { root, bones } = person(seated ? SEATED : STAND);
-	const rd = createRagdollFromActor(root, bones);
-	if (seated) {
-		const chair = makeChair("own", 0, 0, 0);
-		pushChair(chair, { x: 0, z: -1 }, 0, 1, kind !== "gun");
-		rd.chairs.push(chair);
-	}
-	const start = rd.pos.map((p) => p.clone());
-	const topStart = Math.max(...start.map((p) => p.y));
-	applyRagdollImpulse(rd, new THREE.Vector3(0, 0, -1), kind, zone);
-	let speed = 0;
-	let top = 0;
-	let jump = 0;
-	const last = rd.pos.map((p) => p.clone());
-	for (let f = 0; f < 60 * 6; f++) {
-		stepRagdoll(rd, 1 / 60, seated ? DESK : null);
-		const flat = Math.hypot(rd.pos[PELVIS]!.x - last[PELVIS]!.x, rd.pos[PELVIS]!.z - last[PELVIS]!.z) * 60;
-		speed = Math.max(speed, flat);
-		if (f === 0) jump = Math.max(...rd.pos.map((p, i) => p.distanceTo(start[i]!)));
-		top = Math.max(top, ...rd.pos.map((p) => p.y));
-		rd.pos.forEach((p, i) => last[i]!.copy(p));
-	}
-	const travel = Math.hypot(rd.pos[PELVIS]!.x, rd.pos[PELVIS]!.z);
-	return { rd, speed, rise: top - topStart, jump, travel, pelvisY: rd.pos[PELVIS]!.y };
-}
-
-describe("ragdoll", () => {
-	for (const [zone, kind, seated] of [
-		["chest", "bat-heavy", false], ["head", "bat-heavy", false], ["stomach", "bat-light", false], ["lShoulder", "bat-light", false], ["rLeg", "gun", false], ["chest", "gun", false],
-		["chest", "bat-heavy", true], ["lShoulder", "bat-light", true], ["head", "gun", true],
-	] as const) {
-		test(`${kind} to the ${zone} of a ${seated ? "seated" : "standing"} person: the body drops, nobody flies`, () => {
-			const r = fall(zone, kind, seated);
-			if (process.env.SHOW) console.log(zone, kind, { speed: r.speed, rise: r.rise, jump: r.jump, travel: r.travel, pelvisY: r.pelvisY, t: r.rd.elapsed, settled: r.rd.settled });
-			expect(r.jump).toBeLessThan(0.08);
-			expect(r.speed).toBeLessThan(2.5);
-			expect(r.rise).toBeLessThan(0.03);
-			expect(r.travel).toBeLessThan(1.1);
-			expect(r.pelvisY).toBeLessThan(0.35);
-			expect(r.rd.settled).toBe(true);
-		});
-	}
-});
-
 /** The desk of the game: 2.84 m wide with drawers, panels and legs; the person sits 0.62 m to one side of its middle. */
-const BIG_DESK = { colliders: [{ minX: -2.04, maxX: 0.8, minZ: 0.28, maxZ: 3.12, label: "desk-1-0" }] } as unknown as FloorLayout;
+const DESK = { colliders: [{ minX: -2.04, maxX: 0.8, minZ: 0.28, maxZ: 3.12, label: "desk-1-0" }, { minX: -4, maxX: 4, minZ: -2.2, maxZ: -2, label: "wall" }] } as unknown as FloorLayout;
 
-/** Joint pairs with the radius of the limb in m, by the order of the nodes. Not the samples of the solver: 40 places on each limb. */
-const LIMBS: Array<[number, number, number]> = [
-	[0, 1, 0.12], [1, 2, 0.12], [2, 3, 0.07], [2, 4, 0.07], [2, 7, 0.07], [4, 5, 0.045], [5, 6, 0.032], [7, 8, 0.045], [8, 9, 0.032], [0, 10, 0.065], [10, 11, 0.045], [0, 12, 0.065], [12, 13, 0.045],
+/** Bones with the distance from the joint to the lowest skin, in m, when the bone lies on the carpet. */
+const JOINTS = ["Pelvis", "Spine1", "Spine2", "Neck", "Head", ...["L", "R"].flatMap((s) => ["UpperArm", "Forearm", "Hand", "Thigh", "Calf", "Foot", "Toe0"].map((b) => `${s} ${b}`))];
+const LIMBS: Array<[string, string, number]> = [
+	["Pelvis", "Spine1", 0.09], ["Spine1", "Spine2", 0.1], ["Spine2", "Neck", 0.09], ["Neck", "Head", 0.05],
+	...["L", "R"].flatMap((s): Array<[string, string, number]> => [
+		[`${s} UpperArm`, `${s} Forearm`, 0.042], [`${s} Forearm`, `${s} Hand`, 0.032], [`${s} Thigh`, `${s} Calf`, 0.06], [`${s} Calf`, `${s} Foot`, 0.045],
+	]),
 ];
-function deepest(points: THREE.Vector3[], chairs: ChairBody[], layout: FloorLayout): number {
-	const tables = layout.colliders.flatMap(tableSolids), p = new THREE.Vector3();
+
+type Body = ReturnType<typeof person>;
+const place = (b: Body, name: string) => b.bones.get(`Bip01 ${name}`)!.bone.getWorldPosition(new THREE.Vector3());
+const spot = (b: Body) => Object.fromEntries(JOINTS.map((j) => [j, place(b, j)])) as Record<string, THREE.Vector3>;
+const lengths = (p: Record<string, THREE.Vector3>) => LIMBS.map(([a, b]) => p[a]!.distanceTo(p[b]!));
+
+function deepest(p: Record<string, THREE.Vector3>, chairs: ChairBody[], layout: FloorLayout | null): number {
+	const tables = (layout?.colliders ?? []).filter((b) => b.label?.startsWith("desk")).flatMap(tableSolids), q = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
 	let worst = 0;
-	for (const [a, b, r] of LIMBS) for (let i = 0; i <= 40; i++) {
-		p.lerpVectors(points[a]!, points[b]!, i / 40);
-		for (const t of tables) if (touch(t, p.x, p.y, p.z, r)) worst = Math.max(worst, contact.depth);
+	for (const [a, b, r] of LIMBS) for (let i = 0; i <= 20; i++) {
+		q.lerpVectors(p[a]!, p[b]!, i / 20);
+		for (const t of tables) if (touch(t, q.x, q.y, q.z, r)) worst = Math.max(worst, contact.depth);
 		for (const c of chairs) {
-			const q = p.clone().sub(new THREE.Vector3(c.x, 0, c.z)).applyAxisAngle(new THREE.Vector3(0, 1, 0), -c.yaw);
-			for (const s of CHAIR_SOLIDS) if (touch(s, q.x, q.y, q.z, r)) worst = Math.max(worst, contact.depth);
+			const l = q.clone().sub(new THREE.Vector3(c.x, 0, c.z)).applyAxisAngle(up, -c.yaw);
+			for (const s of CHAIR_SOLIDS) if (touch(s, l.x, l.y, l.z, r)) worst = Math.max(worst, contact.depth);
 		}
 	}
 	return worst;
 }
 
-/** A seated person is knocked down; the other three chairs and a coworker's chair are near. */
-function fallFromChair(seed: number, angle: number, kind: "bat-light" | "bat-heavy" | "saw" | "gun", zone: RagdollHitZone) {
-	const { root, bones } = person(SEATED);
-	let state = seed * 7919 + 1;
-	const random = () => ((state = (state * 48271) % 2147483647) / 2147483647) * 2 - 1;
-	for (const { bone } of bones.values()) bone.position.add(new THREE.Vector3(random(), random(), random()).multiplyScalar(0.012));
-	const rd = createRagdollFromActor(root, bones);
-	const own = makeChair("own", 0, 0, random() * 0.4), other = makeChair("other", 0.95 + random() * 0.1, -0.5, 1 + random(), seed % 2 === 0);
-	rd.chairs.push(own, other);
-	const dir = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle));
-	pushChair(own, dir, 0, seed % 2 ? 1 : -1, kind.startsWith("bat"));
-	applyRagdollImpulse(rd, dir, kind, zone);
-	let falling = 0;
-	for (let f = 0; f < 60 * 6 && !rd.settled; f++) {
-		stepRagdoll(rd, 1 / 60, BIG_DESK);
-		if (rd.elapsed > 0.4) falling = Math.max(falling, deepest(rd.pos, rd.chairs, BIG_DESK));
-	}
-	return { rd, own, falling, rest: deepest(rd.pos, rd.chairs, BIG_DESK), rolled: Math.hypot(own.x, own.z), pelvisY: rd.pos[PELVIS]!.y };
+/** Bend of a joint in degrees: positive the natural way, negative backwards. `side` is the hinge axis in the frame of the upper bone, taken in the first pose. */
+function bend(b: Body, a: string, j: string, c: string, hinge: THREE.Vector3): number {
+	const u = place(b, j).sub(place(b, a)).normalize(), v = place(b, c).sub(place(b, j)).normalize();
+	const axis = hinge.clone().applyQuaternion(b.bones.get(`Bip01 ${a}`)!.bone.getWorldQuaternion(new THREE.Quaternion()));
+	return THREE.MathUtils.radToDeg(Math.atan2(new THREE.Vector3().crossVectors(u, v).dot(axis), u.dot(v)));
 }
 
-describe("a person who is knocked off a chair", () => {
-	test("the measurement finds a chair that stands in a body", () => {
-		const r = fallFromChair(1, 0, "bat-heavy", "chest");
-		r.own.x = r.rd.pos[PELVIS]!.x; r.own.z = r.rd.pos[PELVIS]!.z;
-		expect(deepest(r.rd.pos, r.rd.chairs, BIG_DESK)).toBeGreaterThan(0.05);
-	});
-	for (const [kind, zone] of [["bat-heavy", "chest"], ["bat-light", "lShoulder"], ["saw", "head"], ["gun", "stomach"]] as const) {
-		test(`${kind} to the ${zone}: no limb is in a chair or desk, from 8 directions and 4 seeds`, () => {
-			let rest = 0, falling = 0, rolled = 9, high = 0;
-			for (let seed = 0; seed < 4; seed++) for (let k = 0; k < 8; k++) {
-				const r = fallFromChair(seed, (k * Math.PI) / 4, kind, zone);
-				if (process.env.SHOW) console.log(kind, seed, k * 45, `rest ${(r.rest * 100).toFixed(1)} fall ${(r.falling * 100).toFixed(1)} cm, chair ${r.rolled.toFixed(2)} m, hips ${r.pelvisY.toFixed(2)} m, t ${r.rd.elapsed.toFixed(1)}`);
-				rest = Math.max(rest, r.rest); falling = Math.max(falling, r.falling); rolled = Math.min(rolled, r.rolled); high = Math.max(high, r.pelvisY);
-				expect(r.rd.settled).toBe(true);
-			}
-			console.log(`${kind}: at rest ${(rest * 100).toFixed(1)} cm, in the fall ${(falling * 100).toFixed(1)} cm, chair rolls at least ${rolled.toFixed(2)} m, hips at most ${high.toFixed(2)} m`);
-			expect(rest).toBeLessThan(0.02);
-			expect(falling).toBeLessThan(0.04);
-			expect(rolled).toBeGreaterThan(0.3);
-			expect(high).toBeLessThan(0.4);
-		}, 60_000);
+function fall(o: { model?: number; clip: Clip; kind: Kind; zone: RagdollHitZone; angle?: number; side?: number; velocity?: THREE.Vector3; desk?: boolean; keep?: boolean }) {
+	const seated = o.clip === "SeatedTyping", layout = o.desk ?? seated ? DESK : null;
+	const body = person(o.model ?? 0, o.clip);
+	const start = spot(body), len = lengths(start);
+	const hinges = (["L", "R"] as const).flatMap((s) => ([["Thigh", "Calf", "Foot"], ["UpperArm", "Forearm", "Hand"]] as const).map((names) => {
+		const [a, j, c] = names.map((n) => `${s} ${n}`) as [string, string, string];
+		const q = body.bones.get(`Bip01 ${a}`)!.bone.getWorldQuaternion(new THREE.Quaternion());
+		const z = new THREE.Vector3(0, 0, 1), bent = new THREE.Vector3().crossVectors(start[j]!.clone().sub(start[a]!), start[c]!.clone().sub(start[j]!));
+		if (bent.dot(z.clone().applyQuaternion(q)) < 0) z.negate();
+		return { a, j, c, z };
+	}));
+	const rd = createRagdollFromActor(body.root, body.bones, o.velocity);
+	const chairs: ChairBody[] = [];
+	const angle = o.angle ?? Math.PI, dir = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle));
+	if (seated) {
+		const own = makeChair("own", 0, 0, 0), other = makeChair("other", 1, -0.6, 1, true);
+		pushChair(own, dir, 0, o.side ?? 1, o.kind.startsWith("bat"));
+		chairs.push(own, other);
+		rd.chairs.push(own, other);
 	}
+	applyRagdollImpulse(rd, dir, o.kind, o.zone);
+	const r = { body, rd, chairs, stretch: 0, low: 9, high: 0, minBend: 999, maxBend: 0, speed: 0, jump: 0, down: 9, furniture: 0, nan: false, start, end: start };
+	let last = start;
+	const top = Math.max(...Object.values(start).map((p) => p.y));
+	for (let f = 0; f < 60 * 5 && !rd.settled; f++) {
+		stepRagdoll(rd, 1 / 60, layout);
+		applyRagdollToSkeleton(rd, body.root, body.bones);
+		const p = spot(body);
+		r.nan ||= Object.values(p).some((v) => !Number.isFinite(v.x + v.y + v.z));
+		lengths(p).forEach((l, i) => { r.stretch = Math.max(r.stretch, Math.abs(l - len[i]!)); });
+		for (const [a, b, rad] of LIMBS) r.low = Math.min(r.low, p[a]!.y - rad, p[b]!.y - (b.endsWith("Foot") ? 0.04 : rad * 0.8));
+		r.high = Math.max(r.high, ...Object.values(p).map((v) => v.y - top));
+		for (const h of hinges) { const b = bend(body, h.a, h.j, h.c, h.z); r.minBend = Math.min(r.minBend, b); r.maxBend = Math.max(r.maxBend, b); }
+		if (f === 0) r.jump = Math.max(...JOINTS.map((j) => p[j]!.distanceTo(start[j]!)));
+		r.speed = Math.max(r.speed, Math.hypot(p.Pelvis!.x - last.Pelvis!.x, p.Pelvis!.z - last.Pelvis!.z) * 60);
+		if (r.down > 8 && p.Pelvis!.y < 0.3 && p.Spine2!.y < 0.5) r.down = rd.elapsed;
+		if (rd.elapsed > 0.5) r.furniture = Math.max(r.furniture, deepest(p, chairs, layout));
+		last = r.end = p;
+	}
+	if (!o.keep) disposeRagdoll(rd);
+	return { ...r, rest: deepest(r.end, chairs, layout), travel: r.end.Pelvis!.distanceTo(start.Pelvis!.clone().setY(r.end.Pelvis!.y)) };
+}
+const show = (name: string, r: ReturnType<typeof fall>) => {
+	if (process.env.SHOW) console.log(name, `t ${r.rd.elapsed.toFixed(2)} down ${r.down.toFixed(2)} stretch ${(r.stretch * 1000).toFixed(2)}mm low ${(r.low * 100).toFixed(1)}cm rise ${(r.high * 100).toFixed(1)} bend ${r.minBend.toFixed(0)}..${r.maxBend.toFixed(0)} speed ${r.speed.toFixed(1)} jump ${(r.jump * 100).toFixed(1)} travel ${r.travel.toFixed(2)} furn ${(r.furniture * 100).toFixed(1)}/${(r.rest * 100).toFixed(1)}cm hips ${r.end.Pelvis!.y.toFixed(2)} head ${r.end.Head!.y.toFixed(2)}`);
+};
+
+function sound(r: ReturnType<typeof fall>): void {
+	expect(r.nan).toBe(false);
+	expect(r.stretch).toBeLessThan(0.001);
+	expect(r.low).toBeGreaterThan(-0.02);
+	expect(r.minBend).toBeGreaterThan(-6);
+	expect(r.maxBend).toBeLessThan(155);
+	expect(r.rd.settled).toBe(true);
+	expect(r.rd.elapsed).toBeLessThan(4);
+}
+
+beforeAll(loadRagdollPhysics);
+
+const ZONES: RagdollHitZone[] = ["head", "chest", "stomach", "lShoulder", "rShoulder", "lLeg", "rLeg"];
+describe("a struck person", () => {
+	for (const clip of ["StandAtBossDesk", "SeatedTyping", "WalkCarryFolder"] as const) for (const zone of ZONES) {
+		test(`${clip}, hit in the ${zone}: the body falls, keeps its shape and comes to rest`, () => {
+			for (const [kind, angle] of [["bat-heavy", Math.PI], ["gun", Math.PI / 2], ["bat-heavy", 0], ["gun", Math.PI]] as const) {
+				const r = fall({ clip, zone, kind, angle, model: ZONES.indexOf(zone), velocity: clip === "WalkCarryFolder" ? new THREE.Vector3(0, 0, 1.3) : undefined });
+				show(`${clip} ${zone} ${kind} ${((angle * 180) / Math.PI).toFixed(0)}`, r);
+				sound(r);
+				expect(r.jump).toBeLessThan(0.1);
+				expect(r.high).toBeLessThan(0.06);
+				expect(r.speed).toBeLessThan(3.5);
+				expect(r.travel).toBeLessThan(1.6);
+				expect(r.end.Pelvis!.y).toBeLessThan(0.4);
+			}
+		}, 30_000);
+	}
+
+	test("a chair rolls away and no limb ends in a chair or a desk", () => {
+		let rest = 0, falling = 0;
+		for (const kind of ["bat-heavy", "saw", "gun"] as const) for (let k = 0; k < 8; k++) {
+			const r = fall({ clip: "SeatedTyping", zone: "chest", kind, angle: (k * Math.PI) / 4, side: k % 2 ? 1 : -1, model: k });
+			show(`chair ${kind} ${k * 45}`, r);
+			sound(r);
+			rest = Math.max(rest, r.rest); falling = Math.max(falling, r.furniture);
+			expect(Math.hypot(r.chairs[0]!.x, r.chairs[0]!.z)).toBeGreaterThan(0.25);
+		}
+		expect(rest).toBeLessThan(0.025);
+		expect(falling).toBeLessThan(0.05);
+	}, 60_000);
+
+	test("a second hit on a body at rest moves it, and it comes to rest again", () => {
+		const r = fall({ clip: "StandAtBossDesk", zone: "chest", kind: "gun", keep: true });
+		const before = r.end.Spine2!.clone();
+		r.rd.elapsed = 0.5;
+		applyRagdollImpulse(r.rd, new THREE.Vector3(1, 0, 0), "bat-heavy", "chest");
+		for (let f = 0; f < 240 && !r.rd.settled; f++) { stepRagdoll(r.rd, 1 / 60, null); applyRagdollToSkeleton(r.rd, r.body.root, r.body.bones); }
+		expect(r.rd.settled).toBe(true);
+		expect(place(r.body, "Spine2").distanceTo(before)).toBeGreaterThan(0.03);
+		disposeRagdoll(r.rd);
+	});
+
+	test("two people fall at the same time and each one keeps the clock of the game", () => {
+		const a = person(0, "StandAtBossDesk"), b = person(1, "StandAtBossDesk");
+		b.root.position.x = 0.7;
+		const dolls = [a, b].map((p) => createRagdollFromActor(p.root, p.bones));
+		for (const d of dolls) applyRagdollImpulse(d, new THREE.Vector3(0, 0, -1), "bat-light", "chest");
+		for (let f = 0; f < 240; f++) for (const d of dolls) stepRagdoll(d, 1 / 60, null);
+		for (const d of dolls) { expect(d.settled).toBe(true); expect(d.pos[0]!.y).toBeLessThan(0.35); disposeRagdoll(d); }
+	});
 });

@@ -21,6 +21,7 @@ import {
 	applyRagdollImpulse,
 	applyRagdollToSkeleton,
 	createRagdollFromActor,
+	loadRagdollPhysics,
 	STEP as RAGDOLL_STEP,
 	stepRagdoll,
 	type RagdollHitZone,
@@ -761,6 +762,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	let motion: MotionLibrary | null = null;
 	const motionCache = new Map<number, ReturnType<typeof buildMotions>>();
 	const motionWaiting = new Set<AgentActor>();
+	void loadRagdollPhysics();
 	void loadMotion().then((lib) => {
 		if (!lib) return;
 		motion = lib;
@@ -2286,7 +2288,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				if (Math.hypot(actor.slot.seatPos.x - chair.x, actor.slot.seatPos.z - chair.z) < 0.004 && Math.abs(turn) < 0.02) chairs.delete(actor.deskKey);
 			}
 
-			// Real Verlet/PBD ragdoll collapse + severance dissolve before removal!
+			// Ragdoll collapse + severance dissolve before removal!
 			if (actor.locomotion === "dying") {
 				actor.dyingTimer += dt;
 				const t = Math.min(1, actor.dyingTimer / actor.dyingDuration);
@@ -2342,7 +2344,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				actor.lastBadgeKey = "";
 			}
 
-			// Real FPS combat physics: 14-node Verlet ragdoll knockdowns/KO, bone-blended get-up, flinch
+			// Real FPS combat physics: ragdoll knockdowns/KO, bone-blended get-up, flinch
 			if (actor.combatState === "flinch") {
 				// A flinch is a layer on the pose the person has: the same clip, gaze and chair go on, the spring moves the body.
 				if (actor.knockVel.lengthSq() > 0.001) {

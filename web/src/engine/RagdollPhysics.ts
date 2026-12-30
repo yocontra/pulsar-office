@@ -1,90 +1,21 @@
+import type * as Rapier from "@dimforge/rapier3d-compat";
 import * as THREE from "three";
-import { CHAIR_INV_INERTIA, CHAIR_INV_MASS, CHAIR_SOLIDS, chairMoves, contact, rollChair, tableSolids, touch, type ChairBody, type Solid } from "./ChairBody.ts";
-import { resolvePlayerCollision, type AABB, type FloorLayout, type Vec3 } from "./FloorLayout.ts";
+import { CHAIR_INV_INERTIA, CHAIR_INV_MASS, CHAIR_SOLIDS, chairMoves, rollChair, tableSolids, type ChairBody, type Solid } from "./ChairBody.ts";
+import type { AABB, FloorLayout, Vec3 } from "./FloorLayout.ts";
 
 /**
- * 14-node articulated Verlet / PBD ragdoll physics tuned for Rocketbox humanoid rigs.
- * Supports hit-location-driven impulse reactions (head whip-back, shoulder spin,
- * chest blowback, stomach jackknife fold, and leg sweep!), 3 substeps × 8 PBD
- * iterations, per-node velocity clamping, anatomical limits, and floor impact SFX
- * callbacks. Whole limbs, not only joints, collide with chairs and desks; a chair
- * is a body of the same solver, so the person and the chair push each other.
+ * Ragdolls on the Rapier physics library. One small world holds only the people who are down, the chairs that they
+ * can reach and the furniture near them. Each person is 16 rigid bodies with limited joints.
+ *
+ * Every body starts without rotation, in the pose of the hit. So the rotation of a body is at all times the turn of
+ * its bone since the hit, and the skeleton gets rotations only: no bone changes its length.
  */
-export type RagdollHitZone =
-	| "head"
-	| "chest"
-	| "stomach"
-	| "lShoulder"
-	| "rShoulder"
-	| "lLeg"
-	| "rLeg";
+export type RagdollHitZone = "head" | "chest" | "stomach" | "lShoulder" | "rShoulder" | "lLeg" | "rLeg";
 
-export type RagdollNodeName =
-	| "pelvis"
-	| "spine"
-	| "chest"
-	| "head"
-	| "lShoulder"
-	| "lElbow"
-	| "lHand"
-	| "rShoulder"
-	| "rElbow"
-	| "rHand"
-	| "lKnee"
-	| "lFoot"
-	| "rKnee"
-	| "rFoot";
-
-const NODE_LIST: RagdollNodeName[] = [
-	"pelvis",
-	"spine",
-	"chest",
-	"head",
-	"lShoulder",
-	"lElbow",
-	"lHand",
-	"rShoulder",
-	"rElbow",
-	"rHand",
-	"lKnee",
-	"lFoot",
-	"rKnee",
-	"rFoot",
-];
-
-const NODE_INDEX = Object.fromEntries(NODE_LIST.map((n, i) => [n, i])) as Record<RagdollNodeName, number>;
-
-const NODE_TO_BONE: Record<RagdollNodeName, string> = {
-	pelvis: "Bip01 Pelvis",
-	spine: "Bip01 Spine1",
-	chest: "Bip01 Spine2",
-	head: "Bip01 Head",
-	lShoulder: "Bip01 L UpperArm",
-	lElbow: "Bip01 L Forearm",
-	lHand: "Bip01 L Hand",
-	rShoulder: "Bip01 R UpperArm",
-	rElbow: "Bip01 R Forearm",
-	rHand: "Bip01 R Hand",
-	lKnee: "Bip01 L Calf",
-	lFoot: "Bip01 L Foot",
-	rKnee: "Bip01 R Calf",
-	rFoot: "Bip01 R Foot",
-};
-
-interface Constraint {
-	a: number;
-	b: number;
-	rest: number;
-	stiffness: number;
-}
-
-interface LimitConstraint {
-	a: number;
-	b: number;
-	minDist: number;
-	maxDist: number;
-	stiffness: number;
-}
+type Side = "l" | "r";
+export type RagdollPart =
+	| "pelvis" | "belly" | "chest" | "head"
+	| `${Side}UpperArm` | `${Side}Forearm` | `${Side}Hand` | `${Side}Thigh` | `${Side}Shin` | `${Side}Foot`;
 
 export interface RagdollBoneEntry {
 	bone: THREE.Bone;
@@ -92,137 +23,138 @@ export interface RagdollBoneEntry {
 	restPos?: THREE.Vector3;
 }
 
-function getBoneEntry(
-	bones: Map<string, RagdollBoneEntry>,
-	name: string,
-): RagdollBoneEntry | undefined {
-	return bones.get(name) ?? bones.get(name.replace(/[\s_]+/g, "_").toLowerCase());
-}
+/** Parents first. `Bip01 Spine` is not here: it carries the thighs, so it stays locked to the pelvis. */
+const PARTS: ReadonlyArray<{ name: RagdollPart; bone: string; parent: RagdollPart | null; mass: number }> = [
+	{ name: "pelvis", bone: "Bip01 Pelvis", parent: null, mass: 11 },
+	{ name: "belly", bone: "Bip01 Spine1", parent: "pelvis", mass: 9 },
+	{ name: "chest", bone: "Bip01 Spine2", parent: "belly", mass: 17 },
+	{ name: "head", bone: "Bip01 Head", parent: "chest", mass: 5 },
+	...(["l", "r"] as const).flatMap((s) => {
+		const S = s.toUpperCase();
+		return [
+			{ name: `${s}UpperArm`, bone: `Bip01 ${S} UpperArm`, parent: "chest", mass: 2.2 },
+			{ name: `${s}Forearm`, bone: `Bip01 ${S} Forearm`, parent: `${s}UpperArm`, mass: 1.4 },
+			{ name: `${s}Hand`, bone: `Bip01 ${S} Hand`, parent: `${s}Forearm`, mass: 0.6 },
+			{ name: `${s}Thigh`, bone: `Bip01 ${S} Thigh`, parent: "pelvis", mass: 7.5 },
+			{ name: `${s}Shin`, bone: `Bip01 ${S} Calf`, parent: `${s}Thigh`, mass: 3.7 },
+			{ name: `${s}Foot`, bone: `Bip01 ${S} Foot`, parent: `${s}Shin`, mass: 1.1 },
+		] as const;
+	}),
+];
+const INDEX = Object.fromEntries(PARTS.map((p, i) => [p.name, i])) as Record<RagdollPart, number>;
+
+/** Fixed step of the world in seconds. */
+export const STEP = 1 / 120;
+const DEG = Math.PI / 180;
+const TABLE_TOP = /^(desk-|conference-table|coffee-table)/;
+/** Furniture farther away than this cannot be reached by a fall. */
+const REACH = 2.4;
+
+/** Limits in degrees about the side axis (x), the long axis (y) and the front axis (z) of a joint. */
+type Limits = readonly [readonly [number, number], readonly [number, number], readonly [number, number]];
+
+interface Push { dir: THREE.Vector3; kind: keyof typeof MOMENTUM; zone: RagdollHitZone }
 
 export interface RagdollInstance {
+	/** The physics parts, in the order of PARTS. Null until Rapier is loaded. */
+	bodies: Rapier.RigidBody[] | null;
+	/** Pose of each part at the last two steps, for the interpolation. */
 	pos: THREE.Vector3[];
-	prev: THREE.Vector3[];
-	invMass: number[];
-	constraints: Constraint[];
-	limits: LimitConstraint[];
+	quat: THREE.Quaternion[];
+	prevPos: THREE.Vector3[];
+	prevQuat: THREE.Quaternion[];
 	elapsed: number;
-	/** Time that the fixed step has not consumed yet. */
-	pending: number;
 	settled: boolean;
 	lastImpactAt: number;
 	impactCount: number;
-	restPelvisToRootOffset: THREE.Vector3;
-	restPelvisBasisInv: THREE.Matrix4;
-	restPelvisWorldQuat: THREE.Quaternion;
-	/** What the clip pose has on top of the solved pose at the moment of the hit. It fades; the motion of the body itself shows at once. */
-	startQuats: Array<{ bone: THREE.Bone; quat: THREE.Quaternion }>;
 	/** Chairs that this body can reach. */
 	chairs: ChairBody[];
-	/** Parts of the desks and tables near the body, found in the first step. */
-	tables: Solid[] | null;
-	/** Depth that each body sample had at the start: a seated person sinks into the cushion. It fades, so nothing jumps. */
-	slack: Float32Array | null;
+	root: THREE.Object3D;
+	parts: PartPose[];
+	/** Pose of every bone at the hit. Bones without a body keep it. */
+	held: Array<{ bone: THREE.Bone; quat: THREE.Quaternion }>;
+	velocity: THREE.Vector3;
+	/** Pushes that came before Rapier was ready. */
+	waiting: Push[];
+	/** How far this person has asked the world to go, in world time. */
+	clock: number;
+	/** World advance in which this person was last alive; one that nobody steps any more is removed. */
+	seen: number;
+	/** Seconds without real motion. */
+	still: number;
+	layout: FloorLayout | null;
 	posed: boolean;
+	/** Direction in which the last push takes the balance. */
+	lean: THREE.Vector3;
+	/** Sets the brake of all joints: strong at the hit, weak when the muscles are off. */
+	setTone: ((k: number) => void) | null;
+	onImpact: ((pos: Vec3, impactSpeed: number) => void) | undefined;
 }
 
-/** Segment masses in kg for a 75 kg adult: the trunk leads the fall and the hands and feet follow. */
-const MASSES: Record<RagdollNodeName, number> = {
-	pelvis: 11,
-	spine: 10,
-	chest: 14,
-	head: 5,
-	lShoulder: 3.4,
-	lElbow: 2.1,
-	lHand: 1.0,
-	rShoulder: 3.4,
-	rElbow: 2.1,
-	rHand: 1.0,
-	lKnee: 7,
-	lFoot: 2.6,
-	rKnee: 7,
-	rFoot: 2.6,
-};
-
-const NODE_RADIUS: Record<RagdollNodeName, number> = {
-	pelvis: 0.13,
-	spine: 0.11,
-	chest: 0.13,
-	head: 0.11,
-	lShoulder: 0.07,
-	lElbow: 0.06,
-	lHand: 0.05,
-	rShoulder: 0.07,
-	rElbow: 0.06,
-	rHand: 0.05,
-	lKnee: 0.075,
-	lFoot: 0.065,
-	rKnee: 0.075,
-	rFoot: 0.065,
-};
-
-const BONE_PAIRS: Array<[RagdollNodeName, RagdollNodeName, number]> = [
-	["pelvis", "spine", 1.0],
-	["spine", "chest", 1.0],
-	["chest", "head", 0.98],
-	["chest", "lShoulder", 0.96],
-	["lShoulder", "lElbow", 0.96],
-	["lElbow", "lHand", 0.96],
-	["chest", "rShoulder", 0.96],
-	["rShoulder", "rElbow", 0.96],
-	["rElbow", "rHand", 0.96],
-	["pelvis", "lKnee", 1.0],
-	["lKnee", "lFoot", 0.96],
-	["pelvis", "rKnee", 1.0],
-	["rKnee", "rFoot", 0.96],
-	// Cross structural braces keep ribcage/shoulders coherent under strong hits
-	["lShoulder", "rShoulder", 0.90],
-	["lShoulder", "pelvis", 0.72],
-	["rShoulder", "pelvis", 0.72],
-	["spine", "lShoulder", 0.72],
-	["spine", "rShoulder", 0.72],
-];
-
-const _tmpV = new THREE.Vector3();
-const _tmpA = new THREE.Vector3();
-const _tmpB = new THREE.Vector3();
-const _tmpCur = new THREE.Vector3();
-const _tmpWant = new THREE.Vector3();
-const _tmpQ = new THREE.Quaternion();
-const _tmpParentQ = new THREE.Quaternion();
-const _tmpDeltaQ = new THREE.Quaternion();
-const _tmpUp = new THREE.Vector3(0, 1, 0);
-const _tmpFwd = new THREE.Vector3();
-const _tmpRight = new THREE.Vector3();
-const _tmpMat4 = new THREE.Matrix4();
-const _tmpRestBasisQ = new THREE.Quaternion();
-const _tmpTargetBasisQ = new THREE.Quaternion();
-const _tmpVecLerp = new THREE.Vector3();
-const _hingeFwd = new THREE.Vector3();
-const TABLE_TOP = /^(desk-|conference-table|coffee-table)/;
-/** Fixed solver step: a Verlet velocity is a distance per step, so the step must not follow the frame rate. */
-export const STEP = 1 / 180;
-/** The start overlap with the cushion is gone after about 0.4 s. */
-const SLACK_FADE = Math.exp(-STEP * 6);
-
-function buildOrthonormalBasis(
-	pelvis: THREE.Vector3,
-	chest: THREE.Vector3,
-	lSh: THREE.Vector3,
-	rSh: THREE.Vector3,
-	outMat: THREE.Matrix4,
-): void {
-	_tmpUp.copy(chest).sub(pelvis);
-	if (_tmpUp.lengthSq() > 1e-5) _tmpUp.normalize();
-	else _tmpUp.set(0, 1, 0);
-	_tmpRight.copy(lSh).sub(rSh);
-	if (_tmpRight.lengthSq() > 1e-5) _tmpRight.normalize();
-	else _tmpRight.set(1, 0, 0);
-	_tmpFwd.crossVectors(_tmpUp, _tmpRight);
-	if (_tmpFwd.lengthSq() > 1e-5) _tmpFwd.normalize();
-	else _tmpFwd.set(0, 0, 1);
-	_tmpRight.crossVectors(_tmpFwd, _tmpUp).normalize();
-	outMat.makeBasis(_tmpRight, _tmpUp, _tmpFwd);
+/** What the skeleton gives at the hit, in world space. */
+interface PartPose {
+	bone: THREE.Bone | null;
+	at: THREE.Vector3;
+	world: THREE.Quaternion;
+	/** World rotation of the parent bone, inverted. */
+	parentInv: THREE.Quaternion;
 }
+
+const getBone = (bones: Map<string, RagdollBoneEntry>, name: string): THREE.Bone | null =>
+	(bones.get(name) ?? bones.get(name.replace(/[\s_]+/g, "_").toLowerCase()))?.bone ?? null;
+
+// ---------------------------------------------------------------------------------------------- the world
+
+interface ChairMirror { chair: ChairBody; body: Rapier.RigidBody; parts: Rapier.Collider[]; /** How far the seat is pressed down and the back is pressed back, in metres. */ sink: number; lean: number; /** Seconds in which the kick of the legs still drives the chair. */ kick: number }
+interface World {
+	R: typeof Rapier;
+	w: Rapier.World;
+	time: number;
+	advances: number;
+	dolls: Set<RagdollInstance>;
+	statics: Map<AABB, Rapier.Collider[]>;
+	chairs: Map<ChairBody, ChairMirror>;
+}
+let world: World | null = null;
+let loading: Promise<void> | null = null;
+
+/** Loads Rapier in its own chunk. People who are hit before it is ready hold their pose and fall when it is. */
+export function loadRagdollPhysics(): Promise<void> {
+	return (loading ??= (async () => {
+		const mod = await import("@dimforge/rapier3d-compat");
+		const R = (mod.default ?? mod) as typeof Rapier;
+		await R.init();
+		const w = new R.World({ x: 0, y: -9.81, z: 0 });
+		w.timestep = STEP;
+		w.integrationParameters.numSolverIterations = 10;
+		const floor = R.ColliderDesc.cuboid(500, 0.5, 500).setTranslation(0, -0.5, 0).setFriction(0.9).setCollisionGroups(SOLID);
+		w.createCollider(floor);
+		world = { R, w, time: 0, advances: 0, dolls: new Set(), statics: new Map(), chairs: new Map() };
+	})().catch((e) => {
+		loading = null;
+		console.warn("ragdoll physics did not load", e);
+	}));
+}
+
+/** Membership in the high half, filter in the low half. */
+const PEOPLE = 0x0001_0007, SOLID = 0x0002_0001, CHAIR = 0x0004_0001;
+
+// ------------------------------------------------------------------------------------------ build a person
+
+const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
+const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const axisOf = (q: THREE.Quaternion, a: THREE.Vector3) => a.clone().applyQuaternion(q);
+/** A frame with its y axis on `up` and its x axis as near to `side` as possible. */
+function frame(side: THREE.Vector3, up: THREE.Vector3): THREE.Quaternion {
+	const y = up.clone().normalize(), z = new THREE.Vector3().crossVectors(side, y).normalize(), x = new THREE.Vector3().crossVectors(y, z);
+	return new THREE.Quaternion().setFromRotationMatrix(_m.makeBasis(x, y, z));
+}
+/** Frame of a trunk bone. In this rig its local x goes up, y to the front and z to the left. */
+const trunkFrame = (q: THREE.Quaternion) => frame(axisOf(q, Z), axisOf(q, X));
 
 export function createRagdollFromActor(
 	root: THREE.Object3D,
@@ -231,282 +163,254 @@ export function createRagdollFromActor(
 	velocity?: THREE.Vector3,
 ): RagdollInstance {
 	root.updateMatrixWorld(true);
-	const pos: THREE.Vector3[] = [];
-	const prev: THREE.Vector3[] = [];
-	const invMass: number[] = [];
-
-	const fallbackOffset: Record<RagdollNodeName, Vec3> = {
-		pelvis: { x: 0, y: 0.94, z: 0 },
-		spine: { x: 0, y: 1.12, z: 0 },
-		chest: { x: 0, y: 1.32, z: 0 },
-		head: { x: 0, y: 1.56, z: 0 },
-		lShoulder: { x: 0.19, y: 1.38, z: 0 },
-		lElbow: { x: 0.34, y: 1.14, z: 0.04 },
-		lHand: { x: 0.38, y: 0.90, z: 0.10 },
-		rShoulder: { x: -0.19, y: 1.38, z: 0 },
-		rElbow: { x: -0.34, y: 1.14, z: 0.04 },
-		rHand: { x: -0.38, y: 0.90, z: 0.10 },
-		lKnee: { x: 0.10, y: 0.48, z: 0.03 },
-		lFoot: { x: 0.11, y: 0.08, z: 0.02 },
-		rKnee: { x: -0.10, y: 0.48, z: 0.03 },
-		rFoot: { x: -0.11, y: 0.08, z: 0.02 },
-	};
-
-	for (const name of NODE_LIST) {
-		const b = getBoneEntry(bones, NODE_TO_BONE[name]);
-		const p = new THREE.Vector3();
-		if (b) {
-			b.bone.getWorldPosition(p);
-		} else {
-			const f = fallbackOffset[name];
-			p.set(f.x, f.y, f.z).applyMatrix4(root.matrixWorld);
-		}
-		p.y = Math.max(NODE_RADIUS[name] + 0.01, p.y);
-		pos.push(p);
-		prev.push(velocity ? p.clone().addScaledVector(velocity, -STEP) : p.clone());
-		invMass.push(1.0 / MASSES[name]);
-	}
-
-	const constraints: Constraint[] = [];
-	for (const [aName, bName, stiffness] of BONE_PAIRS) {
-		const a = NODE_INDEX[aName];
-		const b = NODE_INDEX[bName];
-		const dist = Math.max(0.08, pos[a]!.distanceTo(pos[b]!));
-		constraints.push({ a, b, rest: dist, stiffness });
-	}
-
-	const pairDist = (aName: RagdollNodeName, bName: RagdollNodeName) =>
-		Math.max(0.12, pos[NODE_INDEX[aName]]!.distanceTo(pos[NODE_INDEX[bName]]!));
-	const rawDist = (a: RagdollNodeName, b: RagdollNodeName) => pos[NODE_INDEX[a]]!.distanceTo(pos[NODE_INDEX[b]]!);
-	/** Distance of the ends of two segments when the joint between them bends by an angle in degrees. */
-	const bent = (l: number, m: number, angle: number) => Math.sqrt(l * l + m * m + 2 * l * m * Math.cos((angle * Math.PI) / 180));
-	const limits: LimitConstraint[] = [
-		// Prevent head folding back into pelvis
-		{ a: NODE_INDEX.head, b: NODE_INDEX.pelvis, minDist: pairDist("head", "pelvis") * 0.62, maxDist: pairDist("head", "pelvis") * 1.08, stiffness: 0.7 },
-		// A neck bends 55 degrees from the line of the upper back
-		{ a: NODE_INDEX.spine, b: NODE_INDEX.head, minDist: bent(rawDist("spine", "chest"), rawDist("chest", "head"), 55), maxDist: 2, stiffness: 0.7 },
-		// A back bends 50 degrees in one place
-		{ a: NODE_INDEX.pelvis, b: NODE_INDEX.chest, minDist: bent(rawDist("pelvis", "spine"), rawDist("spine", "chest"), 50), maxDist: 2, stiffness: 0.7 },
-		// Prevent knees collapsing straight through each other
-		{ a: NODE_INDEX.lKnee, b: NODE_INDEX.rKnee, minDist: 0.14, maxDist: 0.72, stiffness: 0.45 },
-		{ a: NODE_INDEX.lFoot, b: NODE_INDEX.rFoot, minDist: 0.12, maxDist: 1.05, stiffness: 0.4 },
-		// Keep chest & spine upright-ish range and prevent jackknife / pretzel limb collapse
-		{ a: NODE_INDEX.chest, b: NODE_INDEX.lKnee, minDist: 0.56, maxDist: 1.25, stiffness: 0.55 },
-		{ a: NODE_INDEX.chest, b: NODE_INDEX.rKnee, minDist: 0.56, maxDist: 1.25, stiffness: 0.55 },
-		{ a: NODE_INDEX.head, b: NODE_INDEX.lElbow, minDist: 0.28, maxDist: 0.95, stiffness: 0.45 },
-		{ a: NODE_INDEX.head, b: NODE_INDEX.rElbow, minDist: 0.28, maxDist: 0.95, stiffness: 0.45 },
-		{ a: NODE_INDEX.pelvis, b: NODE_INDEX.lFoot, minDist: 0.42, maxDist: 1.15, stiffness: 0.55 },
-		{ a: NODE_INDEX.pelvis, b: NODE_INDEX.rFoot, minDist: 0.42, maxDist: 1.15, stiffness: 0.55 },
-		// An elbow folds to about 35 degrees, not to zero
-		{ a: NODE_INDEX.lShoulder, b: NODE_INDEX.lHand, minDist: 0.17, maxDist: 0.72, stiffness: 0.6 },
-		{ a: NODE_INDEX.rShoulder, b: NODE_INDEX.rHand, minDist: 0.17, maxDist: 0.72, stiffness: 0.6 },
-		// Hands and knees do not pass through the trunk
-		{ a: NODE_INDEX.spine, b: NODE_INDEX.lHand, minDist: 0.19, maxDist: 1.3, stiffness: 0.5 },
-		{ a: NODE_INDEX.spine, b: NODE_INDEX.rHand, minDist: 0.19, maxDist: 1.3, stiffness: 0.5 },
-		{ a: NODE_INDEX.lHand, b: NODE_INDEX.rHand, minDist: 0.1, maxDist: 2, stiffness: 0.4 },
-	];
-
-	// A seated or crouched body starts inside some of these limits. They begin at the present distance and close
-	// slowly; a sudden correction would throw the person into the air.
-	for (const lim of limits) {
-		const d = pos[lim.a]!.distanceTo(pos[lim.b]!);
-		lim.minDist = Math.min(lim.minDist, d);
-		lim.maxDist = Math.max(lim.maxDist, d);
-	}
-
-	const restPelvisWorldQuat = new THREE.Quaternion();
-	const pelvisBone = getBoneEntry(bones, "Bip01 Pelvis");
-	if (pelvisBone) pelvisBone.bone.getWorldQuaternion(restPelvisWorldQuat);
-
-	const restPelvisBasisInv = new THREE.Matrix4();
-	buildOrthonormalBasis(
-		pos[NODE_INDEX.pelvis]!,
-		pos[NODE_INDEX.chest]!,
-		pos[NODE_INDEX.lShoulder]!,
-		pos[NODE_INDEX.rShoulder]!,
-		restPelvisBasisInv,
-	);
-	restPelvisBasisInv.invert();
-
+	const parts = PARTS.map(({ bone: name }): PartPose => {
+		const bone = getBone(bones, name);
+		return {
+			bone,
+			at: bone ? bone.getWorldPosition(new THREE.Vector3()) : root.position.clone().setY(1),
+			world: bone ? bone.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion(),
+			parentInv: bone?.parent ? bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert() : new THREE.Quaternion(),
+		};
+	});
 	const rd: RagdollInstance = {
-		pos,
-		prev,
-		invMass,
-		constraints,
-		limits,
+		bodies: null,
+		pos: parts.map((p) => p.at.clone()),
+		quat: parts.map(() => new THREE.Quaternion()),
+		prevPos: parts.map((p) => p.at.clone()),
+		prevQuat: parts.map(() => new THREE.Quaternion()),
 		elapsed: 0,
-		pending: 0,
 		settled: false,
 		lastImpactAt: -10,
 		impactCount: 0,
-		restPelvisToRootOffset: new THREE.Vector3().subVectors(pos[NODE_INDEX.pelvis]!, root.position),
-		restPelvisBasisInv,
-		restPelvisWorldQuat,
-		startQuats: [],
-		posed: false,
 		chairs: [],
-		tables: null,
-		slack: null,
+		root,
+		parts,
+		held: [...bones.values()].map((e) => ({ bone: e.bone, quat: e.bone.quaternion.clone() })),
+		velocity: velocity?.clone() ?? new THREE.Vector3(),
+		waiting: [],
+		clock: 0,
+		seen: 0,
+		still: 0,
+		layout: null,
+		posed: false,
+		lean: new THREE.Vector3(),
+		setTone: null,
+		onImpact: undefined,
 	};
-	// The solver has 14 points and the clip has every bone. Keep the difference and fade it.
-	const start = [...bones.values()].map((e) => ({ bone: e.bone, quat: e.bone.quaternion.clone() }));
-	applyRagdollToSkeleton(rd, root, bones);
-	for (const s of start) s.quat.premultiply(_tmpQ.copy(s.bone.quaternion).invert());
-	rd.startQuats = start;
-	rd.posed = false;
+	// A person has one body: a new fall replaces the old one.
+	if (world) for (const old of world.dolls) if (old.root === root) removeDoll(world, old);
 	return rd;
 }
 
-/** A place on the body: between two joints, or beyond the second one for skull, fingers and soles. */
-interface Sample { a: number; b: number; t: number; r: number; side: number; toe: number }
-const SAMPLES: Sample[] = [];
-const sample = (a: RagdollNodeName, b: RagdollNodeName, t: number, r: number, side = 0, toe = 0) => SAMPLES.push({ a: NODE_INDEX[a], b: NODE_INDEX[b], t, r, side, toe });
-/** Half of the distance between the hip joints. */
-const HIP = 0.09;
-sample("pelvis", "spine", 0, 0.12);
-for (const s of [-1, 1]) sample("pelvis", "spine", 0, 0.1, s * HIP);
-sample("pelvis", "spine", 0.5, 0.125);
-sample("spine", "chest", 0, 0.125);
-sample("spine", "chest", 0.5, 0.13);
-sample("spine", "chest", 1, 0.13);
-sample("chest", "head", 0.5, 0.075);
-sample("chest", "head", 1, 0.085);
-sample("chest", "head", 1.32, 0.1);
-for (const [l, s] of [["l", 1], ["r", -1]] as const) {
-	sample("chest", `${l}Shoulder`, 0.5, 0.09);
-	sample("chest", `${l}Shoulder`, 1, 0.068);
-	for (const t of [0.25, 0.5, 0.75, 1]) sample(`${l}Shoulder`, `${l}Elbow`, t, 0.056 - 0.01 * t);
-	for (const t of [0.25, 0.5, 0.75, 1, 1.3]) sample(`${l}Elbow`, `${l}Hand`, t, 0.044 - 0.013 * t);
-	for (const t of [0.17, 0.34, 0.5, 0.67, 0.84, 1]) sample("pelvis", `${l}Knee`, t, 0.092 - 0.03 * t, s * HIP * (1 - t));
-	for (const t of [0.17, 0.34, 0.5, 0.67, 0.84, 1]) sample(`${l}Knee`, `${l}Foot`, t, 0.06 - 0.014 * t);
-	sample(`${l}Knee`, `${l}Foot`, 1.08, 0.036, 0, s * 0.07);
-	sample(`${l}Knee`, `${l}Foot`, 1.08, 0.034, 0, s * 0.145);
-}
-const _side = new THREE.Vector3();
-const _toe = [new THREE.Vector3(), new THREE.Vector3()] as const;
-const _at = new THREE.Vector3();
+function build(wd: World, rd: RagdollInstance): void {
+	const { R, w } = wd;
+	const P = (n: RagdollPart) => rd.parts[INDEX[n]]!;
+	/** Size of this person against the 1.78 m of the base model. */
+	const size = THREE.MathUtils.clamp(P("lThigh").at.distanceTo(P("lShin").at) / 0.4, 0.8, 1.2);
+	const bodies = PARTS.map((_, i) => {
+		const at = rd.parts[i]!.at, v = rd.velocity;
+		return w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(at.x, at.y, at.z).setLinvel(v.x, v.y, v.z).setCcdEnabled(true).setAngularDamping(0.6).setLinearDamping(0.05).setCanSleep(false));
+	});
+	rd.bodies = bodies;
 
-const placeSample = (rd: RagdollInstance, s: Sample, out: THREE.Vector3): THREE.Vector3 => {
-	out.lerpVectors(rd.pos[s.a]!, rd.pos[s.b]!, s.t);
-	if (s.side) out.addScaledVector(_side, s.side);
-	if (s.toe) out.addScaledVector(_toe[s.toe > 0 ? 0 : 1], Math.abs(s.toe));
-	return out;
-};
+	const shape = (name: RagdollPart, desc: Rapier.ColliderDesc, center: THREE.Vector3, q: THREE.Quaternion) => {
+		const at = P(name).at;
+		w.createCollider(desc.setTranslation(center.x - at.x, center.y - at.y, center.z - at.z).setRotation(q)
+			.setMass(PARTS[INDEX[name]]!.mass).setFriction(0.7).setRestitution(0.02).setCollisionGroups(PEOPLE), bodies[INDEX[name]]!);
+	};
+	/** A capsule along `axis` between two distances from `from`, its round ends included. */
+	const capsule = (name: RagdollPart, from: THREE.Vector3, axis: THREE.Vector3, a: number, b: number, r: number) => {
+		const dir = axis.clone().normalize();
+		shape(name, R.ColliderDesc.capsule(Math.max(0.005, (b - a) / 2 - r), r), from.clone().addScaledVector(dir, (a + b) / 2), new THREE.Quaternion().setFromUnitVectors(Y, dir));
+	};
 
-/** Directions of the hips and the toes for this step, turned the same way as applyRagdollToSkeleton turns the bones. */
-function bodyFrame(rd: RagdollInstance): void {
-	buildOrthonormalBasis(rd.pos[NODE_INDEX.pelvis]!, rd.pos[NODE_INDEX.chest]!, rd.pos[NODE_INDEX.lShoulder]!, rd.pos[NODE_INDEX.rShoulder]!, _tmpMat4);
-	_side.copy(_tmpRight);
-	// The basis points to the back of the body (up x left).
-	_hingeFwd.copy(_tmpFwd).negate();
-	for (const i of [0, 1] as const) {
-		const knee = rd.pos[i ? NODE_INDEX.rKnee : NODE_INDEX.lKnee]!, foot = rd.pos[i ? NODE_INDEX.rFoot : NODE_INDEX.lFoot]!;
-		const down = _tmpA.copy(_tmpUp).negate(), thigh = _tmpB.copy(knee).sub(rd.pos[NODE_INDEX.pelvis]!).addScaledVector(_side, i ? HIP : -HIP);
-		_toe[i].copy(_hingeFwd);
-		if (thigh.lengthSq() < 1e-5) continue;
-		_tmpQ.setFromUnitVectors(down, thigh.normalize());
-		_toe[i].applyQuaternion(_tmpQ);
-		const shin = _tmpV.copy(foot).sub(knee);
-		if (shin.lengthSq() > 1e-5) _toe[i].applyQuaternion(_tmpQ.setFromUnitVectors(thigh, shin.normalize()));
-	}
-}
+	const pelvisF = trunkFrame(P("pelvis").world), bellyF = trunkFrame(P("belly").world), chestF = trunkFrame(P("chest").world), headF = trunkFrame(P("head").world);
+	const hips = P("lThigh").at.clone().add(P("rThigh").at).multiplyScalar(0.5);
+	capsule("pelvis", hips.clone().addScaledVector(axisOf(pelvisF, Y), 0.015 * size), axisOf(pelvisF, X), -0.17 * size, 0.17 * size, 0.105 * size);
+	const waist = P("belly").at.clone().lerp(P("chest").at, 0.5);
+	capsule("belly", waist, axisOf(bellyF, X), -0.16 * size, 0.16 * size, 0.105 * size);
+	const ribs = P("chest").at.clone().addScaledVector(axisOf(chestF, Y), 0.09 * size).addScaledVector(axisOf(chestF, Z), 0.01 * size);
+	shape("chest", R.ColliderDesc.roundCuboid(0.105 * size, 0.08 * size, 0.055 * size, 0.055 * size), ribs, chestF);
+	capsule("head", P("head").at.clone().addScaledVector(axisOf(headF, Z), 0.025 * size), axisOf(headF, Y), -0.02 * size, 0.2 * size, 0.095 * size);
 
-/** Moves a body sample out by the contact of the last touch() and gives the chair its share. */
-function pushOut(rd: RagdollInstance, s: Sample, depth: number, chair: ChairBody | null, grip: number): void {
-	const { nx, ny, nz } = contact;
-	const ka = s.side || s.toe ? (s.toe ? 0 : 1 - s.t) : 1 - s.t;
-	const kb = s.toe ? 1 : s.t;
-	const wa = rd.invMass[s.a]!, wb = rd.invMass[s.b]!;
-	const rx = chair ? _at.x - chair.x : 0, rz = chair ? _at.z - chair.z : 0;
-	const arm = rz * nx - rx * nz;
-	const free = chair && !chair.fixed;
-	const w = wa * ka * ka + wb * kb * kb + (free ? (nx * nx + nz * nz) * CHAIR_INV_MASS + arm * arm * CHAIR_INV_INERTIA : 0);
-	const k = depth / w;
-	const a = rd.pos[s.a]!, b = rd.pos[s.b]!;
-	a.x += nx * k * wa * ka; a.y += ny * k * wa * ka; a.z += nz * k * wa * ka;
-	b.x += nx * k * wb * kb; b.y += ny * k * wb * kb; b.z += nz * k * wb * kb;
-	if (free) {
-		chair.x -= nx * k * CHAIR_INV_MASS;
-		chair.z -= nz * k * CHAIR_INV_MASS;
-		chair.yaw -= arm * k * CHAIR_INV_INERTIA;
-	}
-	if (!grip) return;
-	for (const [i, share] of [[s.a, Math.abs(ka)], [s.b, Math.abs(kb)]] as const) {
-		const p = rd.pos[i]!, pr = rd.prev[i]!, g = grip * Math.min(1, share);
-		pr.x += (p.x - pr.x - (chair ? chair.vx * STEP : 0)) * g;
-		pr.y += (p.y - pr.y) * g;
-		pr.z += (p.z - pr.z - (chair ? chair.vz * STEP : 0)) * g;
-	}
-}
-
-/** Deepest place of the body in a chair or desk, in metres. With push it also moves the two apart. */
-export function solveContacts(rd: RagdollInstance, push: boolean, grip = 0, useSlack = true): number {
-	let worst = 0;
-	for (let i = 0; i < SAMPLES.length; i++) {
-		const s = SAMPLES[i]!;
-		const slack = useSlack && rd.slack ? rd.slack[i]! : 0;
-		placeSample(rd, s, _at);
-		if (push && (s.t > 1 || s.toe) && _at.y < s.r) {
-			contact.nx = contact.nz = 0; contact.ny = 1;
-			pushOut(rd, s, s.r - _at.y, null, 0);
-			placeSample(rd, s, _at);
+	const brakes: Array<(k: number) => void> = [];
+	rd.setTone = (k) => { for (const b of brakes) b(k); };
+	const joint = (child: RagdollPart, fParent: THREE.Quaternion, fChild: THREE.Quaternion, limits: Limits, tone: number, hinge = false) => {
+		const ci = INDEX[child], pi = INDEX[PARTS[ci]!.parent!];
+		const at = rd.parts[ci]!.at, from = rd.parts[pi]!.at;
+		// The zero of a limit is the middle of its range: the joint then never comes near a half turn.
+		const mid = _q2.setFromEuler(new THREE.Euler(...(limits.map(([a, b]) => ((a + b) / 2) * DEG) as [number, number, number]), "XZY"));
+		const f1 = fParent.clone().multiply(mid);
+		const now = f1.clone().invert().multiply(fChild);
+		if (now.w < 0) now.set(-now.x, -now.y, -now.z, -now.w);
+		const mask = hinge ? 0b110111 : 0b000111;
+		const data = R.JointData.generic({ x: at.x - from.x, y: at.y - from.y, z: at.z - from.z }, { x: 0, y: 0, z: 0 }, X, mask as Rapier.JointAxesMask);
+		const j = w.createImpulseJoint(data, bodies[pi]!, bodies[ci]!, true);
+		j.setFrameX1(f1);
+		j.setFrameX2(fChild);
+		j.setContactsEnabled(false);
+		// Rapier limits all axes of a joint, but its public API offers this only for hinges.
+		const raw = (j as unknown as { rawSet: { jointSetLimits(h: number, axis: number, min: number, max: number): void; jointConfigureMotorVelocity(h: number, axis: number, v: number, f: number): void } }).rawSet;
+		for (const [k, c] of [now.x, now.y, now.z].entries()) {
+			if (hinge && k) break;
+			const half = ((limits[k]![1] - limits[k]![0]) / 2) * DEG, is = 2 * Math.asin(THREE.MathUtils.clamp(c, -1, 1));
+			// A pose that is already past a limit starts there: a correction would throw the person into the air.
+			raw.jointSetLimits(j.handle, 3 + k, Math.min(-half, is - 0.01), Math.max(half, is + 0.01));
+			// Muscles without tension still brake a joint.
+			raw.jointConfigureMotorVelocity(j.handle, 3 + k, 0, tone);
+			brakes.push((f) => raw.jointConfigureMotorVelocity(j.handle, 3 + k, 0, tone * f));
 		}
-		for (const c of rd.chairs) {
-			const dx = _at.x - c.x, dz = _at.z - c.z;
-			if (dx * dx + dz * dz > 0.3 || _at.y > 1.1) continue;
-			const cos = Math.cos(c.yaw), sin = Math.sin(c.yaw);
-			for (const part of CHAIR_SOLIDS) {
-				const lx = (_at.x - c.x) * cos - (_at.z - c.z) * sin, lz = (_at.x - c.x) * sin + (_at.z - c.z) * cos;
-				if (!touch(part, lx, _at.y, lz, s.r) || contact.depth <= slack) continue;
-				const depth = contact.depth - slack;
-				if (depth > worst) worst = depth;
-				if (!push) continue;
-				const { nx, nz } = contact;
-				contact.nx = nx * cos + nz * sin;
-				contact.nz = -nx * sin + nz * cos;
-				pushOut(rd, s, depth, c, grip);
-				placeSample(rd, s, _at);
-			}
+	};
+	const at = (n: RagdollPart) => P(n).at;
+	const spine: Limits = [[-14, 28], [-14, 14], [-14, 14]];
+	joint("belly", trunkFrame(P("pelvis").world), bellyF, spine, 3);
+	joint("chest", bellyF, chestF, spine, 3);
+	joint("head", chestF, headF, [[-35, 38], [-45, 45], [-28, 28]], 1);
+
+	const down = axisOf(chestF, Y).negate(), left = axisOf(chestF, X), front = axisOf(chestF, Z);
+	for (const s of ["l", "r"] as const) {
+		const out = s === "l" ? 1 : -1;
+		// Arms. The elbow axis comes from its bend; a straight arm has the hinge axis of the rig.
+		const upper = at(`${s}Forearm`).clone().sub(at(`${s}UpperArm`)), fore = at(`${s}Hand`).clone().sub(at(`${s}Forearm`));
+		const elbow = new THREE.Vector3().crossVectors(upper, fore);
+		if (elbow.length() < 0.2 * upper.length() * fore.length()) {
+			const rig = axisOf(P(`${s}UpperArm`).world, Z);
+			elbow.copy(rig).multiplyScalar(rig.dot(elbow.lengthSq() > 1e-6 ? elbow : left.clone().negate()) < 0 ? -1 : 1);
 		}
-		if (rd.tables && _at.y < 0.9) for (const part of rd.tables) {
-			if (!touch(part, _at.x, _at.y, _at.z, s.r) || contact.depth <= slack) continue;
-			const depth = contact.depth - slack;
-			if (depth > worst) worst = depth;
-			if (!push) continue;
-			pushOut(rd, s, depth, null, grip);
-			placeSample(rd, s, _at);
+		const upperF = frame(elbow.clone().negate(), upper.clone().negate());
+		const reach = down.clone().multiplyScalar(0.75).addScaledVector(left, out * 0.45).addScaledVector(front, 0.45).normalize();
+		const shoulderF = new THREE.Quaternion().setFromUnitVectors(down, reach).multiply(chestF);
+		joint(`${s}UpperArm`, shoulderF, upperF, [[-75, 75], [-50, 50], [-70, 70]], 0.6);
+		const foreF = frame(elbow.clone().negate(), fore.clone().negate());
+		joint(`${s}Forearm`, upperF, foreF, [[-140, -3], [0, 0], [0, 0]], 0.35, true);
+		joint(`${s}Hand`, foreF, foreF, [[-35, 35], [-25, 25], [-25, 25]], 0.12);
+		capsule(`${s}UpperArm`, at(`${s}UpperArm`), upper, -0.03, upper.length() + 0.02, 0.046 * size);
+		capsule(`${s}Forearm`, at(`${s}Forearm`), fore, -0.02, fore.length() + 0.02, 0.038 * size);
+		const hand = axisOf(P(`${s}Hand`).world, X);
+		capsule(`${s}Hand`, at(`${s}Hand`), hand, 0, 0.16 * size, 0.026 * size);
+
+		// Legs. The rig bends a knee about the local z of the thigh.
+		const thigh = at(`${s}Shin`).clone().sub(at(`${s}Thigh`)), shin = at(`${s}Foot`).clone().sub(at(`${s}Shin`));
+		const knee = new THREE.Vector3().crossVectors(thigh, shin);
+		if (knee.length() < 0.2 * thigh.length() * shin.length()) {
+			knee.copy(axisOf(P(`${s}Thigh`).world, Z));
+			if (knee.dot(axisOf(pelvisF, X)) < 0) knee.negate();
 		}
+		const thighF = frame(knee, thigh.clone().negate()), shinF = frame(knee, shin.clone().negate());
+		joint(`${s}Thigh`, pelvisF, thighF, [[-115, 12], [-30, 30], s === "l" ? [-12, 42] : [-42, 12]], 2.5);
+		joint(`${s}Shin`, thighF, shinF, [[2, 135], [0, 0], [0, 0]], 1.4, true);
+		joint(`${s}Foot`, shinF, shinF, [[-22, 28], [-8, 8], [-12, 12]], 0.4);
+		capsule(`${s}Thigh`, at(`${s}Thigh`), thigh, 0.02, thigh.length() + 0.03, 0.072 * size);
+		capsule(`${s}Shin`, at(`${s}Shin`), shin, -0.03, shin.length() + 0.035, 0.052 * size);
+		// In this rig the local x of a foot goes down to the sole and y to the toes.
+		const footQ = P(`${s}Foot`).world, sole = axisOf(footQ, X), toe = axisOf(footQ, Y);
+		shape(`${s}Foot`, R.ColliderDesc.roundCuboid(0.025 * size, 0.018 * size, 0.105 * size, 0.018 * size),
+			at(`${s}Foot`).clone().addScaledVector(sole, 0.058 * size).addScaledVector(toe, 0.065 * size), frame(axisOf(footQ, Z), sole.clone().negate()));
 	}
-	return worst;
+	wd.dolls.add(rd);
+	rd.clock = wd.time;
+	rd.seen = wd.advances;
+	for (const c of rd.chairs) mirrorChair(wd, rd, c);
+	addStatics(wd, rd);
+	for (const p of rd.waiting.splice(0)) push(rd, p);
 }
 
-/** The deepest overlap that each sample has now is allowed at first. */
-function measureSlack(rd: RagdollInstance): Float32Array {
-	const out = new Float32Array(SAMPLES.length);
-	for (let i = 0; i < SAMPLES.length; i++) {
-		const s = SAMPLES[i]!;
-		placeSample(rd, s, _at);
-		for (const c of rd.chairs) {
-			const cos = Math.cos(c.yaw), sin = Math.sin(c.yaw), dx = _at.x - c.x, dz = _at.z - c.z;
-			for (const part of CHAIR_SOLIDS) if (touch(part, dx * cos - dz * sin, _at.y, dx * sin + dz * cos, s.r)) out[i] = Math.max(out[i]!, contact.depth);
-		}
-		for (const part of rd.tables ?? []) if (touch(part, _at.x, _at.y, _at.z, s.r)) out[i] = Math.max(out[i]!, contact.depth);
-	}
-	return out;
+/** Takes a person out of the physics at once. Without this call it happens soon after the last stepRagdoll. */
+export function disposeRagdoll(rd: RagdollInstance): void {
+	if (world && rd.bodies) removeDoll(world, rd);
 }
+
+function removeDoll(wd: World, rd: RagdollInstance): void {
+	for (const b of rd.bodies ?? []) wd.w.removeRigidBody(b);
+	rd.bodies = null;
+	wd.dolls.delete(rd);
+	for (const [c, m] of wd.chairs) {
+		if ([...wd.dolls].some((d) => d.chairs.includes(c))) continue;
+		wd.w.removeRigidBody(m.body);
+		wd.chairs.delete(c);
+	}
+	if (wd.dolls.size) return;
+	for (const list of wd.statics.values()) for (const c of list) wd.w.removeCollider(c, false);
+	wd.statics.clear();
+}
+
+// ----------------------------------------------------------------------------------- furniture and chairs
+
+function addStatics(wd: World, rd: RagdollInstance): void {
+	const at = rd.pos[0]!, { R, w } = wd;
+	const near = (rd.layout?.colliders ?? []).filter((b) => at.x > b.minX - REACH && at.x < b.maxX + REACH && at.z > b.minZ - REACH && at.z < b.maxZ + REACH);
+	for (const b of near) {
+		if (wd.statics.has(b)) continue;
+		// Walls and cupboards are solid from floor to ceiling. Desks and tables have parts of their own.
+		const solids: Solid[] = TABLE_TOP.test(b.label ?? "") ? tableSolids(b) : [{ ...b, minY: 0, maxY: 3 }];
+		wd.statics.set(b, solids.map((s) => w.createCollider(solidShape(R, s).setTranslation((s.minX + s.maxX) / 2, (s.minY + s.maxY) / 2, (s.minZ + s.maxZ) / 2).setFriction(0.5).setCollisionGroups(SOLID))));
+	}
+}
+
+const solidShape = (R: typeof Rapier, s: Solid) => s.r === undefined
+	? R.ColliderDesc.cuboid(Math.max(0.005, (s.maxX - s.minX) / 2), (s.maxY - s.minY) / 2, Math.max(0.005, (s.maxZ - s.minZ) / 2))
+	: R.ColliderDesc.cylinder((s.maxY - s.minY) / 2, s.r);
+
+function mirrorChair(wd: World, rd: RagdollInstance, chair: ChairBody): void {
+	if (wd.chairs.has(chair)) return;
+	const { R, w } = wd;
+	const free = !chair.fixed;
+	const desc = !free ? R.RigidBodyDesc.fixed() : R.RigidBodyDesc.dynamic().enabledTranslations(true, false, true).enabledRotations(false, true, false).setCanSleep(false);
+	const body = w.createRigidBody(desc);
+	const parts = CHAIR_SOLIDS.map((s) => w.createCollider(solidShape(R, s).setTranslation((s.minX + s.maxX) / 2, (s.minY + s.maxY) / 2, (s.minZ + s.maxZ) / 2)
+		.setDensity(0).setFriction(0.15).setCollisionGroups(CHAIR), body));
+	const m: ChairMirror = { chair, body, parts, sink: 0, lean: 0, kick: Math.hypot(chair.vx, chair.vz) > 1 ? 0.45 : 0 };
+	// A seated person presses the cushion and the back. The chair starts pressed and swells back, so nobody is thrown off.
+	for (const name of ["pelvis", "lThigh", "rThigh", "belly", "chest"] as const) {
+		const p = _v.copy(rd.parts[INDEX[name]]!.at).sub(_v2.set(chair.x, 0, chair.z)).applyAxisAngle(Y, -chair.yaw);
+		if (Math.abs(p.x) > 0.3 || p.z < -0.35 || p.z > 0.3 || p.y > 1) continue;
+		if (p.y < 0.75) m.sink = Math.max(m.sink, CHAIR_SOLIDS[0]!.maxY - (p.y - 0.12));
+		else m.lean = Math.max(m.lean, CHAIR_SOLIDS[1]!.maxZ - (p.z - 0.13));
+		if (name === "pelvis" && p.y < 0.75) m.lean = Math.max(m.lean, CHAIR_SOLIDS[1]!.maxZ - (p.z - 0.12));
+	}
+	m.sink = Math.min(m.sink, 0.11);
+	m.lean = Math.min(m.lean, 0.15);
+	wd.chairs.set(chair, m);
+	if (free) weighChair(m);
+	pressChair(m);
+	placeChair(m);
+}
+
+/** While the kick acts, the person cannot hold the chair back: it leaves from under the body. */
+function weighChair(m: ChairMirror): void {
+	const k = m.kick > 0 ? 15 : 1, i = k / CHAIR_INV_INERTIA;
+	m.body.setAdditionalMassProperties(k / CHAIR_INV_MASS, { x: 0, y: 0, z: 0 }, { x: i, y: i, z: i }, { x: 0, y: 0, z: 0, w: 1 }, true);
+}
+
+function pressChair(m: ChairMirror): void {
+	for (const i of [0, 1, 2]) {
+		const s = CHAIR_SOLIDS[i]!, y = (s.minY + s.maxY) / 2 - (i ? 0 : m.sink), z = (s.minZ + s.maxZ) / 2 - (i ? m.lean : 0);
+		m.parts[i]!.setTranslationWrtParent({ x: (s.minX + s.maxX) / 2, y, z });
+	}
+}
+
+function placeChair({ chair: c, body }: ChairMirror): void {
+	body.setTranslation({ x: c.x, y: 0, z: c.z }, true);
+	body.setRotation(_q.setFromAxisAngle(Y, c.yaw), true);
+	if (c.fixed) return;
+	body.setLinvel({ x: c.vx, y: 0, z: c.vz }, true);
+	body.setAngvel({ x: 0, y: c.spin, z: 0 }, true);
+}
+
+// ------------------------------------------------------------------------------------------------ pushes
 
 /** Momentum in kg m/s that each weapon leaves in the body. A 1 kg bat at 7 m/s that rebounds a little gives about 9; the rest is follow-through of the arms. */
-const MOMENTUM = { "bat-light": 17, "bat-heavy": 26, saw: 12, gun: 5, headshot: 8 } as const;
+const MOMENTUM = { "bat-light": 24, "bat-heavy": 38, saw: 18, gun: 9, headshot: 12 } as const;
 
-/** Where the push goes: the struck node takes most of it, its neighbours the rest. */
-const HIT_SHARE: Record<RagdollHitZone, Array<[RagdollNodeName, number]>> = {
-	head: [["head", 0.55], ["chest", 0.45]],
-	lShoulder: [["lShoulder", 0.4], ["lElbow", 0.15], ["chest", 0.45]],
-	rShoulder: [["rShoulder", 0.4], ["rElbow", 0.15], ["chest", 0.45]],
-	chest: [["chest", 0.7], ["spine", 0.3]],
-	stomach: [["spine", 0.55], ["pelvis", 0.45]],
-	lLeg: [["lKnee", 0.75], ["lFoot", 0.25]],
-	rLeg: [["rKnee", 0.75], ["rFoot", 0.25]],
+/** Where the push goes. The struck part takes most of it; the second name is the joint at which it acts. */
+const HIT_SHARE: Record<RagdollHitZone, ReadonlyArray<readonly [RagdollPart, RagdollPart, number]>> = {
+	head: [["head", "head", 0.4], ["chest", "head", 0.6]],
+	lShoulder: [["lUpperArm", "lUpperArm", 0.25], ["chest", "lUpperArm", 0.75]],
+	rShoulder: [["rUpperArm", "rUpperArm", 0.25], ["chest", "rUpperArm", 0.75]],
+	chest: [["chest", "chest", 0.75], ["belly", "belly", 0.25]],
+	stomach: [["belly", "belly", 0.5], ["pelvis", "pelvis", 0.5]],
+	lLeg: [["lThigh", "lShin", 0.5], ["lShin", "lShin", 0.5]],
+	rLeg: [["rThigh", "rShin", 0.5], ["rShin", "rShin", 0.5]],
 };
 
 /** Push the body at the place of the hit. The fall itself comes from the loss of muscle tone, not from the weapon. */
@@ -516,54 +420,35 @@ export function applyRagdollImpulse(
 	kind: keyof typeof MOMENTUM,
 	hitZone: RagdollHitZone = kind === "headshot" ? "head" : "chest",
 ): void {
-	const dir = _tmpV.copy(hitDirWorld).setY(0);
+	const dir = hitDirWorld.clone().setY(0);
 	if (dir.lengthSq() < 1e-4) dir.set(0, 0, -1);
-	dir.normalize();
-	rd.settled = false;
+	const p: Push = { dir: dir.normalize(), kind, zone: hitZone };
 	rd.posed = false;
-	for (const [name, share] of HIT_SHARE[hitZone]) {
-		const i = NODE_INDEX[name];
-		// A light node such as the head must not leave the body: 4 m/s is the limit for a push.
-		const v = Math.min(4, MOMENTUM[kind] * share * rd.invMass[i]!);
-		rd.prev[i]!.addScaledVector(dir, -v * STEP);
+	if (rd.bodies) push(rd, p);
+	else rd.waiting.push(p);
+}
+
+function push(rd: RagdollInstance, { dir, kind, zone }: Push): void {
+	const bodies = rd.bodies!, R = world!.R;
+	if (rd.settled) for (const b of bodies) b.setBodyType(R.RigidBodyType.Dynamic, true);
+	rd.settled = false;
+	rd.still = 0;
+	rd.lean.copy(dir);
+	for (const [name, place, share] of HIT_SHARE[zone]) {
+		const i = INDEX[name];
+		// A light part such as the head must not leave the body: 4 m/s is the limit for a push.
+		const j = Math.min(4 * PARTS[i]!.mass, MOMENTUM[kind] * share);
+		bodies[i]!.applyImpulseAtPoint(_v.copy(dir).multiplyScalar(j), rd.pos[INDEX[place]]!, true);
 	}
-	// The knees give way: they go forward and the weight follows them down.
-	const face = _tmpA.crossVectors(_tmpB.subVectors(rd.pos[NODE_INDEX.lShoulder]!, rd.pos[NODE_INDEX.rShoulder]!), _tmpUp.set(0, 1, 0)).setY(0);
-	if (face.lengthSq() > 1e-5) {
-		face.normalize();
-		for (const name of ["lKnee", "rKnee"] as const) rd.prev[NODE_INDEX[name]]!.addScaledVector(face, -0.7 * STEP);
+	// The knees of a standing person give way, one before the other, and the weight follows them down.
+	if (rd.pos[0]!.y < 0.75) return;
+	const face = axisOf(trunkFrame(_q.copy(rd.quat[0]!).multiply(rd.parts[0]!.world)), Z).setY(0).normalize();
+	for (const [s, v] of [["l", 1.1], ["r", 0.7]] as const) {
+		bodies[INDEX[`${s}Thigh`]]!.applyImpulseAtPoint(_v.copy(face).multiplyScalar(v * 5), rd.pos[INDEX[`${s}Shin`]]!, true);
 	}
 }
 
-/**
- * Hinge limit: a knee stays in front of the hip-ankle line and an elbow behind the shoulder-wrist line.
- * The correction moves the joint and both ends by their mass, so it adds no momentum.
- */
-function limitHinge(rd: RagdollInstance, top: number, joint: number, end: number, forward: THREE.Vector3, sign: number): void {
-	const a = rd.pos[top]!;
-	const j = rd.pos[joint]!;
-	const b = rd.pos[end]!;
-	const d = ((j.x - (a.x + b.x) * 0.5) * forward.x + (j.y - (a.y + b.y) * 0.5) * forward.y + (j.z - (a.z + b.z) * 0.5) * forward.z) * sign;
-	if (d >= 0) return;
-	const wj = rd.invMass[joint]!;
-	const wa = rd.invMass[top]! * 0.5;
-	const wb = rd.invMass[end]! * 0.5;
-	const k = (-d * 0.4 * sign) / (wj + (wa + wb) * 0.5);
-	j.addScaledVector(forward, k * wj);
-	a.addScaledVector(forward, -k * wa);
-	b.addScaledVector(forward, -k * wb);
-}
-
-/** A thigh goes 20 degrees behind the trunk at most. */
-function limitHip(rd: RagdollInstance, knee: number, forward: THREE.Vector3): void {
-	const a = rd.pos[NODE_INDEX.pelvis]!, k = rd.pos[knee]!;
-	const x = k.x - a.x, y = k.y - a.y, z = k.z - a.z;
-	const d = x * forward.x + y * forward.y + z * forward.z + 0.34 * Math.hypot(x, y, z);
-	if (d >= 0) return;
-	const wa = rd.invMass[NODE_INDEX.pelvis]!, wk = rd.invMass[knee]!, push = (-d * 0.4) / (wa + wk);
-	k.addScaledVector(forward, push * wk);
-	a.addScaledVector(forward, -push * wa);
-}
+// ----------------------------------------------------------------------------------------------- stepping
 
 export function stepRagdoll(
 	rd: RagdollInstance,
@@ -571,265 +456,121 @@ export function stepRagdoll(
 	layout: FloorLayout | null,
 	onBodyImpact?: (pos: Vec3, impactSpeed: number) => void,
 ): void {
+	const wd = world;
+	if (!wd) return;
+	rd.seen = wd.advances;
 	if (rd.settled) return;
-	const clampedDt = Math.min(0.033, Math.max(0.001, dt));
-	rd.elapsed += clampedDt;
-	rd.pending += clampedDt;
-	const substeps = Math.floor(rd.pending / STEP + 1e-6);
-	if (substeps === 0) return;
-	const sdt = STEP;
-	rd.pending -= substeps * STEP;
-	const gravity = -9.81;
-	// Muscles and carpet take the last energy out of the body, so it comes to rest instead of creeping.
-	const calm = Math.max(0, Math.min(1, (rd.elapsed - 0.9) / 1.2));
-	const airDrag = 0.9965 - calm * 0.05;
-	// No node may move faster than 11 m/s: a guard for the constraint solver.
-	const maxStepDist = 11 * STEP;
-	const maxStepDistSq = maxStepDist * maxStepDist;
+	const newRoom = rd.layout !== layout;
+	rd.layout = layout;
+	rd.onImpact = onBodyImpact;
+	if (!rd.bodies) build(wd, rd);
+	else if (newRoom) addStatics(wd, rd);
+	const h = Math.min(0.033, Math.max(0.001, dt));
+	rd.elapsed += h;
+	rd.clock = Math.max(rd.clock + h, wd.time);
+	// Each person asks for time, but the world is shared: only the one who is ahead moves it.
+	if (rd.clock < wd.time + STEP - 1e-6) return;
+	wd.advances++;
+	for (const d of wd.dolls) if (wd.advances - d.seen > 8) removeDoll(wd, d);
+	while (wd.time + STEP <= rd.clock + 1e-6) stepWorld(wd);
+}
 
-	let maxSpeedSq = 0;
-	if (!rd.tables) {
-		const hip = rd.pos[NODE_INDEX.pelvis]!;
-		rd.tables = (layout?.colliders ?? []).filter((b) => TABLE_TOP.test(b.label ?? "") && hip.x > b.minX - 2.4 && hip.x < b.maxX + 2.4 && hip.z > b.minZ - 2.4 && hip.z < b.maxZ + 2.4).flatMap(tableSolids);
+/** Part, the height above which it still has to fall, and its pull to the side in m/s2. */
+const LEAN = [[INDEX.pelvis, 0.24, 2.2], [INDEX.belly, 0.28, 2.6], [INDEX.chest, 0.28, 3], [INDEX.head, 0.3, 3]] as const;
+
+function stepWorld(wd: World): void {
+	const live = [...wd.dolls].filter((d) => !d.settled);
+	const fade = Math.exp(-STEP * 6);
+	for (const m of wd.chairs.values()) {
+		if (m.sink + m.lean > 0) {
+			m.sink = m.sink < 0.001 ? 0 : m.sink * fade;
+			m.lean = m.lean < 0.001 ? 0 : m.lean * fade;
+			pressChair(m);
+		}
+		if (m.kick > 0 && (m.kick -= STEP) <= 0) weighChair(m);
+		if (!m.chair.fixed) placeChair(m);
 	}
-	const mine = rd.chairs.filter((c) => !c.driver || c.driver === rd);
-	for (const c of mine) c.driver = rd;
+	const before = live.map((d) => {
+		// The legs give way in a quarter of a second, not at once: the body tips over them in the direction of the push.
+		if (d.elapsed < 2.4) d.setTone!(1 + 7 * Math.exp(-d.elapsed / 0.22) + 3 * THREE.MathUtils.smoothstep(d.elapsed, 1, 2.2));
+		// Without balance a body does not stop on its knees or in a chair.
+		if (d.elapsed < 1.3) for (const [i, high, a] of LEAN) if (d.pos[i]!.y > high) d.bodies![i]!.applyImpulse(_v.copy(d.lean).multiplyScalar(PARTS[i]!.mass * a * STEP), true);
+		for (let i = 0; i < PARTS.length; i++) { d.prevPos[i]!.copy(d.pos[i]!); d.prevQuat[i]!.copy(d.quat[i]!); }
+		return [0, 2, 3].map((i) => d.bodies![i]!.linvel().y);
+	});
+	wd.w.step();
+	wd.time += STEP;
 
-	for (let step = 0; step < substeps; step++) {
-		// 1. Velocity-clamped Verlet integration
-		for (let i = 0; i < NODE_LIST.length; i++) {
-			const p = rd.pos[i]!;
-			const pr = rd.prev[i]!;
-			let vx = (p.x - pr.x) * airDrag;
-			let vy = (p.y - pr.y) * airDrag;
-			let vz = (p.z - pr.z) * airDrag;
-			const vSq = vx * vx + vy * vy + vz * vz;
-			if (vSq > maxStepDistSq) {
-				const k = maxStepDist / Math.sqrt(vSq);
-				vx *= k;
-				vy *= k;
-				vz *= k;
-			}
-			pr.copy(p);
-			p.x += vx;
-			p.y += vy + gravity * sdt * sdt;
-			p.z += vz;
-			const spdSq = (vx * vx + vy * vy + vz * vz) / (sdt * sdt);
-			if (spdSq > maxSpeedSq) maxSpeedSq = spdSq;
-		}
-
-		// 2. Constraint relaxation (5 PBD iterations)
-		bodyFrame(rd);
-		if (rd.slack) for (let i = 0; i < rd.slack.length; i++) rd.slack[i]! *= SLACK_FADE;
-		else rd.slack = measureSlack(rd);
-		for (const c of mine) rollChair(c, STEP, layout?.colliders ?? null, rd.chairs);
-		const chairAt = mine.map((c) => [c.x, c.z, c.yaw] as const);
-		for (let iter = 0; iter < 7; iter++) {
-			limitHinge(rd, NODE_INDEX.pelvis, NODE_INDEX.lKnee, NODE_INDEX.lFoot, _hingeFwd, 1);
-			limitHinge(rd, NODE_INDEX.pelvis, NODE_INDEX.rKnee, NODE_INDEX.rFoot, _hingeFwd, 1);
-			limitHinge(rd, NODE_INDEX.lShoulder, NODE_INDEX.lElbow, NODE_INDEX.lHand, _hingeFwd, -1);
-			limitHinge(rd, NODE_INDEX.rShoulder, NODE_INDEX.rElbow, NODE_INDEX.rHand, _hingeFwd, -1);
-			limitHip(rd, NODE_INDEX.lKnee, _hingeFwd);
-			limitHip(rd, NODE_INDEX.rKnee, _hingeFwd);
-			for (const c of rd.constraints) {
-				const pa = rd.pos[c.a]!;
-				const pb = rd.pos[c.b]!;
-				const wa = rd.invMass[c.a]!;
-				const wb = rd.invMass[c.b]!;
-				const wSum = wa + wb;
-				if (wSum <= 1e-6) continue;
-				const dx = pb.x - pa.x;
-				const dy = pb.y - pa.y;
-				const dz = pb.z - pa.z;
-				const dist = Math.hypot(dx, dy, dz);
-				if (dist < 1e-5) continue;
-				const diff = ((dist - c.rest) / dist) * c.stiffness;
-				const sa = wa / wSum;
-				const sb = wb / wSum;
-				pa.x += dx * diff * sa;
-				pa.y += dy * diff * sa;
-				pa.z += dz * diff * sa;
-				pb.x -= dx * diff * sb;
-				pb.y -= dy * diff * sb;
-				pb.z -= dz * diff * sb;
-			}
-			for (const lim of rd.limits) {
-				const pa = rd.pos[lim.a]!;
-				const pb = rd.pos[lim.b]!;
-				const dx = pb.x - pa.x;
-				const dy = pb.y - pa.y;
-				const dz = pb.z - pa.z;
-				const dist = Math.hypot(dx, dy, dz);
-				if (dist < 1e-5) continue;
-				let target = dist;
-				if (dist < lim.minDist) target = lim.minDist;
-				else if (dist > lim.maxDist) target = lim.maxDist;
-				else continue;
-				const diff = ((dist - target) / dist) * lim.stiffness;
-				const wa = rd.invMass[lim.a]! / (rd.invMass[lim.a]! + rd.invMass[lim.b]!);
-				const wb = 1 - wa;
-				pa.x += dx * diff * wa;
-				pa.y += dy * diff * wa;
-				pa.z += dz * diff * wa;
-				pb.x -= dx * diff * wb;
-				pb.y -= dy * diff * wb;
-				pb.z -= dz * diff * wb;
-			}
-			// Every second pass is enough, and the last one always decides.
-			if (iter % 2 === 0) solveContacts(rd, true, iter === 6 ? 0.05 : 0);
-		}
-		// What the body did to the chair stays in the chair as speed.
-		for (const [i, c] of mine.entries()) {
-			if (c.fixed) continue;
-			const [x, z, yaw] = chairAt[i]!;
-			const cap = (v: number, m: number) => Math.max(-m, Math.min(m, v));
-			c.vx = cap(c.vx + ((c.x - x) / STEP) * 0.6, 3);
-			c.vz = cap(c.vz + ((c.z - z) / STEP) * 0.6, 3);
-			c.spin = cap(c.spin + ((c.yaw - yaw) / STEP) * 0.5, 5);
-		}
-
-		// 3. Floor & wall/desk collision + progressive carpet friction + impact SFX detection
-		const settleFriction = rd.elapsed > 0.65 ? 0.25 : 0.45;
-		for (let i = 0; i < NODE_LIST.length; i++) {
-			const name = NODE_LIST[i]!;
-			const rad = NODE_RADIUS[name];
-			const p = rd.pos[i]!;
-			const pr = rd.prev[i]!;
-
-			if (p.y < rad) {
-				const vy = (p.y - pr.y) / sdt;
-				const impactSpd = -vy;
-				p.y = rad;
-				const bounce = impactSpd > 2.4 ? 0.12 : 0.0;
-				pr.y = p.y + impactSpd * bounce * sdt;
-				pr.x = p.x - (p.x - pr.x) * settleFriction;
-				pr.z = p.z - (p.z - pr.z) * settleFriction;
-				if (
-					(name === "pelvis" || name === "chest" || name === "head") &&
-					impactSpd > 1.8 &&
-					rd.impactCount < 2 &&
-					rd.elapsed - rd.lastImpactAt > 0.16
-				) {
-					rd.lastImpactAt = rd.elapsed;
-					rd.impactCount++;
-					onBodyImpact?.({ x: p.x, y: p.y, z: p.z }, impactSpd);
-				}
-			}
-
-			if (layout) {
-				// Walls and furniture are solid from floor to ceiling. Desks and tables have parts of their own (tableSolids).
-				let solid: AABB[] | null = null;
-				for (const box of layout.colliders) {
-					if (p.x < box.minX - 0.3 || p.x > box.maxX + 0.3 || p.z < box.minZ - 0.3 || p.z > box.maxZ + 0.3) continue;
-					if (!TABLE_TOP.test(box.label ?? "")) (solid ??= []).push(box);
-				}
-				if (!solid) continue;
-				const safe = resolvePlayerCollision({ x: p.x, y: p.y, z: p.z }, rad + 0.04, solid);
-				if (Math.abs(safe.x - p.x) > 1e-4 || Math.abs(safe.z - p.z) > 1e-4) {
-					p.x = safe.x;
-					p.z = safe.z;
-					pr.x = p.x - (p.x - pr.x) * 0.35;
-					pr.z = p.z - (p.z - pr.z) * 0.35;
-				}
-			}
-		}
+	const cap = (v: number, m: number) => Math.max(-m, Math.min(m, v));
+	for (const m of wd.chairs.values()) {
+		const c = m.chair;
+		if (c.fixed) continue;
+		// The library decides the speed; the castors and the walls decide where the chair can go.
+		const v = m.body.linvel();
+		c.vx = cap(v.x, 3); c.vz = cap(v.z, 3); c.spin = cap(m.body.angvel().y, 5);
+		const owner = live.find((d) => d.chairs.includes(c));
+		if (!owner) continue;
+		c.driver = owner;
+		rollChair(c, STEP, owner.layout?.colliders ?? null, owner.chairs);
 	}
 
-	if (rd.elapsed < 4 && mine.some(chairMoves)) return;
-	if ((rd.elapsed > 0.85 && maxSpeedSq < 0.015) || (rd.elapsed > 2.6 && maxSpeedSq < 0.12) || rd.elapsed > 5) {
-		rd.settled = true;
-		for (const c of mine) c.vx = c.vz = c.spin = 0;
+	for (const [n, d] of live.entries()) {
+		let fast = 0;
+		// Muscles and carpet take the last energy out of the body, so it comes to rest instead of creeping.
+		const calm = THREE.MathUtils.clamp((d.elapsed - 0.9) / 1.4, 0, 1);
+		for (let i = 0; i < PARTS.length; i++) {
+			const b = d.bodies![i]!, v = b.linvel(), a = b.angvel();
+			d.pos[i]!.copy(b.translation() as THREE.Vector3);
+			d.quat[i]!.copy(b.rotation() as THREE.Quaternion);
+			fast = Math.max(fast, v.x * v.x + v.y * v.y + v.z * v.z, (a.x * a.x + a.y * a.y + a.z * a.z) * 0.04);
+			b.setLinearDamping(0.05 + calm * 6);
+			b.setAngularDamping(0.6 + calm * 14);
+		}
+		for (const [k, i] of [0, 2, 3].entries()) {
+			const was = -before[n]![k]!, p = d.pos[i]!;
+			if (was < 1.4 || p.y > 0.4 || was + d.bodies![i]!.linvel().y < was * 0.35 || d.impactCount >= 2 || d.elapsed - d.lastImpactAt < 0.16) continue;
+			d.lastImpactAt = d.elapsed;
+			d.impactCount++;
+			d.onImpact?.({ x: p.x, y: p.y, z: p.z }, was);
+		}
+		d.still = fast < (d.elapsed > 2 ? 0.03 : 0.012) ? d.still + STEP : 0;
+		if (d.elapsed < 3.5 && ((d.still < 0.2 || d.elapsed < 0.9) || d.chairs.some((c) => c.driver === d && chairMoves(c)))) continue;
+		d.settled = true;
+		for (let i = 0; i < PARTS.length; i++) {
+			d.bodies![i]!.setBodyType(wd.R.RigidBodyType.Fixed, false);
+			d.prevPos[i]!.copy(d.pos[i]!);
+			d.prevQuat[i]!.copy(d.quat[i]!);
+		}
+		for (const c of d.chairs) if (c.driver === d) c.vx = c.vz = c.spin = 0;
 	}
 }
 
-function aimBoneWorldSegment(
-	bone: THREE.Bone,
-	childPos: THREE.Vector3,
-	childBone: THREE.Bone | null,
-	targetWorldPos: THREE.Vector3,
-): void {
-	const parent = bone.parent;
-	if (!parent) return;
-	parent.updateMatrixWorld(true);
-	bone.getWorldPosition(_tmpA);
-	if (childBone) {
-		childBone.getWorldPosition(_tmpCur);
-	} else {
-		_tmpCur.copy(childPos);
-	}
-	_tmpCur.sub(_tmpA);
-	_tmpWant.copy(targetWorldPos).sub(_tmpA);
-	if (_tmpCur.lengthSq() < 1e-5 || _tmpWant.lengthSq() < 1e-5) return;
-	_tmpCur.normalize();
-	_tmpWant.normalize();
-	_tmpDeltaQ.setFromUnitVectors(_tmpCur, _tmpWant);
-	bone.getWorldQuaternion(_tmpQ);
-	_tmpQ.premultiply(_tmpDeltaQ);
-	parent.getWorldQuaternion(_tmpParentQ);
-	bone.quaternion.copy(_tmpParentQ.invert().multiply(_tmpQ)).normalize();
-}
+// ----------------------------------------------------------------------------------------------- skeleton
 
-export function applyRagdollToSkeleton(
-	rd: RagdollInstance,
-	root: THREE.Object3D,
-	bones: Map<string, RagdollBoneEntry>,
-): void {
-	// The rest pose is final: nothing to solve until the next push.
+const _turn = PARTS.map(() => new THREE.Quaternion());
+
+export function applyRagdollToSkeleton(rd: RagdollInstance, root: THREE.Object3D, bones: Map<string, RagdollBoneEntry>): void {
+	// The rest pose is final: nothing to do until the next push.
 	if (rd.settled && rd.posed) return;
 	rd.posed = rd.settled;
-	const pelvis = rd.pos[NODE_INDEX.pelvis]!;
-	const spine = rd.pos[NODE_INDEX.spine]!;
-	const chest = rd.pos[NODE_INDEX.chest]!;
-	const lSh = rd.pos[NODE_INDEX.lShoulder]!;
-	const rSh = rd.pos[NODE_INDEX.rShoulder]!;
+	for (const h of rd.held) h.bone.quaternion.copy(h.quat);
+	const k = rd.settled || !world || !rd.bodies ? 1 : THREE.MathUtils.clamp((rd.clock - world.time) / STEP, 0, 1);
+	const hip = _v.lerpVectors(rd.prevPos[0]!, rd.pos[0]!, k);
 
-	// Keep root grounded beneath pelvis so contactShadow & raycasts stay flush on the carpet
-	root.position.set(pelvis.x, 0, pelvis.z);
+	// The root stays on the carpet under the hips, for the contact shadow and the hit tests.
+	root.position.set(hip.x, 0, hip.z);
 	root.rotation.set(0, root.rotation.y, 0);
 	root.updateMatrixWorld(true);
-
-	for (const entry of bones.values()) entry.bone.quaternion.copy(entry.restQuat);
-	root.updateMatrixWorld(true);
-
-	const bPelvis = getBoneEntry(bones, "Bip01 Pelvis")?.bone;
-	if (bPelvis && bPelvis.parent) {
-		_tmpB.copy(pelvis);
-		bPelvis.parent.worldToLocal(_tmpB);
-		bPelvis.position.copy(_tmpB);
-		buildOrthonormalBasis(pelvis, chest, lSh, rSh, _tmpMat4);
-		_tmpTargetBasisQ.setFromRotationMatrix(_tmpMat4);
-		_tmpRestBasisQ.setFromRotationMatrix(rd.restPelvisBasisInv);
-		_tmpQ.copy(_tmpTargetBasisQ).multiply(_tmpRestBasisQ).multiply(rd.restPelvisWorldQuat);
-		bPelvis.parent.getWorldQuaternion(_tmpParentQ);
-		bPelvis.quaternion.copy(_tmpParentQ.invert().multiply(_tmpQ)).normalize();
-		root.updateMatrixWorld(true);
-	}
-
-	const chain: Array<[string, string | null, RagdollNodeName]> = [
-		["Bip01 Spine1", "Bip01 Spine2", "chest"],
-		["Bip01 Spine2", "Bip01 Head", "head"],
-		["Bip01 L Thigh", "Bip01 L Calf", "lKnee"],
-		["Bip01 L Calf", "Bip01 L Foot", "lFoot"],
-		["Bip01 R Thigh", "Bip01 R Calf", "rKnee"],
-		["Bip01 R Calf", "Bip01 R Foot", "rFoot"],
-		["Bip01 L UpperArm", "Bip01 L Forearm", "lElbow"],
-		["Bip01 L Forearm", "Bip01 L Hand", "lHand"],
-		["Bip01 R UpperArm", "Bip01 R Forearm", "rElbow"],
-		["Bip01 R Forearm", "Bip01 R Hand", "rHand"],
-	];
-	for (const [bName, childName, targetNode] of chain) {
-		const b = getBoneEntry(bones, bName)?.bone;
-		if (!b) continue;
-		const c = childName ? (getBoneEntry(bones, childName)?.bone ?? null) : null;
-		const targetPos = targetNode === "chest"
-			? _tmpVecLerp.copy(spine).lerp(chest, 0.75)
-			: rd.pos[NODE_INDEX[targetNode]]!;
-		aimBoneWorldSegment(b, targetPos, c, targetPos);
-	}
-	const leave = rd.elapsed / 0.3;
-	if (leave < 1) {
-		const k = 1 - leave * leave * (3 - 2 * leave);
-		for (const { bone, quat } of rd.startQuats) if (bone !== bPelvis) bone.quaternion.multiply(_tmpDeltaQ.identity().slerp(quat, k));
+	const pelvis = rd.parts[0]!.bone ?? getBone(bones, PARTS[0]!.bone);
+	if (pelvis?.parent) pelvis.position.copy(pelvis.parent.worldToLocal(hip));
+	for (const [i, { bone, world: start, parentInv }] of rd.parts.entries()) {
+		const turn = _turn[i]!.slerpQuaternions(rd.prevQuat[i]!, rd.quat[i]!, k);
+		if (!bone) continue;
+		// Bones between two parts keep their pose, so the parent bone turned exactly as the parent part did.
+		const parent = PARTS[i]!.parent;
+		bone.quaternion.copy(parentInv);
+		if (parent) bone.quaternion.multiply(_q.copy(_turn[INDEX[parent]]!).invert());
+		bone.quaternion.multiply(turn).multiply(start).normalize();
 	}
 	root.updateMatrixWorld(true);
 }
