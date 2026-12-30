@@ -286,7 +286,15 @@ export function planProps(layout: FloorLayout): PropPlan {
 		const r = seeded("coffee");
 		box(c.counterPos.x - 0.02, c.counterPos.z, 0.43, 2.57, 0.9, COUNTER_TOP_Y, "stone");
 		box(c.counterPos.x, c.counterPos.z, 0.38, 2.5, 0, 0.9, "wood");
-		box(c.counterPos.x + 0.06, c.counterPos.z - 0.85, 0.2, 0.3, COUNTER_TOP_Y, 1.385, "metal");
+		box(c.counterPos.x + 0.25, c.counterPos.z + 0.06, 0.06, 0.06, COUNTER_TOP_Y, COUNTER_TOP_Y + 0.27, "plastic");
+		box(c.counterPos.x + 0.26, c.counterPos.z + 0.7, 0.08, 0.19, COUNTER_TOP_Y, COUNTER_TOP_Y + 0.13, "plastic");
+		for (const [dx, dz, q] of [[0.25, 0.06, 0.06], [-0.02, 0.62, 0.042], [-0.07, 0.74, 0.042], [0.22, 1.6, 0.09], [0.23, 2.14, 0.1], [0.27, 2.4, 0.036]] as const) contacts.push({ x: c.counterPos.x + dx, y: COUNTER_TOP_Y, z: c.counterPos.z + dz, hx: q, hz: q, yaw: 0 });
+		contacts.push({ x: c.counterPos.x + 0.27, y: COUNTER_TOP_Y, z: c.counterPos.z + 0.7, hx: 0.075, hz: 0.18, yaw: 0 });
+		// The brewer, and the tins beside it
+		for (const [dx, dz, hx, hz, h] of [[-0.035, -1.61, 0.285, 0.295, 0.665], [0.06, -0.955, 0.24, 0.28, 0.2]] as const) {
+			box(c.counterPos.x + dx, c.counterPos.z + dz, hx, hz, COUNTER_TOP_Y, COUNTER_TOP_Y + h, "metal");
+			contacts.push({ x: c.counterPos.x + dx, y: COUNTER_TOP_Y, z: c.counterPos.z + dz, hx: hx * 0.95, hz: hz * 0.95, yaw: 0 });
+		}
 		box(c.maxX - 0.13, c.counterPos.z, 0.12, 1.8, 1.702, 1.738, "wood");
 		box(c.coolerPos.x, c.coolerPos.z, 0.19, 0.19, 0, 1.3, "plastic");
 		for (const z of [c.minZ + 0.65, c.maxZ - 0.65]) box(c.maxX - 0.55, z, 0.2, 0.2, 0, 0.42, "stone", true);

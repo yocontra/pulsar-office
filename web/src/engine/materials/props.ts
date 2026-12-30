@@ -98,6 +98,17 @@ export function pedestal(footR: number, poleR: number, h: number): THREE.BufferG
 	], 48);
 }
 
+/** Mid-century plant stand: a halved cross that carries the pot at height `seat`, and four legs just outside it. */
+export function plantStand(seat: number, reach: number): THREE.BufferGeometry {
+	const parts: THREE.BufferGeometry[] = [];
+	for (let i = 0; i < 4; i++) {
+		const turn = (i * Math.PI) / 2;
+		if (i < 2) parts.push(chamferBox(reach * 2, 0.045, 0.028, 0.003).translate(0, seat - 0.0225 - i * 0.0005, 0).rotateY(turn));
+		parts.push(chamferBox(0.034, seat + 0.24, 0.034, 0.005).translate(reach, (seat + 0.24) / 2, 0).rotateY(turn));
+	}
+	return mergeParts(parts);
+}
+
 /** Glazed mug with wall thickness, foot ring and handle. Centred on its height of 95 mm, handle on +x. */
 export function mug(): THREE.BufferGeometry {
 	const body = turned([

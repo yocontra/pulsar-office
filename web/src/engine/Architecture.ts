@@ -15,6 +15,7 @@ import {
 	type RoomSpec,
 	WALL_THICKNESS,
 } from "./FloorLayout.ts";
+import { COUNTER_TOP_Y } from "./props/PropPlan.ts";
 import {
 	SURFACE_ALBEDO,
 	applySurface,
@@ -24,7 +25,7 @@ import {
 	type SurfaceAlbedoKind,
 	wallGeometry,
 } from "./materials/index.ts";
-import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, roundTop, rubberPlant } from "./materials/props.ts";
+import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, roundTop, rubberPlant } from "./materials/props.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -835,6 +836,13 @@ export function buildArchitecture(
 	const tapBlueMat = new THREE.MeshStandardMaterial({ color: 0x2674c4, roughness: 0.35 });
 	disposables.push(espTopMat, tapRedMat, tapBlueMat);
 
+	const brewer = assets.models.scanCoffee?.scene.clone(true);
+	if (brewer) {
+		// Office drip brewer with glass pots and tins; its front faces the room.
+		brewer.position.set(espX + 0.1, COUNTER_TOP_Y, coffee.counterPos.z - 1.3);
+		brewer.rotation.y = -Math.PI / 2;
+		group.add(brewer);
+	} else {
 	const espBody = new THREE.Mesh(chamferBox(0.38, 0.38, 0.58, 0.016), coffeeChromeMat);
 	espBody.position.set(espX + 0.06, 1.155, espZ);
 	espBody.castShadow = true;
@@ -872,6 +880,7 @@ export function buildArchitecture(
 	espLed.scale.set(0.02, 0.025, 0.05);
 	espLed.position.set(espX - 0.135, 1.29, espZ - 0.18);
 	group.add(espLed);
+	}
 
 	// 42 soft GPU rising steam wisps tightly clustered above espresso machine group heads (zero texture allocations)
 	const steamCount = 42;
@@ -879,8 +888,8 @@ export function buildArchitecture(
 	const steamSeed = new Float32Array(steamCount);
 	for (let i = 0; i < steamCount; i++) {
 		steamPos[i * 3] = espX - 0.14 + (Math.random() - 0.5) * 0.05;
-		steamPos[i * 3 + 1] = 1.13;
-		steamPos[i * 3 + 2] = espZ + (i % 2 === 0 ? -0.14 : 0.14) + (Math.random() - 0.5) * 0.04;
+		steamPos[i * 3 + 1] = brewer ? 1.28 : 1.13;
+		steamPos[i * 3 + 2] = (brewer ? espZ - 0.735 : espZ) + (i % 2 === 0 ? -0.15 : 0.15) + (Math.random() - 0.5) * 0.04;
 		steamSeed[i] = Math.random();
 	}
 	const steamGeo = new THREE.BufferGeometry();
@@ -921,6 +930,7 @@ export function buildArchitecture(
 	const espressoSteam = new THREE.Points(steamGeo, steamMat);
 	espressoSteam.name = "EspressoSteam";
 	espressoSteam.frustumCulled = false;
+	espressoSteam.visible = !brewer;
 	group.add(espressoSteam);
 
 	// Severance Melon Bar serving platter (dark walnut-rimmed plate seated cleanly above cream counter)
@@ -973,7 +983,7 @@ export function buildArchitecture(
 	crCtx.fillText("COFFEE BAR", 384, 86);
 	crCtx.fillStyle = "#9fe6cb";
 	crCtx.font = '500 22px "SF Mono", Menlo, monospace';
-	crCtx.fillText("ESPRESSO · BREAK LOUNGE", 384, 134);
+	crCtx.fillText("FILTER COFFEE · BREAK LOUNGE", 384, 134);
 	const crTex = configureCanvasTex(new THREE.CanvasTexture(crCanvas), maxAniso);
 	disposables.push(crTex);
 	const crMat = new THREE.MeshStandardMaterial({
@@ -2000,11 +2010,12 @@ export function buildArchitecture(
 		bossDeskGroup.add(bLampShade);
 	}
 	// Boss chair behind desk
-	if (assets.models.officeChair) {
-		const bChair = assets.models.officeChair.scene.clone(true);
-		bChair.position.set(0.95, 0, 0);
+	const bossChair = assets.models.scanLoungeChair ?? assets.models.officeChair;
+	if (bossChair) {
+		const bChair = bossChair.scene.clone(true);
+		bChair.position.set(assets.models.scanLoungeChair ? 1.14 : 0.95, 0, 0);
 		bChair.rotation.y = -Math.PI / 2;
-		bChair.scale.setScalar(1.06);
+		if (!assets.models.scanLoungeChair) bChair.scale.setScalar(1.06);
 		bossDeskGroup.add(bChair);
 	}
 	// Engraved brass Boss desk nameplate facing visitor doorway
@@ -2530,15 +2541,33 @@ export function buildArchitecture(
 		});
 	}
 
-	const plant = rubberPlant();
-	const leafTex = leafTexture();
-	const potMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
-	const leafMat = new THREE.MeshStandardMaterial({ color: albedo("foliage").multiplyScalar(1.7), map: leafTex, vertexColors: true, roughness: 0.34, side: THREE.DoubleSide });
-	disposables.push(plant.pot, plant.leaves, leafTex, potMat, leafMat);
-	for (const inst of [addInstances(plant.pot, potMat, plantMatrices), addInstances(plant.leaves, leafMat, plantMatrices)]) {
-		if (!inst) continue;
-		inst.castShadow = true;
-		inst.receiveShadow = true;
+	const scanned = assets.models.scanPlant?.scene;
+	if (scanned) {
+		// The clay pot stands in a walnut ring on four legs.
+		const STAND_H = 0.2;
+		const standGeo = plantStand(STAND_H, 0.325);
+		disposables.push(standGeo);
+		const stands = addInstances(standGeo, coffeeWalnutMat, plantMatrices);
+		if (stands) stands.castShadow = stands.receiveShadow = true;
+		scanned.updateMatrixWorld(true);
+		scanned.traverse((o) => {
+			const m = o as THREE.Mesh;
+			if (!m.isMesh) return;
+			const grow = new THREE.Matrix4().makeScale(1.22, 1.22, 1.22).setPosition(0, STAND_H, 0).multiply(m.matrixWorld);
+			const inst = addInstances(m.geometry, m.material as THREE.Material, plantMatrices.map((p) => p.clone().multiply(grow)));
+			if (inst) inst.castShadow = inst.receiveShadow = true;
+		});
+	} else {
+		const plant = rubberPlant();
+		const leafTex = leafTexture();
+		const potMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
+		const leafMat = new THREE.MeshStandardMaterial({ color: albedo("foliage").multiplyScalar(1.7), map: leafTex, vertexColors: true, roughness: 0.34, side: THREE.DoubleSide });
+		disposables.push(plant.pot, plant.leaves, leafTex, potMat, leafMat);
+		for (const inst of [addInstances(plant.pot, potMat, plantMatrices), addInstances(plant.leaves, leafMat, plantMatrices)]) {
+			if (!inst) continue;
+			inst.castShadow = true;
+			inst.receiveShadow = true;
+		}
 	}
 
 	const fleetBoard: FleetBoardController = {

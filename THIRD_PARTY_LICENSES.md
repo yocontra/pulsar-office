@@ -30,6 +30,11 @@ SOFTWARE.
 ## Poly Haven (CC0 1.0)
 The bundled PBR surface texture maps and indoor environment HDRI (`dist/web/textures/`) are sourced from [Poly Haven](https://polyhaven.com/) under CC0 1.0 Universal (public domain).
 
+Three models are reduced versions of Poly Haven models, also CC0 1.0 (see `assets-src/scripts/fetch_scans.py` and `scripts/blender/build_scans.py`):
+- `dist/web/models/scan-plant.glb`: [Potted Plant 02](https://polyhaven.com/a/potted_plant_02) by Rico Cilliers
+- `dist/web/models/scan-coffee.glb`: [Coffee Cart 01](https://polyhaven.com/a/CoffeeCart_01) by Joe Seabuhr (the brewer, pots and tins only)
+- `dist/web/models/scan-lounge-chair.glb`: [Mid Century Lounge Chair](https://polyhaven.com/a/mid_century_lounge_chair) by Kuutti Siitonen
+
 ## ambientCG (CC0 1.0)
 The surface maps `dist/web/textures/surfaces/carpet.jpg` and `terrazzo.jpg` are derived from the scans [Carpet012](https://ambientcg.com/view?id=Carpet012) and [Terrazzo013](https://ambientcg.com/view?id=Terrazzo013) by [ambientCG](https://ambientcg.com/) under CC0 1.0 Universal (public domain). The other maps in that folder are procedural and made for this project.
 

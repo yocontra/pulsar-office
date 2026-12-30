@@ -401,8 +401,39 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		pin(atlas.notices[1]!, -0.5, 0.2, 0.36, 0.252, 0.03); pin(atlas.notices[2]!, -0.1, 0.17, 0.32, 0.224, -0.04); pin(atlas.pages[1]!, 0.3, 0.12, 0.21, 0.297, 0.02); pin(atlas.pages[0]!, 0.55, 0.16, 0.21, 0.297, -0.03, 0xf3e6a2);
 		pin(atlas.certs[1]!, -0.45, -0.21, 0.3, 0.21, -0.03); pin(atlas.calendar, 0.08, -0.22, 0.25, 0.317, 0.02); pin(atlas.pages[1]!, 0.42, -0.24, 0.15, 0.21, 0.09, 0xe9c9c4);
 		for (let i = 0; i < 5; i++) pin(atlas.sticky[i]!, span(r, -0.65, 0.65), span(r, -0.38, 0.36), 0.075, 0.075, span(r, -0.2, 0.2));
+		// Years of notices, one over the other, and the ones that no longer fit on the board
+		const more: Array<[Rect, number, number, number, number, number, number?]> = [
+			[atlas.pages[1]!, -0.62, -0.02, 0.21, 0.297, 0.05, 0xf4efe0], [atlas.pages[0]!, -0.27, -0.03, 0.18, 0.255, -0.06, 0xd9e6d6], [atlas.notices[0]!, -0.17, -0.33, 0.24, 0.168, 0.05], [atlas.pages[0]!, 0.24, -0.05, 0.15, 0.212, 0.08, 0xe7dcc0],
+			[atlas.pages[1]!, 0.63, -0.1, 0.19, 0.269, 0.04], [atlas.notices[2]!, 0.6, -0.34, 0.26, 0.182, -0.05, 0xf0e4a8], [atlas.certs[0]!, 0.1, 0.34, 0.24, 0.168, 0.03], [atlas.pages[0]!, 0.36, 0.3, 0.16, 0.226, -0.07, 0xdfe5ee],
+			[atlas.pages[0]!, -0.94, 0.12, 0.21, 0.297, -0.02], [atlas.pages[1]!, -0.96, -0.24, 0.21, 0.297, 0.03, 0xf3e6a2], [atlas.notices[1]!, 0.98, 0.1, 0.3, 0.21, 0.02],
+		];
+		more.forEach(([rect, dx, dy, w, h, roll, tint], i) => pinned(rect, bx + dx, by + dy, Math.abs(dx) > 0.9 ? bz + 0.003 : bz + 0.0245 + i * 0.0006, 0, w, h, roll, tint));
+		for (let i = 0; i < 6; i++) pinned(atlas.sticky[i % atlas.sticky.length]!, bx + span(r, -0.68, 0.68), by + span(r, -0.4, 0.4), bz + 0.032 + i * 0.0004, 0, 0.075, 0.075, span(r, -0.25, 0.25));
+		// Wall behind the counter
+		for (const [rect, dz, y, w, h, roll, tint] of [[atlas.pages[1]!, 0.28, 1.4, 0.21, 0.297, 0.03, 0xf3e6a2], [atlas.pages[0]!, 1.02, 1.38, 0.21, 0.297, -0.02, 0xffffff], [atlas.notices[2]!, 1.38, 1.42, 0.3, 0.21, 0.03, 0xffffff], [atlas.sticky[2]!, 0.44, 1.33, 0.075, 0.075, 0.1, 0xffffff], [atlas.sticky[4]!, -0.6, 1.36, 0.075, 0.075, -0.08, 0xffffff]] as const) pinned(rect, c.maxX - 0.003, y, z + dz, -Math.PI / 2, w, h, roll, tint);
+		// Back row of the counter: towel roll, tea, instant coffee, plates, biscuit tin, washing-up liquid
+		const back = x + 0.25;
+		metal.add(lathe([[0, 0], [0.075, 0], [0.075, 0.008], [0.007, 0.012], [0.006, 0.31], [0, 0.315]], 28), mat(back, Y, z + 0.06), STEEL);
+		matte.add(lathe([[0.02, 0.012], [0.058, 0.012], [0.06, 0.018], [0.06, 0.268], [0.058, 0.274], [0.02, 0.274]], 32), mat(back, Y, z + 0.06), 0xe9e5da);
+		[0x7a2f2a, 0x2f5a46, 0xb98a3a, 0x31506e].forEach((tone, i) => {
+			const w = 0.076 + (i % 2) * 0.012, h = 0.125 + ((i * 7) % 3) * 0.012, m = mat(back + 0.02, Y, z + 0.56 + i * 0.094, span(r, -0.08, 0.08));
+			matte.add(new RoundedBoxGeometry(0.15, h, w, 1, 0.003), m.clone().multiply(mat(0, h / 2, 0)), tone);
+			matte.add(cube, m.clone().multiply(mat(-0.0752, h * 0.58, 0, 0, 0, 0, [0.001, h * 0.4, w * 0.8])), 0xe8dfc6);
+		});
+		for (let i = 0; i < 2; i++) {
+			const jar = mat(x - 0.02 - i * 0.05, Y, z + 0.62 + i * 0.12);
+			satin.add(lathe([[0, 0.002], [0.04, 0.002], [0.044, 0.008], [0.044, 0.1], [0.036, 0.118], [0.034, 0.122], [0, 0.122]], 28), jar, i ? 0xd8d2c2 : 0x4a3222);
+			satin.add(lathe([[0.038, 0.118], [0.038, 0.14], [0.035, 0.143], [0, 0.143]], 28), jar, i ? 0x31506e : 0x7a2f2a);
+			matte.add(lathe([[0.0444, 0.03], [0.0446, 0.031], [0.0446, 0.082], [0.0444, 0.083]], 28), jar, 0xe8dfc6);
+		}
+		for (let i = 0; i < 9; i++) matte.add(lathe([[0, 0.002], [0.075, 0.002], [0.112, 0.012], [0.113, 0.0135], [0.075, 0.0045], [0, 0.0045]], 36), mat(back - 0.03 + span(r, -0.002, 0.002), Y + i * 0.0038, z + 1.6 + span(r, -0.002, 0.002)), 0xece7d8);
+		satin.add(lathe([[0, 0], [0.105, 0], [0.108, 0.004], [0.108, 0.075], [0, 0.075]], 40), mat(back - 0.02, Y, z + 2.14), 0x7a2f2a);
+		metal.add(lathe([[0.1095, 0.062], [0.1105, 0.064], [0.1105, 0.086], [0.107, 0.09], [0, 0.092]], 40), mat(back - 0.02, Y, z + 2.14), 0xb08f45);
+		satin.add(lathe([[0, 0], [0.034, 0], [0.037, 0.006], [0.037, 0.14], [0.022, 0.175], [0.012, 0.185], [0.012, 0.21], [0, 0.212]], 28), mat(back + 0.02, Y, z + 2.4), 0x6f8f3a);
+		matte.add(new RoundedBoxGeometry(0.07, 0.03, 0.11, 2, 0.006), mat(back - 0.09, Y + 0.015, z + 2.38, 0.3), 0xc9a53e);
+		magazineOn(x - 0.24, Y, z + 0.66, -1.35, atlas.mags[0]!); magazineOn(x - 0.2, Y + 0.004, z + 2.05, -1.8, atlas.mags[1]!);
 		// Counter: paper cups, sugar, napkins, stirrers, the notice
-		for (let k = 0; k < 2; k++) for (let i = 0; i < 9 - k * 3; i++) matte.add(lathe([[0.026, 0], [0.036, 0.088], [0.038, 0.09], [0.0365, 0.092]], 18), mat(x + 0.02 + k * 0.09, Y + i * 0.011, z - 1.55 + k * 0.03), 0xece7d8);
+		for (let k = 0; k < 2; k++) for (let i = 0; i < 9 - k * 3; i++) matte.add(lathe([[0.026, 0], [0.036, 0.088], [0.038, 0.09], [0.0365, 0.092]], 18), mat(x + 0.02 + k * 0.09, Y + i * 0.011, z - 2.16 + k * 0.03), 0xece7d8);
 		satin.add(lathe([[0, 0], [0.042, 0], [0.045, 0.005], [0.045, 0.11], [0.036, 0.125], [0, 0.125]], 20), mat(x - 0.02, Y, z + 0.22), 0xe8e6de);
 		metal.add(lathe([[0, 0.125], [0.037, 0.125], [0.034, 0.143], [0.008, 0.152], [0.007, 0.168], [0, 0.17]], 20), mat(x - 0.02, Y, z + 0.22), STEEL);
 		metal.add(new RoundedBoxGeometry(0.13, 0.12, 0.1, 1, 0.006), mat(x + 0.02, Y + 0.06, z + 0.46, 0.1), STEEL);
@@ -420,7 +451,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		for (let i = 0; i < 8; i++) floorDecal(pick(r, grime.scuffs), span(r, c.minX + 1, x - 0.6), 0, span(r, c.minZ + 0.8, c.maxZ - 0.8), 0.55, 0.2, r() * 6.28, 0xcccccc);
 		for (let i = 0; i < 7; i++) wallDecal(pick(r, grime.scuffs), span(r, c.minX + 0.6, c.maxX - 1.4), span(r, 0.16, 0.8), i % 2 ? c.minZ : c.maxZ, 0.7, 0.2, i % 2 ? 0 : Math.PI, span(r, -0.1, 0.1));
 		outlet(c.maxX, z - 0.35, -Math.PI / 2, 1.13); outlet(c.maxX, z + 0.7, -Math.PI / 2, 1.13); plug(c.maxX, z - 0.35, -Math.PI / 2, 1.154);
-		matte.add(tube([[c.maxX - 0.045, 1.15, z - 0.35], [c.maxX - 0.07, 1.02, z - 0.37], [c.maxX - 0.09, Y + 0.006, z - 0.45], [x + 0.2, Y + 0.02, z - 0.62]], 0.0045, 18, 6), null, CHAR);
+		matte.add(tube([[c.maxX - 0.045, 1.15, z - 0.35], [c.maxX - 0.07, 1.02, z - 0.37], [c.maxX - 0.08, Y + 0.006, z - 0.5], [c.maxX - 0.06, Y + 0.006, z - 1.1], [x + 0.2, Y + 0.03, z - 1.4]], 0.0045, 18, 6), null, CHAR);
 		outlet(c.minX + 1.35, c.minZ, 0);
 		exitSign(c.minX, DOOR_HEIGHT + 0.24, c.center.z, Math.PI / 2, false);
 		extinguisher(c.minX, c.center.z - 1.6, Math.PI / 2);
