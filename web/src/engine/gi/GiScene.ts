@@ -163,6 +163,18 @@ export function buildGiScene(layout: FloorLayout): GiScene {
 		});
 	}
 
+	// Battery egress lamps: dark until the power fails, then dim red pools along the corridor and at the lobby doors.
+	const red: Rgb = [5.2, 0.32, 0.18];
+	const c = layout.corridor;
+	for (let i = 0, z = c.maxZ - 2.2; z > c.minZ + 1; z -= 5.5, i++) {
+		const x = i % 2 ? c.minX + 0.03 : c.maxX - 0.03;
+		box(x - 0.03, 2.3, z - 0.2, x + 0.03, 2.38, z + 0.2, GI_ALBEDO.white, { emit: red, lightId: `emergency/c${i}` });
+	}
+	for (const s of [-1, 1]) {
+		const x = s < 0 ? layout.lobby.minX + 0.03 : layout.lobby.maxX - 0.03;
+		box(x - 0.03, 2.5, 2.4, x + 0.03, 2.58, 2.9, GI_ALBEDO.white, { emit: red, lightId: `emergency/l${s}` });
+	}
+
 	return {
 		boxes,
 		zones,

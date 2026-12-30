@@ -1,5 +1,6 @@
 import {
 	BloomEffect,
+	BrightnessContrastEffect,
 	EdgeDetectionMode,
 	EffectComposer,
 	EffectPass,
@@ -44,6 +45,7 @@ import {
 } from "./FloorLayout.ts";
 import { buildGiScene } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
+import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
@@ -68,6 +70,7 @@ export interface EngineCallbacks {
 		line: string;
 	}) => void;
 	onTopologyChange?: (message: string) => void;
+	onPowerEvent?: (kind: PowerEvent["type"]) => void;
 }
 
 export interface EngineStats {
@@ -106,6 +109,7 @@ export class OfficeEngine {
 	/** Path-traced lighting. Null on GPUs without float render targets, which keep the simple light rig. */
 	private gi: GlobalIllumination | null = null;
 	private giWarmup = 0;
+	private power: PowerGrid | null = null;
 	private hemiLight: THREE.HemisphereLight | null = null;
 	private readonly tmpSkyColor = new THREE.Color();
 	private keyLight: THREE.DirectionalLight | null = null;
@@ -191,6 +195,11 @@ export class OfficeEngine {
 			installGiMaterials();
 			this.gi = new GlobalIllumination(this.renderer);
 			this.renderer.toneMappingExposure = 1.35;
+			const gi = this.gi;
+			this.power = new PowerGrid(
+				(id, level) => gi.setLight(id, level),
+				(e) => this.callbacks.onPowerEvent?.(e.type),
+			);
 		}
 
 		this.scene = new THREE.Scene();
@@ -243,10 +252,11 @@ export class OfficeEngine {
 			mipmapBlur: true,
 		});
 		const tone = new ToneMappingEffect({ mode: this.gi ? ToneMappingMode.AGX : ToneMappingMode.ACES_FILMIC });
-		const vignette = new VignetteEffect({ offset: 0.28, darkness: 0.32 });
+		const contrast = new BrightnessContrastEffect({ brightness: 0.0, contrast: this.gi ? 0.09 : 0 });
+		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
 		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
-		this.composer.addPass(new EffectPass(this.camera, bloom, tone, vignette));
+		this.composer.addPass(new EffectPass(this.camera, bloom, tone, contrast, vignette));
 		this.composer.addPass(
 			new EffectPass(
 				this.camera,
@@ -682,7 +692,9 @@ export class OfficeEngine {
 					m.color.setHex(0x222222);
 				}
 			});
-			this.gi.setScene(buildGiScene(layout));
+			const traced = buildGiScene(layout);
+			this.gi.setScene(traced);
+			this.power?.setScene(traced);
 			this.giWarmup = 40;
 		}
 
@@ -1250,6 +1262,10 @@ export class OfficeEngine {
 			}
 		}
 
+		if (eq === "gun" && !bestHitPos) {
+			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
+			if (lamp) this.weapons.spawnImpactSparks(new THREE.Vector3(lamp.x, lamp.y - 0.05, lamp.z), true);
+		}
 		if (eq === "gun") {
 			const muzzleWorld = this.weapons.getMuzzleWorldPos();
 			const endWorld = bestHitPos ?? muzzleWorld.clone().addScaledVector(fwd, 18);
@@ -1314,6 +1330,61 @@ export class OfficeEngine {
 		if (subHead) return subHead;
 		const slot = this.layout?.desksByAgent.get(agentId);
 		return slot ? { x: slot.seatPos.x, y: 1.32, z: slot.seatPos.z } : null;
+	}
+
+	/** Distance along a ray to the first wall, so that nobody shoots a lamp in the next room. */
+	private distanceToWall(o: THREE.Vector3, d: THREE.Vector3, maxDist: number): number {
+		let best = maxDist;
+		for (const w of this.layout?.walls ?? []) {
+			const y0 = w.baseY ?? 0;
+			let near = 0;
+			let far = best;
+			const lo = [w.cx - w.width / 2, y0, w.cz - w.depth / 2];
+			const hi = [w.cx + w.width / 2, y0 + w.height, w.cz + w.depth / 2];
+			const op = [o.x, o.y, o.z];
+			const dp = [d.x, d.y, d.z];
+			for (let i = 0; i < 3; i++) {
+				const inv = 1 / (Math.abs(dp[i]!) < 1e-6 ? 1e-6 : dp[i]!);
+				const a = (lo[i]! - op[i]!) * inv;
+				const b = (hi[i]! - op[i]!) * inv;
+				near = Math.max(near, Math.min(a, b));
+				far = Math.min(far, Math.max(a, b));
+			}
+			if (near < far) best = Math.min(best, near);
+		}
+		return best;
+	}
+
+	/** Spheres for the soft contact shadows of everybody near the camera. */
+	private collectOccluders(): Array<[number, number, number, number]> {
+		const out: Array<[number, number, number, number]> = [];
+		const px = this.player.pos.x;
+		const pz = this.player.pos.z;
+		const people = this.getAgentPositions()
+			.map((a) => ({ a, d: Math.hypot(a.x - px, a.z - pz) }))
+			.filter((e) => e.d < 14)
+			.sort((l, r) => l.d - r.d)
+			.slice(0, 8);
+		for (const { a } of people) {
+			const head = this.getAgentHeadPos(a.agentId);
+			if (!head) continue;
+			const { x: hx, y: hy, z: hz } = head;
+			const mid = (k: number): [number, number, number] => [a.x + (hx - a.x) * k, hy * k, a.z + (hz - a.z) * k];
+			out.push([hx, hy, hz, 0.12], [...mid(0.76), 0.2], [...mid(0.55), 0.19], [...mid(0.3), 0.14], [...mid(0.1), 0.12]);
+		}
+		return out.slice(0, 48);
+	}
+
+	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
+	togglePower(): boolean | null {
+		if (!this.power) return null;
+		this.power.setPower(!this.power.isPowered, this.player.pos.x, this.player.pos.z);
+		return this.power.isPowered;
+	}
+
+	/** Test hook: raw GPU cost of the light baker. */
+	benchmarkGi() {
+		return this.gi?.benchmark() ?? null;
 	}
 
 	getStats(): EngineStats {
@@ -1430,6 +1501,7 @@ export class OfficeEngine {
 				this.workstations?.syncChairYaws(this.characters.getSeatedChairYaws());
 			}
 			this.tubes?.update(dt);
+			this.power?.update(dt, this.player.pos.x, this.player.pos.z);
 
 			// Periodically route idle agents to the Coffee Room & schedule proximity-only banter
 			this.coffeeSocialTimer += dt;
@@ -1684,6 +1756,7 @@ export class OfficeEngine {
 		this.renderer.info.reset();
 		if (this.gi) {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
+			this.gi.setOccluders(this.collectOccluders());
 			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 6e6);
 			if (this.giWarmup > 0) this.giWarmup--;
 		}

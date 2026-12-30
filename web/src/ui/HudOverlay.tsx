@@ -492,7 +492,7 @@ export function HudOverlay(props: HudOverlayProps) {
 
 			{/* Minimal controls bar */}
 			<div className="hud-hint-bar">
-				WASD MOVE · SHIFT SPRINT · SPACE JUMP · [⌘K] JUMP · [G] ALERT · [O] OVERVIEW · [U] CLEAN · [M] MEETING · [L] LEADS · [C] COMMS · [V] MIC · [F] CRT/PC · [TAB] MAP
+				WASD MOVE · SHIFT SPRINT · SPACE JUMP · [⌘K] JUMP · [G] ALERT · [O] OVERVIEW · [B] BREAKER · [U] CLEAN · [M] MEETING · [L] LEADS · [C] COMMS · [V] MIC · [F] CRT/PC · [TAB] MAP
 			</div>
 
 			{/* Touch D-pad */}

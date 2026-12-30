@@ -108,6 +108,7 @@ ${GI_VOLUME_GLSL}
 uniform int uFirst;
 uniform int uRays;
 uniform bool uBounce;
+uniform sampler2D uMask;
 out vec4 outColor;
 
 bool inside(vec3 p) {
@@ -127,7 +128,7 @@ void main() {
 	float iy = floor(px.x / uGiDim.x), dir = floor(px.y / uGiDim.z);
 	vec3 v = vec3(px.x - iy * uGiDim.x, iy, px.y - dir * uGiDim.z);
 	vec3 p = uGiOrigin + (v + 0.5) * uGiVoxel;
-	if (inside(p)) { outColor = vec4(0.0); return; }
+	if (texelFetch(uMask, ivec2(v.xz), 0).r < 0.5 || inside(p)) { outColor = vec4(0.0); return; }
 	float axis = floor(dir * 0.5), sgn = mod(dir, 2.0) < 0.5 ? 1.0 : -1.0;
 	vec3 N = vec3(equal(vec3(axis), vec3(0.0, 1.0, 2.0))) * sgn;
 	vec3 T = N.yzx, B = N.zxy;
@@ -191,5 +192,27 @@ void main() {
 		s += vec4(k.rgb, 1.0) * step(0.5, k.a) * ((x == 0 || y == 0) ? 2.0 : 1.0);
 	}
 	outColor = s.a > 0.0 ? vec4(s.rgb / s.a, 1.0) : vec4(0.0);
+}
+`;
+
+/**
+ * Soft contact shadows from people and chairs. Each body is a handful of spheres; the blocked part of
+ * the ceiling light has a closed form, so there is no shadow map, no noise and no hard edge.
+ */
+export const GI_OCCLUDER_GLSL = /* glsl */ `
+#define GI_MAX_OCC 48
+uniform vec4 uGiOcc[GI_MAX_OCC];
+uniform int uGiOccCount;
+float giOcclusion(vec3 p, vec3 n) {
+	float v = 1.0;
+	for (int i = 0; i < uGiOccCount; i++) {
+		vec4 s = uGiOcc[i];
+		vec3 d = s.xyz - p;
+		float d2 = dot(d, d), r2 = s.w * s.w;
+		if (d2 > r2 * 60.0 || d2 < r2 * 1.35) continue;
+		float c = dot(n, d) * inversesqrt(d2);
+		v *= 1.0 - clamp(c * 0.9 + 0.1, 0.0, 1.0) * (r2 / d2) * (1.0 - d2 / (r2 * 60.0));
+	}
+	return v;
 }
 `;

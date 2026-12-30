@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { GiScene, Rgb } from "./GiScene.ts";
-import { BAKE_FRAG, GI_CEILING_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
+import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;
 /** Bounce rays per texel in one batch, and the average total with the shadow rays to nearby panels. */
@@ -25,6 +25,8 @@ const shared = {
 	uGiOrigin: { value: new THREE.Vector3() },
 	uGiVoxel: { value: new THREE.Vector3(1, 1, 1) },
 	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
+	uGiOcc: { value: Array.from({ length: 48 }, () => new THREE.Vector4()) },
+	uGiOccCount: { value: 0 },
 	/** Camera-to-world of the main camera, so the first-person overlay scene samples the right spot too. */
 	uGiCamWorld: { value: new THREE.Matrix4() },
 };
@@ -82,7 +84,7 @@ export class GlobalIllumination {
 		this.bake = new THREE.RawShaderMaterial({
 			...common,
 			fragmentShader: BAKE_FRAG,
-			uniforms: { ...shared, uRegion: { value: new THREE.Vector4() }, uFirst: { value: 0 }, uRays: { value: 8 }, uBounce: { value: true } },
+			uniforms: { ...shared, uRegion: { value: new THREE.Vector4() }, uFirst: { value: 0 }, uRays: { value: 8 }, uBounce: { value: true }, uMask: { value: null } },
 			transparent: true,
 			blending: THREE.CustomBlending,
 			blendSrc: THREE.ConstantAlphaFactor,
@@ -175,6 +177,16 @@ export class GlobalIllumination {
 		shared.uGiOrigin.value.set(bounds.minX, 0, bounds.minZ);
 		shared.uGiVoxel.value.set(vs, bounds.maxY / ny, vs);
 		shared.uGiDim.value.set(nx, ny, nz);
+		// Most of the bounding box is void between rooms. Only trace where somebody can stand.
+		const mask = new Float32Array(nx * nz);
+		for (const q of scene.zones) {
+			const pad = 0.35;
+			for (let z = Math.max(0, Math.floor((q.minZ - pad - bounds.minZ) / vs)); z < Math.min(nz, Math.ceil((q.maxZ + pad - bounds.minZ) / vs)); z++) {
+				for (let x = Math.max(0, Math.floor((q.minX - pad - bounds.minX) / vs)); x < Math.min(nx, Math.ceil((q.maxX + pad - bounds.minX) / vs)); x++) mask[z * nx + x] = 1;
+			}
+		}
+		(this.bake.uniforms.uMask!.value as THREE.Texture | null)?.dispose();
+		this.bake.uniforms.uMask!.value = dataTexture(mask, nx, nz, THREE.RedFormat);
 		const opts = { depthBuffer: false, stencilBuffer: false, generateMipmaps: false, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping };
 		this.accum = new THREE.WebGLRenderTarget(nx * ny, nz * DIRS, { ...opts, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
 		this.display = new THREE.WebGLRenderTarget(nx * ny, nz * DIRS, { ...opts, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
@@ -198,6 +210,9 @@ export class GlobalIllumination {
 		this.levels.set(lightId, level);
 		for (let k = 0; k < 3; k++) this.boxData[l.index * 16 + 12 + k] = l.base[k]! * level;
 		this.boxTex.needsUpdate = true;
+		// Nothing traced yet: the pending bake already picks up the new value.
+		const j = this.jobs[0];
+		if (j && j.epoch === 0 && j.batch === 0 && j.tile === 0) return;
 		const r = 13 / shared.uGiVoxel.value.x;
 		const cx = (l.x - shared.uGiOrigin.value.x) / shared.uGiVoxel.value.x;
 		const cz = (l.z - shared.uGiOrigin.value.z) / shared.uGiVoxel.value.z;
@@ -209,6 +224,29 @@ export class GlobalIllumination {
 
 	getLightLevel(lightId: string): number {
 		return this.levels.get(lightId) ?? 1;
+	}
+
+	/** Bodies that block light this frame: x, y, z, radius per sphere. */
+	setOccluders(spheres: ReadonlyArray<readonly [number, number, number, number]>): void {
+		const n = Math.min(spheres.length, shared.uGiOcc.value.length);
+		for (let i = 0; i < n; i++) shared.uGiOcc.value[i]!.set(...(spheres[i] as [number, number, number, number]));
+		shared.uGiOccCount.value = n;
+	}
+
+	/** Forces the GPU to finish, then returns milliseconds and rays for a fixed amount of tracing. Diagnostics only. */
+	benchmark(rays = 60e6): { ms: number; mrays: number; texels: number } {
+		const px = new Float32Array(4);
+		const sync = () => this.renderer.readRenderTargetPixels(this.accum!, 0, 0, 1, 1, px);
+		const job: Job = { region: this.fullRegion(), epochs: [{ rays: 1e9, bounce: true }], epoch: 0, batch: 0, tile: 0 };
+		const prev = this.renderer.getRenderTarget();
+		sync();
+		const t = performance.now();
+		let done = 0;
+		while (done < rays) done += this.step(job, 10e6);
+		sync();
+		const ms = performance.now() - t;
+		this.renderer.setRenderTarget(prev);
+		return { ms, mrays: done / 1e6, texels: this.accum!.width * this.accum!.height };
 	}
 
 	get busy(): boolean {
@@ -300,6 +338,7 @@ uniform mat4 uGiCamWorld;
 ${GI_TRACE_GLSL}
 ${GI_CEILING_GLSL}
 ${GI_VOLUME_GLSL}
+${GI_OCCLUDER_GLSL}
 `;
 
 const LIGHT = /* glsl */ `
@@ -310,8 +349,9 @@ const LIGHT = /* glsl */ `
 	vec3 giN = normalize( giRot * geometryNormal );
 	vec3 giG = normalize( giRot * nonPerturbedNormal );
 	vec3 giR = normalize( giRot * reflect( - geometryViewDir, geometryNormal ) );
-	iblIrradiance += giIrradiance( giP, giN, giG );
-	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI;
+	float giOcc = giOcclusion( giP, giG );
+	iblIrradiance += giIrradiance( giP, giN, giG ) * giOcc;
+	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI * giOcc;
 	float giSharp = 1.0 - smoothstep( 0.14, 0.46, material.roughness );
 	if ( giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
 		GiHit h;
