@@ -135,6 +135,8 @@ export interface BodyInput {
 	holdHands: boolean;
 	/** Hands work the desk keyboard. */
 	typing: boolean;
+	/** Fingertip height on the keys, when it is not the desk keyboard. */
+	keyTop?: number;
 	/** Close enough for planted feet to matter. */
 	near: boolean;
 	/** The clip has no free arm motion: swing the arms here. */
@@ -333,7 +335,7 @@ export class BodyRig {
 					// Put the middle fingertip on the home row: same height and depth for every body, hands together over the main block.
 					B.setFromMatrixPosition(arm.tip.matrixWorld);
 					root.worldToLocal(B);
-					C.set(arm.want.x - B.x * 0.3, arm.want.y + KEY_TIP_Y - B.y, arm.want.z + (KEY_ROW_Z - B.z) * 0.7);
+					C.set(arm.want.x - B.x * 0.3, arm.want.y + (input.keyTop ?? KEY_TIP_Y) - B.y, arm.want.z + (KEY_ROW_Z - B.z) * 0.7);
 					scratch.lerp(C, this.keys);
 				}
 				arm.want.copy(scratch);
@@ -467,7 +469,7 @@ export class BodyRig {
 				f.step = Math.max(0, f.step - dt / (input.moving ? 0.22 : 0.3));
 				const s = (x: number) => x * x * (3 - 2 * x);
 				f.off.multiplyScalar(s(f.step) / Math.max(1e-4, s(before)));
-				lift = Math.sin(Math.PI * f.step) * (input.seated ? 0.022 : Math.min(input.moving ? 0.07 : 0.045, f.from * 0.45));
+				lift = Math.sin(Math.PI * f.step) ** 1.5 * (input.seated ? 0.022 : Math.min(input.moving ? 0.07 : 0.045, f.from * 0.45));
 			}
 			// Blended poses can put a sole under the floor: bring it back up.
 			lift += clamp(-Math.min(ankleUp, toeUp), 0, 0.2);

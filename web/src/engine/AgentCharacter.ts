@@ -76,6 +76,8 @@ const CLIP_FADE: Record<MotionName, number> = {
 const FALLBACK_SEAT_OFFSET = new THREE.Vector3(0, -0.37, 0.04);
 /** Time to slide from the stand position onto the chair when a sprint ends. */
 const SIT_SLIDE_SECONDS = 0.32;
+/** Height of the fingertips on a meeting laptop (Architecture.updateConferenceLaptops). */
+const LAPTOP_TIP_Y = 0.808;
 /** Time from the chair to the feet before the first step. */
 const RISE_SECONDS = 0.65;
 
@@ -2050,6 +2052,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	};
 
 	const bodyInput: BodyInput = { dt: 0, seated: false, moving: false, sprinting: false, carrying: false, breath: 0, holdHands: false, typing: false, near: false, swing: false, cup: false, sip: 0 };
+	const subInput: BodyInput = { dt: 0, seated: true, moving: false, sprinting: false, carrying: false, breath: 0, holdHands: true, typing: true, near: true, swing: false, cup: false, sip: 0 };
 	const gazeInput = { dt: 0, headQuat: new THREE.Quaternion(), eyePos: new THREE.Vector3(), target: new THREE.Vector3(), shifted: false, talk: 0, alert: 0, reading: false };
 	const tmpScale = new THREE.Vector3();
 
@@ -2497,7 +2500,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const isCoffee = actor.locomotion === "coffee-social";
 			const isSeated = actor.locomotion === "seated";
 
-			if (isSeated && actor.sitSlide > 0) {
+			// At the chair a person turns the back to it on the feet, then sits down.
+			const turning = isSeated && actor.sitSlide === 1 && Math.abs(normalizeAngle(actor.slot.facingYaw - actor.currentYaw)) > 0.4;
+			if (isSeated && actor.sitSlide > 0 && !turning) {
 				actor.sitSlide = Math.max(0, actor.sitSlide - dt / SIT_SLIDE_SECONDS);
 				const k = actor.sitSlide * actor.sitSlide * (3 - 2 * actor.sitSlide);
 				actor.root.position.x = actor.slot.seatPos.x + (actor.sitFrom.x - actor.slot.seatPos.x) * k;
@@ -2611,6 +2616,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					const diff = normalizeAngle(playerAngle - targetYaw);
 					targetYaw += Math.max(-1.6, Math.min(1.6, diff));
 				}
+				// Until the person sits, only the chair decides the direction, so the turn always ends.
+				if (turning) targetYaw = actor.slot.facingYaw;
 				const dYaw = normalizeAngle(targetYaw - actor.currentYaw);
 				if (isSeated && actor.sitSlide <= 0) {
 					// Critically-damped spring chair swivel (natural inertia, zero jitter!)
@@ -2631,7 +2638,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				} else {
 					actor.chairYawVel = 0;
 					const turnSpeed = actor.sitSlide > 0 ? 12 : talkingToPlayer ? 6.5 : 4.5;
-					actor.currentYaw += dYaw * Math.min(1, dt * turnSpeed);
+					actor.currentYaw += turning ? Math.max(-4.4 * dt, Math.min(4.4 * dt, dYaw)) : dYaw * Math.min(1, dt * turnSpeed);
 				}
 				actor.root.rotation.y = actor.currentYaw;
 			}
@@ -2655,7 +2662,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				const walk: MotionName = actor.carryFolder ? "WalkCarryFolder" : "WalkFree";
 				const run: MotionName = actor.carryFolder ? "SprintCarryFolder" : "SprintFree";
 				const wanted: MotionName =
-					isMoving && speed === 0
+					turning || (isMoving && speed === 0)
 						? "StandAtBossDesk"
 						: actor.locomotion === "walking-to-boss" ||
 					actor.locomotion === "walking-to-coffee" ||
@@ -2821,14 +2828,15 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						const poseDt = dt * stride;
 						const near = dist < 14;
 						bodyInput.dt = poseDt;
-						bodyInput.seated = isSeated || isInMeeting;
+						bodyInput.seated = (isSeated && !turning) || isInMeeting;
 						bodyInput.moving = isMoving && speed > 0;
 						bodyInput.sprinting = desired === run;
 						bodyInput.swing = !actor.actions.WalkFree;
 						bodyInput.carrying = actor.carryFolder;
-						bodyInput.holdHands = (isSeated || isInMeeting) && !actor.waving;
-						bodyInput.typing = isSeated && desired === "SeatedTyping";
-						bodyInput.near = near && actor.sitSlide <= 0;
+						bodyInput.holdHands = bodyInput.seated && !actor.waving;
+						bodyInput.typing = bodyInput.seated && desired === "SeatedTyping";
+						bodyInput.keyTop = isSeated ? undefined : LAPTOP_TIP_Y;
+						bodyInput.near = near && (turning || actor.sitSlide <= 0);
 						bodyInput.cup = actor.mugMesh.visible;
 						bodyInput.sip = actor.sipTimer > 0 ? Math.sin(Math.PI * Math.min(1, (2.2 - actor.sipTimer) / 2.2)) : 0;
 						if (near) actor.body?.begin(bodyInput, actor.root, actor.modelRoot);
@@ -3028,8 +3036,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					}
 				}
 				sub.modelRoot.position.set(0, 0, 0);
+				sub.body?.restore();
 				sub.mixer.update(dt);
-				if (sub.face) sub.root.updateMatrixWorld(true);
+				sub.body?.save();
+				if (sub.face || sub.body) sub.root.updateMatrixWorld(true);
+				if (sub.body && subDist < 14) {
+					Object.assign(subInput, { dt, breath: Math.sin(elapsed * 1.5 + sub.phase), keyTop: LAPTOP_TIP_Y });
+					sub.body.begin(subInput, sub.root, sub.modelRoot);
+				}
 			} else if (sub.bones.size > 0) {
 				const lThigh = getBone(sub.bones, "Bip01 L Thigh");
 				const rThigh = getBone(sub.bones, "Bip01 R Thigh");
@@ -3106,6 +3120,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 			}
 
+			if (sub.body && subDist < 14) sub.body.finish(subInput, sub.root, sub.modelRoot);
+
 			// Soft spatialized laptop typing clicks when player is inside/near the conference room
 			if (
 				subDist < 9.5 &&
@@ -3115,6 +3131,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				sub.lastKeystrokeAt = elapsed;
 				tmpVec.set(sub.root.position.x, 0.80, sub.root.position.z);
 				onKeystroke(sub.id, tmpVec, subDist);
+				sub.body?.strike(Math.random() < 0.5 ? 0 : 1, Math.floor(Math.random() * 4));
 			}
 		}
 	};
@@ -3252,6 +3269,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		modelSlot: number;
 		/** The captured seated clip is in use (or was not available for this model). */
 		captured: boolean;
+		body: BodyRig | null;
 		face: FaceRig | null;
 		disposables: Array<{ dispose: () => void }>;
 	}> = [];
@@ -3443,6 +3461,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 				root.add(modelRoot);
 				root.updateMatrixWorld(true);
+				const subBody = subMixer ? BodyRig.create(modelRoot, bones, null, seededHash(`${leadAgent.id}:body:${i}`)) : null;
 				const subFace = gltf ? FaceRig.create(modelRoot, bones, seededHash(`${leadAgent.id}:face:${i}`)) : null;
 
 				const bc = document.createElement("canvas");
@@ -3492,6 +3511,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					mixer: subMixer,
 					modelSlot,
 					captured: false,
+					body: subBody,
 					face: subFace,
 					disposables: subDisposables,
 				});
