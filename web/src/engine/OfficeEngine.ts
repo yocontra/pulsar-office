@@ -761,6 +761,9 @@ export class OfficeEngine {
 
 		this.workstations = buildWorkstations(layout, this.assets, maxAniso);
 		this.scene.add(this.workstations.group);
+		// A pushed terminal, and the notes on it. Terminals that moved before a rebuild are placed again here.
+		this.props?.drive(this.workstations);
+		if (this.dressing) this.props?.drive(this.dressing);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
 		this.characters.syncAgents(agents, layout.desksByAgent, layout, snapSeated || !this.hasLoadedWorld);
@@ -1388,7 +1391,7 @@ export class OfficeEngine {
 			this.weapons.spawnImpactSparks(bestHitPos, heavy || bestHeadshot);
 			this.audio.playWeaponHit(eq, { x: bestHitPos.x, y: bestHitPos.y, z: bestHitPos.z }, heavy, bestHeadshot);
 			// A struck person shakes what stands near them.
-			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 1.6 : 1) : 0.4, 1);
+			this.props?.applyRadialImpulse(bestHitPos, eq === "bat" ? (heavy ? 3 : 2) : 0.8, 1.2);
 			const res = this.characters?.applyWeaponHit(bestId, eq, this.player.pos, bestHeadshot, this.layout, heavy, hitZone);
 			if (res) {
 				if (heavy || bestHeadshot || res.ko) {
