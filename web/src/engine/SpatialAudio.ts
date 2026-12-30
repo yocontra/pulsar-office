@@ -6,7 +6,7 @@ import { planStep, PlayerFoley, STEP_LEVEL } from "./audio/foley.ts";
 import { IdleQueue, MixGraph, SampleLibrary, VOICE_LEVEL, type SampleKey } from "./audio/mix.ts";
 import { computePropagation, OPEN_LOWPASS_HZ, sameSpace } from "./audio/propagation.ts";
 import { pickVariant } from "./audio/rng.ts";
-import { IMPACT_VARIANTS, STEP_VARIANTS, type FloorSurface, type PropMaterial } from "./audio/synth.ts";
+import { IMPACT_VARIANTS, KEY_VARIANTS, STEP_VARIANTS, type FloorSurface, type PropMaterial } from "./audio/synth.ts";
 import { VoicePool, type Voice } from "./audio/voices.ts";
 
 export type { PropMaterial } from "./audio/synth.ts";
@@ -169,6 +169,7 @@ export class SpatialAudio {
 		this.started = true;
 		if (this.layout) this.setLayout(this.layout);
 		else this.setZone(this.currentZone);
+		this.queue.add(this.beds.start());
 		this.queue.add(this.lib.warm());
 		this.preloadSfx();
 	}
@@ -523,49 +524,16 @@ export class SpatialAudio {
 		if (!ch) return;
 		const now = this.ctx.currentTime;
 		if (now - ch.lastTypeAt < 0.036) return;
-		const out = this.channelVoice(ch, 0.07, 1);
+		const out = this.channelVoice(ch, 0.19, 1);
 		if (!out) return;
 		ch.lastTypeAt = now;
 
-		const click = this.ctx.createOscillator();
-		click.type = "triangle";
-		const pitch = 680 + Math.random() * 520;
-		click.frequency.setValueAtTime(pitch, now);
-		click.frequency.exponentialRampToValueAtTime(170, now + 0.022);
-		const cGain = this.ctx.createGain();
-		const vol = 0.14 * (0.72 + Math.random() * 0.48);
-		cGain.gain.setValueAtTime(vol, now);
-		cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
-		click.connect(cGain);
-		cGain.connect(out);
-		click.start(now);
-		click.stop(now + 0.03);
-
-		if (kind === "return") {
-			const ret = this.ctx.createOscillator();
-			ret.type = "triangle";
-			ret.frequency.setValueAtTime(210, now);
-			ret.frequency.exponentialRampToValueAtTime(78, now + 0.055);
-			const rGain = this.ctx.createGain();
-			rGain.gain.setValueAtTime(0.15, now);
-			rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-			ret.connect(rGain);
-			rGain.connect(out);
-			ret.start(now);
-			ret.stop(now + 0.065);
-		} else if (kind === "space" || Math.random() < 0.15) {
-			const thock = this.ctx.createOscillator();
-			thock.type = "sine";
-			thock.frequency.setValueAtTime(145, now);
-			thock.frequency.exponentialRampToValueAtTime(58, now + 0.048);
-			const tGain = this.ctx.createGain();
-			tGain.gain.setValueAtTime(0.12, now);
-			tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
-			thock.connect(tGain);
-			tGain.connect(out);
-			thock.start(now);
-			thock.stop(now + 0.056);
-		}
+		const big = kind !== "key", src = this.ctx.createBufferSource(), g = this.ctx.createGain();
+		src.buffer = this.lib!.get(big ? `bigkey:${this.variant("bigkey", 3)}` : `key:${this.variant("key", KEY_VARIANTS)}`);
+		src.playbackRate.value = 0.9 + Math.random() * 0.2;
+		g.gain.value = (big ? 0.24 : 0.17) * (0.55 + Math.random() * 0.6);
+		src.connect(g); g.connect(out);
+		src.start(now);
 	}
 
 	/** Subtle hydraulic/leather swivel creak when a seated agent turns to face the operator. */
@@ -863,7 +831,7 @@ export class SpatialAudio {
 		});
 	}
 
-	/** Mains off: the contactor drops, the air handler runs down, ballasts, tubes and machines stop. */
+	/** Mains off: the contactor drops, and the air, ballasts, tubes and machines stop together. */
 	playPowerDown(): void {
 		this.beds?.setPowered(false);
 		this.playPower(false);

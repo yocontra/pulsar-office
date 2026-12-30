@@ -48,6 +48,7 @@ import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/Pro
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
 import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { FilmContrastEffect } from "./FilmContrastEffect.ts";
+import { QualityGovernor } from "./QualityGovernor.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
@@ -1600,20 +1601,27 @@ export class OfficeEngine {
 
 	/** Test hook: 512 no multisampling, 1024 full-resolution ambient occlusion, 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
 	setDisabled(bits: number): void {
-		this.gi?.setDisabled(bits);
+		this.governor = null; // a test fixes the look
+		this.applyQuality(bits);
 		this.cullingOff = Boolean(bits & 256);
 		this.renderer.setOpaqueSort(bits & 2048 ? (null as never) : nearFirst);
+		if (this.dressing) this.dressing.group.visible = !(bits & 16);
+		if (this.characters) this.characters.group.visible = !(bits & 32);
+		if (this.arch) this.arch.group.visible = !(bits & 64);
+		if (this.workstations) this.workstations.group.visible = !(bits & 128);
+	}
+
+	/** Automated runs measure and compare, so they keep the reference look. */
+	private governor: QualityGovernor | null = navigator.webdriver ? null : new QualityGovernor();
+	private applyQuality(bits: number): void {
+		this.gi?.setDisabled(bits);
 		this.setMsaa(bits & 512 ? 0 : bits & 8192 ? 4 : 2);
 		for (const p of this.composer.passes) {
 			if (!(p instanceof N8AOPostPass)) continue;
 			p.enabled = !(bits & 8);
 			p.configuration.halfRes = !(bits & 1024);
 			Object.assign(p.configuration, { denoiseIterations: bits & 16384 ? 1 : 2, transparencyAware: Boolean(bits & 32768) });
-					}
-		if (this.dressing) this.dressing.group.visible = !(bits & 16);
-		if (this.characters) this.characters.group.visible = !(bits & 32);
-		if (this.arch) this.arch.group.visible = !(bits & 64);
-		if (this.workstations) this.workstations.group.visible = !(bits & 128);
+		}
 	}
 
 	get giBusy(): boolean {
@@ -1650,6 +1658,11 @@ export class OfficeEngine {
 		this.rafId = requestAnimationFrame(this.loop);
 		this.timer.update();
 		const rawDt = this.timer.getDelta();
+		// Loading and the first light pass are slow for other reasons.
+		if (this.governor && this.giWarmup === 0 && this.readyBy === null) {
+			const bits = this.governor.sample(rawDt * 1000);
+			if (bits !== null) this.applyQuality(bits);
+		}
 		const fullDt = Math.min(0.05, Math.max(0.001, rawDt));
 		const elapsed = this.timer.getElapsed();
 		let simDt = fullDt;

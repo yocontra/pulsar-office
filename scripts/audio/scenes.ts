@@ -57,13 +57,27 @@ export const scenes: Record<string, Scene> = {
 	...Object.fromEntries((["lobby", "corridor", "wing", "coffee", "boss", "weapons", "conf"] as const).map((k): [string, Scene] => [`room-${k}`, {
 		seconds: 7.5,
 		setup(a, l) {
-			(a as unknown as { mix: { beds: GainNode } }).mix.beds.disconnect();
+			(a as unknown as { mix: { beds: GainNode } }).mix.beds.gain.value = 0;
 			const box = { lobby: { minX: -4, maxX: 4, minZ: 0, maxZ: 5 }, corridor: { ...l.corridor }, wing: l.rooms[0]!, coffee: l.coffeeRoom, boss: l.bossOffice, weapons: l.weaponsRoom, conf: l.conferenceRoom }[k], c = mid(box);
 			return both(walker(a, l, [[c[0], c[1] + 1.5], [c[0], c[1] - 1.6]], 1.6, 1), at((["wood", "ceramic"] as const).map((m, i): [number, () => void] => [4 + i * 1.8, () => a.playImpact({ x: c[0] + 0.6, y: 0.1, z: c[1] - 3 }, 4, m)])));
 		},
 	}])),
 	/** Beds only. */
 	beds: { seconds: 20, setup(a, l) { const [x, z] = mid(l.rooms[0]!); return walker(a, l, [[x, z]], 0); } },
+	/** Standing still for a long time: air, hum, and the life in the other rooms. */
+	...Object.fromEntries((["lobby", "corridor", "wing"] as const).map((k): [string, Scene] => [`idle-${k}`, {
+		seconds: 50,
+		setup(a, l) { const [x, z] = k === "lobby" ? [2.2, 3] : mid(k === "wing" ? l.rooms[0]! : l.corridor); return walker(a, l, [[x!, z!]], 0); },
+	}])),
+	/** The same hits beside you, in the corridor behind one wall, and two rooms away, without beds. */
+	walls: {
+		seconds: 9,
+		setup(a, l) {
+			(a as unknown as { mix: { beds: GainNode } }).mix.beds.gain.value = 0;
+			const r = l.rooms[0]!, [x, z] = mid(r), far = mid(l.rooms.at(-1)!), places = [[x, z - 3], [r.door.pos.x + r.door.normalX * 1.4, r.door.pos.z + 3], far] as const;
+			return both(walker(a, l, [[x, z]], 0), at(places.map(([px, pz], i): [number, () => void] => [0.5 + i * 2.5, () => { for (const m of ["plastic", "metal"] as const) a.playImpact({ x: px, y: 0.7, z: pz }, 5, m); }])));
+		},
+	},
 	/** Lobby, corridor, wing, with typists and one conversation: "in play". */
 	play: {
 		seconds: 40,

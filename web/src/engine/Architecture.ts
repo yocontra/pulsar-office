@@ -792,11 +792,12 @@ export function buildArchitecture(
 		metalness: 0.04,
 	});
 	const coffeeWalnutMat = new THREE.MeshStandardMaterial({
+		color: 0xbca68e,
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
-		normalScale: new THREE.Vector2(0.35, 0.35),
+		normalScale: new THREE.Vector2(0.2, 0.2),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
-		roughness: 0.8, // the map has a mean of 0.58, so the real value is 0.46
+		roughness: 0.5, // the map has a mean of 0.58, so the real value is 0.29
 		metalness: 0,
 	});
 	const coffeeChromeMat = new THREE.MeshStandardMaterial({
@@ -1073,11 +1074,12 @@ export function buildArchitecture(
 	addPottedPlant(coffee.maxX - 0.55, coffee.minZ + 0.65, 1.04);
 	addPottedPlant(coffee.maxX - 0.55, coffee.maxZ - 0.65, 0.96);
 	const confWalnutMat = new THREE.MeshStandardMaterial({
+		color: 0xa8917a, // oil and age: darker and less pink than the fresh veneer of the scan
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 3, 2),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 3, 2),
-		normalScale: new THREE.Vector2(0.3, 0.3),
+		normalScale: new THREE.Vector2(0.12, 0.12),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 3, 2),
-		roughness: 0.78,
+		roughness: 0.4, // satin lacquer, about 0.23 with the map: the ceiling lamps show in it
 		metalness: 0,
 	});
 	const laptopAlumMat = new THREE.MeshStandardMaterial({ color: 0xbac2c4, roughness: 0.28, metalness: 0.88 });
@@ -1244,7 +1246,7 @@ export function buildArchitecture(
 		if (cRoom.side === "west" || cRoom.side === "east") {
 			confTableGroup.rotation.y = Math.PI / 2;
 		}
-		const tTop = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.07, 4.5), confWalnutMat);
+		const tTop = new THREE.Mesh(chamferBox(2.05, 0.07, 4.5, 0.007), confWalnutMat);
 		tTop.position.y = 0.74;
 		tTop.castShadow = true;
 		tTop.receiveShadow = true;
@@ -1973,6 +1975,8 @@ export function buildArchitecture(
 			}
 		});
 		bossDeskGroup.add(deskModel);
+		// The bulb under the green shade of the desk lamp.
+		pictureLamps.push({ x: boss.deskPos.x + 0.42, y: 1.09, z: boss.deskPos.z - 1.02, halfX: 0.03, halfZ: 0.1 });
 	} else {
 		// Executive walnut desk slab & sculpted side panels
 		const bTop = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.065, 2.55), bossWalnutMat);

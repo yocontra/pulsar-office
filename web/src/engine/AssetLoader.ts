@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { HDRLoader } from "three/examples/jsm/loaders/HDRLoader.js";
+import { applyShade, unpackShade, type ShadeTable } from "./gi/BodyShade.ts";
 import type { SurfaceTextures } from "./materials/surfaceShader.ts";
 
 export interface PbrTextureSet {
@@ -104,6 +105,17 @@ export async function loadOfficeAssets(
 		onProgress?.(Math.min(100, Math.round((completed / total) * 100)), label);
 	};
 
+	/** Light per vertex for the workers. Without the file they are lit as before. */
+	const loadShade = async (): Promise<ShadeTable | null> => {
+		try {
+			const res = await fetch(`${base}models/body-shade.bin`);
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			return unpackShade(await res.arrayBuffer());
+		} catch (err) {
+			console.warn("[office] body shade not loaded", err);
+			return null;
+		}
+	};
 	const loadGlb = async (rel: string): Promise<GLTF | null> => {
 		try {
 			const g = await gltfLoader.loadAsync(`${base}${rel}`);
@@ -204,6 +216,7 @@ export async function loadOfficeAssets(
 		refiner5,
 		refiner6,
 		refiner7,
+		bodyShade,
 		surfaces,
 		walnut,
 		metal,
@@ -233,6 +246,7 @@ export async function loadOfficeAssets(
 		loadGlb("models/refiner-5.glb"),
 		loadGlb("models/refiner-6.glb"),
 		loadGlb("models/refiner-7.glb"),
+		loadShade(),
 		loadSurfaces(),
 		loadSet("walnut", true),
 		loadSet("metal", true),
@@ -259,6 +273,8 @@ export async function loadOfficeAssets(
 
 	draco.dispose();
 
+	const refiners = [refiner0, refiner1, refiner2, refiner3, refiner4, refiner5, refiner6, refiner7];
+	if (bodyShade) refiners.forEach((g, i) => { if (g) applyShade(g.scene, i, bodyShade); });
 	return {
 		envMap,
 		models: {
@@ -272,7 +288,7 @@ export async function loadOfficeAssets(
 			weaponSaw,
 			weaponGun,
 			fpArms,
-			refiners: [refiner0, refiner1, refiner2, refiner3, refiner4, refiner5, refiner6, refiner7],
+			refiners,
 			scanPlant,
 			scanCoffee,
 			scanLoungeChair,

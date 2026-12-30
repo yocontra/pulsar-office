@@ -3,22 +3,44 @@ import type { FloorLayout, Vec3 } from "../FloorLayout.ts";
 import type { SpaceKind } from "./acoustics.ts";
 import { lightPanelPositions, nearestPoints } from "./lightPanels.ts";
 import type { SampleKey, SampleLibrary } from "./mix.ts";
+import { pickVariant } from "./rng.ts";
+import { LIFE_VARIANTS, type LifeKind } from "./synth.ts";
 import { computePropagation, OPEN_LOWPASS_HZ, sameSpace } from "./propagation.ts";
 
 export type PlaySpot = (key: SampleKey, pos: Vec3, opts: { gain: number; ref: number; max: number; priority: number; rate?: number }) => void;
 
-/** Supply air per room: level, and how much of the hiss at the grille gets through. */
-const AIR: Record<SpaceKind, readonly [level: number, lowpassHz: number]> = {
-	hall: [0.1, 1100], lobby: [0.075, 620], wing: [0.062, 850], conf: [0.055, 1500], coffee: [0.05, 700], weapons: [0.066, 300], boss: [0.03, 380],
+/** Supply air per room: the duct (level, low-pass) and the grille (level, band). High ceilings hiss bright, carpet wings are dull. */
+const AIR: Record<SpaceKind, readonly [duct: number, ductHz: number, hiss: number, hissLo: number, hissHi: number]> = {
+	lobby: [0.2, 900, 0.22, 2100, 12000],
+	hall: [0.2, 1250, 0.17, 1500, 7600],
+	wing: [0.14, 800, 0.15, 1700, 6800],
+	conf: [0.11, 1300, 0.13, 1500, 6000],
+	coffee: [0.13, 800, 0.19, 2300, 10500],
+	weapons: [0.15, 420, 0.17, 2700, 11500],
+	boss: [0.08, 460, 0.1, 1400, 5200],
 };
-const HUM_LEVEL = 0.05;
-const CRT_LEVEL = 0.005;
+/** What stays when the mains are off: the ground outside, at the edge of hearing. */
+const DEAD_AIR = 0.004;
+const HUM_LEVEL = 0.2;
+const CRT_LEVEL = 0.02;
+/** Peak at the ear of a sound from another room, before the walls take the top away. */
+const LIFE_LEVEL: Record<LifeKind, number> = { door: 0.024, cough: 0.019, phone: 0.011, capsule: 0.015, chair: 0.018 };
+const LIFE = Object.keys(LIFE_LEVEL) as LifeKind[];
 
 interface Emitter { gain: GainNode; filter: BiquadFilterNode; panner: PannerNode; at: Vec3 | null; freeAt: number; level: number }
 
 export class RoomBeds {
 	private readonly airGain: GainNode;
 	private readonly airFilter: BiquadFilterNode;
+	private readonly hissGain: GainNode;
+	private readonly hissLo: BiquadFilterNode;
+	private readonly hissHi: BiquadFilterNode;
+	private readonly airIn: ChannelMergerNode;
+	private airReady = false;
+	private nextLife: number;
+	private lastLife = -1;
+	private nextLamp = 0;
+	private lamp: Vec3 = { x: 0, y: 2.6, z: 0 };
 	private readonly hum: Emitter[] = [];
 	private readonly crt: Emitter;
 	private readonly cooler: Emitter;
@@ -29,6 +51,7 @@ export class RoomBeds {
 	private failed: Vec3[] = [];
 	private zone: SpaceKind = "lobby";
 	private powered = true;
+	private at: Vec3 = { x: 0, y: 1.68, z: 0 };
 	private nextSlow = 0;
 	private nextPlace = 0;
 	private nextCreak: number;
@@ -43,16 +66,20 @@ export class RoomBeds {
 		this.nextCreak = now + 25 + Math.random() * 50;
 		this.nextLift = now + 35 + Math.random() * 60;
 		this.nextGlug = now + 12 + Math.random() * 30;
+		this.nextLife = now + 2 + Math.random() * 4;
 		// The same loop from two places gives two channels with no common part: the air is all around, not in the head.
 		this.airGain = ctx.createGain(); this.airGain.gain.value = 0;
 		this.airFilter = ctx.createBiquadFilter(); this.airFilter.type = "lowpass"; this.airFilter.frequency.value = 700; this.airFilter.Q.value = 0.4;
-		const merge = ctx.createChannelMerger(2), air = lib.get("hvac");
-		[0, 2.7].forEach((offset, ch) => { const s = this.loop(air, offset); s.connect(merge, 0, ch); });
-		merge.connect(this.airFilter); this.airFilter.connect(this.airGain); this.airGain.connect(out);
+		this.hissGain = ctx.createGain(); this.hissGain.gain.value = 0;
+		this.hissLo = ctx.createBiquadFilter(); this.hissLo.type = "highpass"; this.hissLo.frequency.value = 2000; this.hissLo.Q.value = 0.5;
+		this.hissHi = ctx.createBiquadFilter(); this.hissHi.type = "lowpass"; this.hissHi.frequency.value = 8000; this.hissHi.Q.value = 0.4;
+		this.airIn = ctx.createChannelMerger(2);
+		this.airIn.connect(this.airFilter); this.airFilter.connect(this.airGain); this.airGain.connect(out);
+		this.airIn.connect(this.hissLo); this.hissLo.connect(this.hissHi); this.hissHi.connect(this.hissGain); this.hissGain.connect(out);
 
-		for (let i = 0; i < 3; i++) this.hum.push(this.emitter(this.loop(lib.get(`ballast:${i}`), i * 0.31), 1.1, 1.3));
+		for (let i = 0; i < 3; i++) this.hum.push(this.emitter(this.loop(lib.get(`ballast:${i}`), i * 0.31), 1.1, 1.9));
 		this.cooler = this.emitter(this.loop(lib.get("compressor"), 0), 0.9, 1.2);
-		this.boiler = this.emitter(this.loop(air, 4.1), 0.9, 1.2);
+		this.boiler = this.emitter(null, 0.9, 1.2);
 		this.boiler.filter.type = "bandpass"; this.boiler.filter.Q.value = 0.8;
 		// 15.734 kHz: the line frequency of NTSC. Skipped where the context cannot carry it.
 		const whine = ctx.createOscillator();
@@ -60,6 +87,14 @@ export class RoomBeds {
 		whine.start(); this.sources.push(whine);
 		this.crt = this.emitter(whine, 0.5, 2);
 		this.crt.filter.frequency.value = OPEN_LOWPASS_HZ;
+	}
+
+	/** Makes the long air loop between frames, then starts it. Give this to the idle queue. */
+	*start(): Generator<void> {
+		const air = yield* this.lib.air();
+		this.loop(air, 0).connect(this.airIn, 0, 0); this.loop(air, 10.3).connect(this.airIn, 0, 1);
+		this.loop(air, 17.9).connect(this.boiler.filter);
+		this.airReady = true; this.nextSlow = 0;
 	}
 
 	setLayout(layout: FloorLayout): void {
@@ -86,24 +121,34 @@ export class RoomBeds {
 		const t = this.ctx.currentTime;
 		if (!on) {
 			for (const e of [...this.hum, this.crt, this.cooler, this.boiler]) { e.at = null; e.level = 0; this.ramp(e.gain.gain, 0, t, 0.015); }
-			// The fan has mass: the air dies away with it.
-			this.ramp(this.airGain.gain, 0.004, t, 0.9); this.ramp(this.airFilter.frequency, 120, t, 0.8);
-			this.nextSlow = t + 6;
+			// The dampers shut: every hum and all the air stop together, so that the silence is an event.
+			this.ramp(this.airGain.gain, DEAD_AIR, t, 0.05); this.ramp(this.airFilter.frequency, 110, t, 0.05); this.ramp(this.hissGain.gain, 0, t, 0.03);
+			this.nextLamp = t + 1.6 + Math.random();
+			this.nextLife = Math.max(this.nextLife, t + 3.5);
+			this.lamp = { ...(nearestPoints(this.panels, this.at, 6, 12).at(-1) ?? { x: this.at.x + 3, y: 2.6, z: this.at.z - 3 }) };
 		} else {
 			this.nextSlow = t + 0.8; this.nextPlace = t + 1.1; // the tubes strike after the relay
 		}
 	}
 
 	update(now: number, listener: Vec3): void {
-		if (now >= this.nextSlow) {
+		this.at = listener;
+		if (now >= this.nextSlow && this.powered && this.airReady) {
 			this.nextSlow = now + 3 + Math.random() * 4;
-			const [level, hz] = AIR[this.zone], sway = 1 + (Math.random() - 0.5) * 0.36;
-			this.ramp(this.airGain.gain, this.powered ? level * sway : 0.004, now, this.powered ? 1.1 : 2);
-			if (this.powered) this.ramp(this.airFilter.frequency, hz * (1 + (Math.random() - 0.5) * 0.3), now, 0.9);
+			const [duct, ductHz, hiss, lo, hi] = AIR[this.zone], sway = () => 1 + (Math.random() - 0.5) * 0.3;
+			this.ramp(this.airGain.gain, duct * sway(), now, 1.1); this.ramp(this.airFilter.frequency, ductHz * sway(), now, 0.9);
+			this.ramp(this.hissGain.gain, hiss * sway(), now, 1.4); this.ramp(this.hissLo.frequency, lo, now, 0.5); this.ramp(this.hissHi.frequency, hi * sway(), now, 0.9);
+			// Old ballasts drift. Without this a hum is a test tone.
+			for (const e of this.hum) if (e.level > 0) this.ramp(e.gain.gain, HUM_LEVEL * (0.75 + Math.random() * 0.5), now, 1.2);
 		}
 		const layout = this.layout;
 		if (!layout) return;
 		if (now >= this.nextPlace) { this.nextPlace = now + 0.22; this.place(layout, listener, now); }
+		if (now >= this.nextLife) { this.nextLife = now + 3.5 + Math.random() ** 1.5 * 12; this.life(layout, listener); }
+		if (!this.powered && now >= this.nextLamp) {
+			this.nextLamp = now + 1.8 + Math.random() * 4.2;
+			this.spot(`lamp:${Math.floor(Math.random() * 3)}`, this.lamp, { gain: 0.07 + Math.random() * 0.03, ref: 2, max: 30, priority: 2, rate: 0.94 + Math.random() * 0.12 });
+		}
 		if (now >= this.nextCreak) {
 			this.nextCreak = now + 40 + Math.random() * 95;
 			const a = Math.random() * Math.PI * 2, r = 4 + Math.random() * 6;
@@ -121,11 +166,29 @@ export class RoomBeds {
 		if (this.zone === "boss" && now >= this.nextTick) {
 			this.nextTick = Math.max(now, this.nextTick + 1 > now ? this.nextTick + 1 : now + 1);
 			const b = layout.bossOffice;
-			this.spot(`impact:wood:${Math.floor(now) % 2}`, { x: b.center.x, y: 2.1, z: b.maxZ - 0.1 }, { gain: 0.022, ref: 1.2, max: 14, priority: 0, rate: 1.9 });
+			this.spot("tick", { x: b.center.x, y: 2.1, z: b.maxZ - 0.1 }, { gain: 0.04, ref: 1.2, max: 14, priority: 0, rate: Math.floor(now) % 2 ? 1 : 0.93 });
 		}
 	}
 
 	dispose(): void { for (const s of this.sources) { try { s.stop(); } catch {} s.disconnect(); } }
+
+	/** Somebody else, in a room that is not yours. The doorways and walls of the real floor filter it. */
+	private life(layout: FloorLayout, listener: Vec3): void {
+		this.lastLife = pickVariant(LIFE.length, this.lastLife);
+		const kind = LIFE[this.lastLife]!;
+		if (kind === "capsule" && !this.powered) return; // no blower
+		const rooms = [...layout.rooms, ...layout.conferenceRooms, layout.coffeeRoom, layout.bossOffice, layout.weaponsRoom];
+		// A few tries for a room at a believable distance. No match means a quiet moment.
+		for (let i = 0; i < 6; i++) {
+			const r = rooms[Math.floor(Math.random() * rooms.length)]!, u = 0.2 + Math.random() * 0.6, v = 0.2 + Math.random() * 0.6;
+			const pos = { x: r.minX + (r.maxX - r.minX) * u, y: 1.1, z: r.minZ + (r.maxZ - r.minZ) * v };
+			const p = computePropagation(layout, listener, pos);
+			if (p.walls === 0 || p.pathLength < 7 || p.pathLength > 42) continue;
+			const ref = 3, near = LIFE_LEVEL[kind] * (0.7 + Math.random() * 0.5) * (12 / (12 + p.pathLength)) * 1.8;
+			this.spot(`life:${kind}:${Math.floor(Math.random() * LIFE_VARIANTS)}`, pos, { gain: Math.min(1.4, (near * Math.max(ref, p.pathLength)) / ref / p.directGain), ref, max: 60, priority: 2, rate: 0.93 + Math.random() * 0.14 });
+			return;
+		}
+	}
 
 	private place(layout: FloorLayout, listener: Vec3, now: number): void {
 		if (!this.powered) return;
@@ -177,11 +240,11 @@ export class RoomBeds {
 		return s;
 	}
 
-	private emitter(src: AudioNode, ref: number, rolloff: number): Emitter {
+	private emitter(src: AudioNode | null, ref: number, rolloff: number): Emitter {
 		const gain = this.ctx.createGain(), filter = this.ctx.createBiquadFilter(), panner = this.ctx.createPanner();
 		gain.gain.value = 0; filter.type = "lowpass"; filter.frequency.value = 6000;
 		panner.panningModel = "equalpower"; panner.distanceModel = "inverse"; panner.refDistance = ref; panner.rolloffFactor = rolloff; panner.maxDistance = 30;
-		src.connect(filter); filter.connect(gain); gain.connect(panner); panner.connect(this.out);
+		src?.connect(filter); filter.connect(gain); gain.connect(panner); panner.connect(this.out);
 		return { gain, filter, panner, at: null, freeAt: 0, level: 0 };
 	}
 
