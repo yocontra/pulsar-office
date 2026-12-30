@@ -64,6 +64,8 @@ export interface RagdollInstance {
 	prevPos: THREE.Vector3[];
 	prevQuat: THREE.Quaternion[];
 	elapsed: number;
+	/** Seconds without a physics world. */
+	waited: number;
 	settled: boolean;
 	lastImpactAt: number;
 	impactCount: number;
@@ -121,10 +123,12 @@ interface World {
 }
 let world: World | null = null;
 let loading: Promise<void> | null = null;
+let loadTries = 0;
 
 /** Loads Rapier in its own chunk. People who are hit before it is ready hold their pose and fall when it is. */
 export function loadRagdollPhysics(): Promise<void> {
 	return (loading ??= (async () => {
+		loadTries++;
 		const mod = await import("@dimforge/rapier3d-compat");
 		const R = (mod.default ?? mod) as typeof Rapier;
 		await R.init();
@@ -184,7 +188,7 @@ export function createRagdollFromActor(
 		prevPos: parts.map((p) => p.at.clone()),
 		prevQuat: parts.map(() => new THREE.Quaternion()),
 		elapsed: 0,
-		settled: false,
+		settled: false, waited: 0,
 		lastImpactAt: -10,
 		impactCount: 0,
 		chairs: [],
@@ -479,7 +483,13 @@ export function stepRagdoll(
 	onBodyImpact?: (pos: Vec3, impactSpeed: number) => void,
 ): void {
 	const wd = world;
-	if (!wd) return;
+	if (!wd) {
+		// Not loaded yet, or not at all (offline, a blocked file). Nobody may stay frozen for that: they stagger and go on.
+		if (!loading && loadTries < 3) void loadRagdollPhysics();
+		rd.waited += dt;
+		if (rd.waited > 2.5) rd.settled = true;
+		return;
+	}
 	rd.seen = wd.advances;
 	if (rd.settled) return;
 	const newRoom = rd.layout !== layout;

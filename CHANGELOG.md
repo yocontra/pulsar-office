@@ -16,8 +16,10 @@
 
 ### Fixed
 - Furniture stopped the player only for the first seconds of a game. It now always does.
-- No wind noise in the rooms, no crackle on a look around, and no repeated whoosh from the message tubes.
+- No wind noise in the rooms, and no repeated whoosh from the message tubes.
+- No crackle when the player looks around. Sound positions no longer use HRTF, which clicked on every turn.
 - The first run through the corridor no longer stutters: all rooms are prepared behind the loading screen.
+- The first weapon in hand and the first shot no longer stop the picture for a quarter of a second.
 - The quality control now sees late frames on displays faster than 60 Hz.
 - The reception desk is solid from all sides.
 
