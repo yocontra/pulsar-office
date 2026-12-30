@@ -88,7 +88,9 @@ const BUMP = /* glsl */ `
 	vec3 bump(vec3 n, vec3 view, float h) {
 		vec3 px = dFdx(view), py = dFdy(view), r1 = cross(py, n), r2 = cross(n, px);
 		float det = dot(px, r1);
-		return normalize(abs(det) * n + sign(det) * (dFdx(h) * r1 + dFdy(h) * r2));
+		vec3 b = abs(det) * n + sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+		float len = length(b);
+		return len > 0.0 ? b / len : n;
 	}
 	float footprint(vec3 view) { return length(dFdx(view)) + length(dFdy(view)); }`;
 
