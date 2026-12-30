@@ -223,8 +223,10 @@ export const GI_OCCLUDER_GLSL = /* glsl */ `
 #define GI_MAX_OCC 48
 uniform vec4 uGiOcc[GI_MAX_OCC];
 uniform int uGiOccCount;
+uniform int uGiOff; // diagnostics: 1 contact occlusion, 2 traced reflections, 4 volume light
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;
+	if ((uGiOff & 1) != 0) return v;
 	for (int i = 0; i < uGiOccCount; i++) {
 		vec4 s = uGiOcc[i];
 		vec3 d = s.xyz - p;

@@ -31,6 +31,7 @@ const shared = {
 	uGiOccCount: { value: 0 },
 	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
 	uGiUnlit: { value: 1 },
+	uGiOff: { value: 0 },
 	/** Camera-to-world of the main camera, so the first-person overlay scene samples the right spot too. */
 	uGiCamWorld: { value: new THREE.Matrix4() },
 };
@@ -240,6 +241,11 @@ export class GlobalIllumination {
 		return this.levels.get(lightId) ?? 1;
 	}
 
+	/** Diagnostics: switches parts of the shading off, to measure what each one costs. */
+	setDisabled(bits: number): void {
+		shared.uGiOff.value = bits;
+	}
+
 	setUnlitLevel(level: number): void {
 		shared.uGiUnlit.value = level;
 	}
@@ -395,7 +401,7 @@ const LIGHT = /* glsl */ `
 	iblIrradiance += giIrradiance( giP, giN, giG ) * giOcc;
 	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI * giOcc;
 	float giSharp = 1.0 - smoothstep( 0.14, 0.46, material.roughness );
-	if ( giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
+	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
 		GiHit h;
 		if ( giTrace( giP + giG * 0.012, giR, 45.0, h ) ) {
 			vec3 hp = giP + giR * h.t;

@@ -1455,6 +1455,16 @@ export class OfficeEngine {
 		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
 	}
 
+	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations. */
+	setDisabled(bits: number): void {
+		this.gi?.setDisabled(bits);
+		for (const p of this.composer.passes) if (p instanceof N8AOPostPass) p.enabled = !(bits & 8);
+		if (this.dressing) this.dressing.group.visible = !(bits & 16);
+		if (this.characters) this.characters.group.visible = !(bits & 32);
+		if (this.arch) this.arch.group.visible = !(bits & 64);
+		if (this.workstations) this.workstations.group.visible = !(bits & 128);
+	}
+
 	get giBusy(): boolean {
 		return this.gi?.busy ?? false;
 	}

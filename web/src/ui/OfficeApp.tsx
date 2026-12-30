@@ -40,6 +40,7 @@ declare global {
 			togglePower(): boolean | null;
 			setLook(exposure: number, contrast: number): void;
 			giBusy(): boolean;
+			setDisabled(bits: number): void;
 			benchmarkGi(): { ms: number; mrays: number; texels: number } | null;
 			teleportLobby(): void;
 			teleportBoss(): void;
@@ -795,6 +796,7 @@ export function OfficeApp() {
 			togglePower: () => engine.togglePower(),
 			setLook: (exposure: number, contrast: number) => engine.setLook(exposure, contrast),
 			giBusy: () => engine.giBusy,
+			setDisabled: (bits: number) => engine.setDisabled(bits),
 			getAgentPositions: () => engine.getAgentPositions(),
 			equipWeapon: (kind) => {
 				engine.equipWeapon(kind);

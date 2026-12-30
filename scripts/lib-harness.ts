@@ -116,6 +116,16 @@ export async function openOffice(browser: any, origin: string, w: number, h: num
 	return page;
 }
 
+/** Steps the game until the traced light is final. Returns the number of frames; 0 for builds without it. */
+export async function settleLight(page: any): Promise<number> {
+	let n = 0;
+	while (n < 1800 && (await page.evaluate(() => Boolean((window as any).__PULSAR_OFFICE_DEBUG__.giBusy?.())))) {
+		await page.evaluate(() => (window as any).__H.pump(30));
+		n += 30;
+	}
+	return n;
+}
+
 export type View = [number[], number[]];
 export const getViews = (page: any): Promise<Record<string, View>> =>
 	page.evaluate(() => {
