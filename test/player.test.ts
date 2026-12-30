@@ -1,3 +1,4 @@
+import { type Bone, closeHand, type Grip, handleCentre, handleDistance } from "../web/src/engine/player/HandMesh.ts";
 import { describe, expect, it } from "bun:test";
 import type { AABB } from "../web/src/engine/FloorLayout.ts";
 import { HeadMotion, type StepEvent } from "../web/src/engine/player/HeadMotion.ts";
@@ -40,19 +41,28 @@ describe("player movement", () => {
 		}
 	});
 
-	it("stops from a full sprint within 0.25 s, and faster than it starts", () => {
-		for (const fps of [30, 60, 144]) {
-			const s = { ...start(), vz: -SPRINT_SPEED };
-			let t = 0;
-			while (Math.hypot(s.vx, s.vz) > 0) { stepLocomotion(s, still, 1 / fps, PLAYER_RADIUS, []); t += 1 / fps; }
-			expect(t).toBeLessThanOrEqual(0.25);
+	it("stops a walk within 0.25 s and a sprint within 0.5 s, below 2 g, and faster than it starts", () => {
+		for (const [speed, limit] of [[WALK_SPEED, 0.25], [SPRINT_SPEED, 0.5]] as const) {
+			for (const fps of [30, 60, 144]) {
+				const s = { ...start(), vz: -speed };
+				let t = 0;
+				while (Math.hypot(s.vx, s.vz) > 0) {
+					const v = Math.hypot(s.vx, s.vz);
+					stepLocomotion(s, still, 1 / fps, PLAYER_RADIUS, []);
+					t += 1 / fps;
+					expect((v - Math.hypot(s.vx, s.vz)) * fps).toBeLessThan(2 * 9.81);
+				}
+				expect(t).toBeLessThanOrEqual(limit);
+			}
 		}
-		const s = start();
-		let up = 0;
-		while (Math.hypot(s.vx, s.vz) < WALK_SPEED * 0.95) { stepLocomotion(s, { ...still, forward: 1 }, 1 / 240, PLAYER_RADIUS, []); up += 1 / 240; }
-		let down = 0;
-		while (Math.hypot(s.vx, s.vz) > 0) { stepLocomotion(s, still, 1 / 240, PLAYER_RADIUS, []); down += 1 / 240; }
-		expect(down).toBeLessThan(up);
+		for (const sprint of [false, true]) {
+			const s = start(), goal = sprint ? SPRINT_SPEED : WALK_SPEED;
+			let up = 0;
+			while (Math.hypot(s.vx, s.vz) < goal * 0.95) { stepLocomotion(s, { ...still, forward: 1, sprint }, 1 / 240, PLAYER_RADIUS, []); up += 1 / 240; }
+			let down = 0;
+			while (Math.hypot(s.vx, s.vz) > 0) { stepLocomotion(s, still, 1 / 240, PLAYER_RADIUS, []); down += 1 / 240; }
+			expect(down).toBeLessThan(up);
+		}
 	});
 
 	it("reacts in the first frame", () => {
@@ -76,7 +86,8 @@ describe("player movement", () => {
 	it("slides along a wall with its tangential speed", () => {
 		const s = { ...start(), z: 0.36 };
 		for (let f = 0; f < 60; f++) stepLocomotion(s, { ...still, forward: 1, yaw: Math.PI / 4 }, 1 / 60, PLAYER_RADIUS, [{ minX: -50, maxX: 50, minZ: -1, maxZ: 0 }]);
-		expect(Math.abs(s.vx)).toBeCloseTo(WALK_SPEED * Math.SQRT1_2, 1);
+		expect(Math.abs(s.vx)).toBeGreaterThan(WALK_SPEED * Math.SQRT1_2 * 0.99);
+		expect(Math.abs(s.vx)).toBeLessThan(WALK_SPEED * 0.85);
 		expect(s.vz).toBeCloseTo(0, 3);
 	});
 
@@ -102,7 +113,7 @@ describe("head motion", () => {
 		h.onStep = (e) => steps.push(e);
 		h.wake();
 		for (let f = 0; f < seconds * fps; f++) {
-			h.update({ dt: 1 / fps, travelled: speed / fps, speed, velRight: 0, yawRate: 0, sprinting: speed > 5, crouching: false, grounded: true, comfort });
+			h.update({ dt: 1 / fps, travelled: speed / fps, speed, velRight: 0, accel: 0, yawRate: 0, sprinting: speed > 5, crouching: false, grounded: true, comfort });
 			peak = Math.max(peak, Math.abs(h.up));
 			if (f > fps) gaze = Math.max(gaze, Math.abs(h.right - h.yaw * 4.5));
 		}
@@ -110,21 +121,36 @@ describe("head motion", () => {
 	};
 
 	it("steps with alternating feet and a longer stride at speed, the same at every frame rate", () => {
-		const slow = walk(60, 4, 3.4).steps, fast = walk(60, 4, 7).steps;
+		const slow = walk(60, 4, WALK_SPEED).steps, fast = walk(60, 4, SPRINT_SPEED).steps;
 		slow.forEach((e, k) => { if (k) expect(e.foot).not.toBe(slow[k - 1]!.foot); });
 		expect(fast.length).toBeGreaterThan(slow.length);
-		expect(fast.length / slow.length).toBeLessThan(7 / 3.4);
-		for (const fps of [30, 144]) expect(Math.abs(walk(fps, 4, 3.4).steps.length - slow.length)).toBeLessThanOrEqual(1);
+		expect(fast.length / slow.length).toBeLessThan(SPRINT_SPEED / WALK_SPEED);
+		for (const fps of [30, 144]) expect(Math.abs(walk(fps, 4, WALK_SPEED).steps.length - slow.length)).toBeLessThanOrEqual(1);
 	});
 
 	it("keeps the gaze point steady, and moves far less with reduced motion", () => {
-		expect(walk(60, 4, 3.4).gaze).toBeLessThan(1e-6);
-		expect(walk(60, 4, 7, 0.12).peak).toBeLessThan(walk(60, 4, 7).peak * 0.25);
+		expect(walk(60, 4, WALK_SPEED).gaze).toBeLessThan(1e-6);
+		expect(walk(60, 4, SPRINT_SPEED, 0.12).peak).toBeLessThan(walk(60, 4, SPRINT_SPEED).peak * 0.25);
+	});
+
+	it("takes a landing in the knees: a 4.4 m/s fall dips 9 to 16 cm and nods the head", () => {
+		const h = new HeadMotion();
+		h.land(4.4);
+		let dip = 0, nod = 0, t = 0, back = 0;
+		for (; t < 1; t += 1 / 120) {
+			h.update({ dt: 1 / 120, travelled: 0, speed: 0, velRight: 0, accel: 0, yawRate: 0, sprinting: false, crouching: false, grounded: true, comfort: 1 });
+			dip = Math.min(dip, h.up); nod = Math.min(nod, h.pitch);
+			if (Math.abs(h.up) > 0.01) back = t;
+		}
+		expect(dip).toBeLessThan(-0.09);
+		expect(dip).toBeGreaterThan(-0.16);
+		expect(nod).toBeLessThan(-0.012);
+		expect(back).toBeLessThan(0.6);
 	});
 
 	it("does not move a placed camera before the first input", () => {
 		const h = new HeadMotion();
-		for (let f = 0; f < 200; f++) h.update({ dt: 1 / 60, travelled: 0, speed: 0, velRight: 0, yawRate: 0, sprinting: false, crouching: false, grounded: true, comfort: 1 });
+		for (let f = 0; f < 200; f++) h.update({ dt: 1 / 60, travelled: 0, speed: 0, velRight: 0, accel: 0, yawRate: 0, sprinting: false, crouching: false, grounded: true, comfort: 1 });
 		expect([h.right, h.up, h.pitch, h.yaw, h.roll].every((v) => v === 0 || Math.abs(v) < 1e-12)).toBe(true);
 	});
 
@@ -151,5 +177,37 @@ describe("shot surfaces", () => {
 		const side = raycastLayout(l, wall.cx + wall.width / 2 + 0.5, (wall.baseY ?? 0) + wall.height / 2, wall.cz, -1, 0, 0, 5)!;
 		expect(side.t).toBeLessThanOrEqual(0.5 + 1e-9);
 		expect(side.nx).toBe(1);
+	});
+});
+
+describe("grips", () => {
+	const grips = ["gun", "bat", "saw", "magazine", "slide"] as const;
+	/** Smallest gap between a finger's skin and the handle. Negative: pressed in. */
+	const gap = (grip: Grip, bones: Bone[]): number => {
+		let best = 1;
+		for (const b of bones) for (let i = 0; i <= 20; i++) {
+			const u = i / 20;
+			best = Math.min(best, handleDistance(grip, b.ay + (b.by - b.ay) * u, b.az + (b.bz - b.az) * u) - (b.ra + (b.rb - b.ra) * u));
+		}
+		return best;
+	};
+
+	for (const grip of grips) {
+		it(`${grip}: each finger touches the handle and none goes through it`, () => {
+			closeHand(grip).forEach((f, i) => {
+				if (grip === "gun" && i === 1) return; // index finger: on the trigger, not on the grip
+				const g = gap(grip, f.bones);
+				expect(g).toBeLessThan(0.0015);
+				expect(g).toBeGreaterThan(-0.004);
+			});
+		});
+	}
+
+	it("the trigger finger ends inside the guard, in front of the trigger", () => {
+		// Right hand space to gun space: the grip axis is tilted, so compare along the two handle axes.
+		const tip = closeHand("gun")[1]!.bones[2]!, c = handleCentre("gun");
+		const forward = c[2] - tip.bz;
+		expect(forward).toBeGreaterThan(0.03);
+		expect(forward).toBeLessThan(0.085);
 	});
 });

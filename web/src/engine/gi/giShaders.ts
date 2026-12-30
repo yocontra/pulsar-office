@@ -1,13 +1,25 @@
 /** Box scene ray tracer shared by the baker and by glossy materials. World units are metres. */
 export const GI_TRACE_GLSL = /* glsl */ `
 uniform highp sampler2D uGiBoxes; // 4 texels per box: min, max, albedo, emission
-uniform highp sampler2D uGiCells; // offset, count per 1 m column
+uniform highp sampler2D uGiCells; // per 1 m column: offset, count, solid boxes (listed first), ceiling height
 uniform highp sampler2D uGiIndex;
 uniform vec4 uGiCellInfo; // originX, originZ, cellsX, cellsZ
 
 struct GiHit { float t; int box; vec3 n; };
 
 int giIndexAt(int i) { return int(texelFetch(uGiIndex, ivec2(i & 1023, i >> 10), 0).r); }
+
+void giBoxHit(int b, vec3 ro, vec3 rd, vec3 inv, inout GiHit hit) {
+	ivec2 bt = ivec2((b & 255) * 4, b >> 8);
+	vec3 t0 = (texelFetch(uGiBoxes, bt, 0).xyz - ro) * inv;
+	vec3 t1 = (texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xyz - ro) * inv;
+	vec3 a = min(t0, t1), z = max(t0, t1);
+	float tn = max(a.x, max(a.y, a.z)), tf = min(z.x, min(z.y, z.z));
+	if (tn > 1e-4 && tn < tf && tn < hit.t) {
+		hit.t = tn; hit.box = b;
+		hit.n = -sign(rd) * vec3(equal(a, vec3(tn)));
+	}
+}
 
 bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 	hit.t = tMax; hit.box = -1; hit.n = vec3(0.0);
@@ -21,21 +33,13 @@ bool giTrace(vec3 ro, vec3 rd, float tMax, out GiHit hit) {
 	ivec2 dim = ivec2(uGiCellInfo.zw);
 	for (int s = 0; s < 96; s++) {
 		if (cell.x < 0 || cell.y < 0 || cell.x >= dim.x || cell.y >= dim.y) break;
-		vec2 c = texelFetch(uGiCells, cell, 0).rg;
-		int off = int(c.x), n = int(c.y);
-		for (int i = 0; i < n; i++) {
-			int b = giIndexAt(off + i);
-			ivec2 bt = ivec2((b & 255) * 4, b >> 8);
-			vec3 t0 = (texelFetch(uGiBoxes, bt, 0).xyz - ro) * inv;
-			vec3 t1 = (texelFetch(uGiBoxes, bt + ivec2(1, 0), 0).xyz - ro) * inv;
-			vec3 a = min(t0, t1), z = max(t0, t1);
-			float tn = max(a.x, max(a.y, a.z)), tf = min(z.x, min(z.y, z.z));
-			if (tn > 1e-4 && tn < tf && tn < hit.t) {
-				hit.t = tn; hit.box = b;
-				hit.n = -sign(rd) * vec3(equal(a, vec3(tn)));
-			}
-		}
+		vec4 c = texelFetch(uGiCells, cell, 0);
+		int off = int(c.x), solid = int(c.z), n = int(c.y);
+		for (int i = 0; i < solid; i++) giBoxHit(giIndexAt(off + i), ro, rd, inv, hit);
 		float tCell = min(next.x, next.y);
+		// Floor, ceiling and lamps: only in the column where the ray leaves the room height
+		if (((rd.y > 0.0 ? c.w : 0.0) - ro.y) * inv.y <= tCell + 1e-3)
+			for (int i = solid; i < n; i++) giBoxHit(giIndexAt(off + i), ro, rd, inv, hit);
 		if (hit.t <= tCell || tCell > tMax) break;
 		if (next.x < next.y) { next.x += dt.x; cell.x += stp.x; } else { next.y += dt.y; cell.y += stp.y; }
 	}
@@ -216,24 +220,30 @@ void main() {
 `;
 
 /**
- * Soft contact shadows from people and chairs. Each body is a handful of spheres; the blocked part of
+ * Soft contact shadows from people, furniture and loose things, each a few boxes. The blocked part of
  * the ceiling light has a closed form, so there is no shadow map, no noise and no hard edge.
  */
 export const GI_OCCLUDER_GLSL = /* glsl */ `
-#define GI_MAX_OCC 48
-uniform vec4 uGiOcc[GI_MAX_OCC];
+#define GI_MAX_OCC 64
+uniform vec4 uGiOcc[GI_MAX_OCC];  // centre of a box, squared reach
+uniform vec4 uGiOccHalf[GI_MAX_OCC];  // half extents
 uniform int uGiOccCount;
-uniform int uGiOff; // diagnostics: 1 contact occlusion, 2 traced reflections, 4 volume light
+uniform int uGiOff;
+// Share of the light that near boxes take away: the size that each box shows in this direction, over the distance.
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;
 	if ((uGiOff & 1) != 0) return v;
 	for (int i = 0; i < uGiOccCount; i++) {
 		vec4 s = uGiOcc[i];
-		vec3 d = s.xyz - p;
-		float d2 = dot(d, d), r2 = s.w * s.w;
-		if (d2 > r2 * 60.0 || d2 < r2 * 1.35) continue;
-		float c = dot(n, d) * inversesqrt(d2);
-		v *= 1.0 - clamp(c * 0.9 + 0.1, 0.0, 1.0) * (r2 / d2) * (1.0 - d2 / (r2 * 60.0));
+		vec3 d = s.xyz - p, h = uGiOccHalf[i].xyz;
+		float d2 = dot(d, d);
+		if (d2 > s.w) continue;
+		// Points on the box itself keep their light.
+		if (all(lessThan(abs(d), h * 1.08 + 0.006))) continue;
+		vec3 w = abs(d) * inversesqrt(d2);
+		float area = 4.0 * (h.y * h.z * w.x + h.x * h.z * w.y + h.x * h.y * w.z);
+		float c = clamp(dot(n, d) * inversesqrt(d2) * 0.9 + 0.1, 0.0, 1.0);
+		v *= 1.0 - c * area / (3.1416 * d2 + area) * (1.0 - d2 / s.w);
 	}
 	return v;
 }

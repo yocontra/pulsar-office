@@ -6,6 +6,9 @@ interface ConferenceOverlayProps {
 	meeting: MeetingState;
 	agents: OfficeAgent[];
 	bargeInActive: boolean;
+	/** The player is looking around, so only one line stays. The panel keeps its state. */
+	quiet: boolean;
+	hidden: boolean;
 	onToggleBargeIn: () => void;
 	onInterruptSend: (text: string) => void;
 	onUpdateBoard?: (content: ConferenceScreenContent) => void;
@@ -17,6 +20,8 @@ export function ConferenceOverlay({
 	meeting,
 	agents,
 	bargeInActive,
+	quiet,
+	hidden,
 	onToggleBargeIn,
 	onInterruptSend,
 	onUpdateBoard,
@@ -60,16 +65,16 @@ export function ConferenceOverlay({
 	};
 
 	return (
-		<div className="conference-overlay">
+		<div className={`conference-overlay ${quiet ? "is-quiet" : ""}`} style={hidden ? { display: "none" } : undefined}>
 			<div className="conference-head">
 				<div>
 					<div className="conference-title">
-						CONFERENCE · {meeting.projectName.toUpperCase()}
+						Meeting: {meeting.projectName}
 					</div>
 					<div className="conference-sub">
 						{meeting.interruptedByOperator
-							? "● INTERRUPTED — LISTENING TO MANAGER"
-							: `ROUND ${meeting.round}/${meeting.maxAutoRounds} · ${meeting.agenda}`}
+							? "Listening to you"
+							: `Round ${meeting.round} of ${meeting.maxAutoRounds}. ${meeting.agenda}`}
 					</div>
 				</div>
 				<div style={{ display: "flex", gap: 6 }}>
@@ -81,12 +86,12 @@ export function ConferenceOverlay({
 							title="Update the big Conference Room screen live"
 						>
 							<SlidersHorizontal size={11} style={{ verticalAlign: -1, marginRight: 3 }} />
-							BOARD
+							Board
 						</button>
 					)}
 					<button type="button" className="hud-key-btn is-danger" onClick={onAdjourn}>
 						<X size={11} style={{ verticalAlign: -1, marginRight: 2 }} />
-						ADJOURN
+						Adjourn
 					</button>
 				</div>
 			</div>
@@ -101,7 +106,7 @@ export function ConferenceOverlay({
 						placeholder="Board title..."
 					/>
 					<div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 10, fontFamily: "var(--font-mono)" }}>
-						<span style={{ color: "var(--lumon-muted)" }}>PROGRESS</span>
+						<span style={{ color: "var(--lumon-muted)" }}>Progress</span>
 						<input
 							type="range"
 							min={0}
@@ -121,7 +126,7 @@ export function ConferenceOverlay({
 						placeholder="Status notes..."
 					/>
 					<div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-						<button type="button" className="hud-key-btn" onClick={saveBoard}>UPDATE BOARD</button>
+						<button type="button" className="hud-key-btn" onClick={saveBoard}>Update board</button>
 					</div>
 				</div>
 			)}
@@ -132,7 +137,7 @@ export function ConferenceOverlay({
 					const isSpeaking = meeting.speakingAgentId === pid;
 					return (
 						<span key={pid} className={`conference-chip ${isSpeaking ? "is-speaking" : ""}`}>
-							{isSpeaking ? "● " : ""}{a?.name ?? pid}
+							{isSpeaking ? "Speaking: " : ""}{a?.name ?? pid}
 						</span>
 					);
 				})}
@@ -146,7 +151,7 @@ export function ConferenceOverlay({
 				) : (
 					meeting.messages.slice(-8).map((m) => (
 						<div key={m.id} className={`conference-msg ${m.speakerId === "operator" ? "is-operator" : ""}`}>
-							<strong>{m.speakerName}{m.interrupted ? " (BARGE-IN)" : ""}:</strong> {m.body}
+							<strong>{m.speakerName}{m.interrupted ? " (interrupting)" : ""}:</strong> {m.body}
 						</div>
 					))
 				)}
@@ -159,7 +164,7 @@ export function ConferenceOverlay({
 					value={draft}
 					onChange={(e) => setDraft(e.target.value)}
 				/>
-				<button type="submit" className="hud-key-btn">SAY</button>
+				<button type="submit" className="hud-key-btn">Say</button>
 				<button
 					type="button"
 					className={`hud-key-btn ${bargeInActive ? "is-armory" : ""}`}

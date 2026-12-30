@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
+import type { OccluderBox } from "../gi/GlobalIllumination.ts";
 import type { FloorLayout } from "../FloorLayout.ts";
 import { Batch, buildPrintAtlas, decalTexture, lathe, mat, tube, type PrintAtlas } from "./PropKit.ts";
 import { planProps, PROP_BODY, seeded, span, TERMINAL_CENTRE, type PlannedProp, type PropKind, type PropPlan } from "./PropPlan.ts";
@@ -99,6 +100,22 @@ export class PropPhysics {
 		}
 		this.solver.onImpact = (b, speed, material) => this.onImpact?.({ pos: { x: b.x, y: b.y, z: b.z }, speed, material, kind: b.type as PropKind, broke: false });
 		this.solver.onBreak = (b) => this.shatter(b);
+	}
+
+	/** Boxes of everything thick enough to darken what it stands on. Thin things such as paper and pens are left out. */
+	*occluders(): Iterable<OccluderBox> {
+		for (const b of this.solver.bodies) {
+			if (!b.alive || b.hy < 0.012 || b.radius < 0.045) continue;
+			const upright = Math.abs(b.r[4]!) > 0.9;
+			if (b.type === "stool" && upright) {
+				yield [b.x, b.y + b.hy - 0.03, b.z, b.hx * 0.9, 0.03, b.hz * 0.9];
+				yield [b.x, b.y - b.hy + 0.015, b.z, b.hx * 0.8, 0.012, b.hz * 0.8];
+				continue;
+			}
+			const r = b.r;
+			const half = (i: number) => Math.abs(r[i]!) * b.hx + Math.abs(r[i + 1]!) * b.hy + Math.abs(r[i + 2]!) * b.hz;
+			yield [b.x, b.y, b.z, half(0), half(3), half(6)];
+		}
 	}
 
 	/** Number of bodies that are simulated now. */

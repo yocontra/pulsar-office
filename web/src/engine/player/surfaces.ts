@@ -79,6 +79,50 @@ export function applySurfaces(root: THREE.Object3D): void {
 	});
 }
 
+/** Skin for the generated hands: blood, creases, pores and nails follow the anatomy that the mesh carries. */
+export function handSkin(): THREE.MeshStandardMaterial {
+	const mat = new THREE.MeshStandardMaterial({ name: "FPHandSkin", color: 0xc99a7e, roughness: 0.5 });
+	mat.onBeforeCompile = (sh) => {
+		sh.vertexShader = sh.vertexShader
+			.replace("#include <common>", "#include <common>\nattribute vec2 aSkin; attribute vec3 aNail; varying vec3 vObj; varying vec2 vSkin; varying vec3 vNail;")
+			.replace("#include <begin_vertex>", "#include <begin_vertex>\nvObj = position; vSkin = aSkin; vNail = aNail;");
+		sh.fragmentShader = sh.fragmentShader
+			.replace("#include <common>", `#include <common>\n${NOISE}
+				varying vec2 vSkin; varying vec3 vNail;
+				float skinHeight(vec3 p) {
+					// Pores, and the fine diamond lines between them.
+					float a = dNoise(p * 620.0), b = dNoise(p * 1500.0 + 7.0);
+					return (abs(a - 0.5) * 1.3 + b * 0.5);
+				}`)
+			.replace("#include <color_fragment>", `#include <color_fragment>
+				float mott = dNoise(vObj * 75.0) * 0.55 + dNoise(vObj * 210.0) * 0.45;
+				vec2 nl = vec2(vNail.x, vNail.y);
+				float rim = pow(abs(nl.x), 3.0) + pow(abs(nl.y), 3.0);
+				float nail = smoothstep(0.42, 0.56, vNail.z) * (1.0 - smoothstep(0.86, 0.94, rim));
+				float fold = smoothstep(0.3, 0.55, vNail.z) * smoothstep(0.8, 0.94, rim) * (1.0 - smoothstep(0.98, 1.3, rim));
+				float blood = clamp(vSkin.x * 0.85 + (mott - 0.5) * 0.5, 0.0, 1.0);
+				diffuseColor.rgb *= mix(vec3(1.03, 1.02, 0.99), vec3(1.0, 0.70, 0.60), blood) * (0.94 + 0.12 * dNoise(vObj * 900.0));
+				// Veins and tendons read as a faint cool tone on the back of the hand.
+				diffuseColor.rgb *= mix(vec3(1.0), vec3(0.93, 0.97, 0.99), smoothstep(0.55, 0.8, dNoise(vec3(vObj.x * 95.0, 3.0, vObj.z * 26.0))) * step(0.0, vObj.y) * 0.6);
+				// Light that enters a crease comes back red.
+				diffuseColor.rgb *= mix(vec3(0.42, 0.24, 0.19), vec3(1.0), smoothstep(0.1, 0.95, vSkin.y));
+				vec3 nailCol = mix(vec3(0.86, 0.60, 0.52), vec3(0.93, 0.86, 0.78), smoothstep(0.66, 0.8, nl.y));
+				diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.35 * fold), diffuse * 0.1 + nailCol * 0.62, nail);`)
+			.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(0.46 + mott * 0.2, 0.27, nail);")
+			.replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+				{
+					vec3 px = dFdx(vViewPosition), py = dFdy(vViewPosition);
+					float foot = length(px) + length(py), hgt = skinHeight(vObj) * 0.00016 * (1.0 - nail) * smoothstep(0.0022, 0.0005, foot) - fold * 0.0003;
+					vec3 r1 = cross(py, normal), r2 = cross(normal, px);
+					float det = dot(px, r1);
+					vec3 g = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
+					normal = normalize(abs(det) * normal + g);
+				}`);
+	};
+	mat.customProgramCacheKey = () => "held-hand";
+	return mat;
+}
+
 /** What a held object really mirrors here: bright ceiling panels, white walls, dark green carpet. */
 export function officeEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
 	const scene = new THREE.Scene();

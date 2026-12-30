@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { GiScene, Rgb } from "./GiScene.ts";
+import type { GiBox, GiScene, Rgb } from "./GiScene.ts";
 import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;
@@ -27,7 +27,8 @@ const shared = {
 	uGiOrigin: { value: new THREE.Vector3() },
 	uGiVoxel: { value: new THREE.Vector3(1, 1, 1) },
 	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
-	uGiOcc: { value: Array.from({ length: 48 }, () => new THREE.Vector4()) },
+	uGiOcc: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
+	uGiOccHalf: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
 	uGiOccCount: { value: 0 },
 	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
 	uGiUnlit: { value: 1 },
@@ -59,6 +60,9 @@ function dataTexture(data: Float32Array, w: number, h: number, format: THREE.Pix
  * Light is traced on the GPU into an irradiance volume, off the frame budget, and re-traced
  * around any light that changes. Reading it back costs a few texture fetches per pixel.
  */
+/** Centre and half extents of something that stands or lies near other surfaces. */
+export type OccluderBox = readonly [x: number, y: number, z: number, hx: number, hy: number, hz: number];
+
 export class GlobalIllumination {
 	private readonly renderer: THREE.WebGLRenderer;
 	private accum: THREE.WebGLRenderTarget | null = null;
@@ -125,12 +129,17 @@ export class GlobalIllumination {
 			const z1 = Math.min(cd - 1, Math.floor(b.max[2] - oz));
 			for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) cols[z * cw + x]!.push(i);
 		});
-		const cellData = new Float32Array(cw * cd * 2);
+		// Floors, ceilings and lamps come last in each list: a ray only meets them where it leaves the height of the room.
+		const isCeiling = (b: GiBox) => b.facing === "-y" || (b.min[1] > 2.3 && b.max[0] - b.min[0] > 1 && b.max[2] - b.min[2] > 1);
+		const isFlat = (b: GiBox) => b.max[1] <= 0.001 || isCeiling(b);
+		const cellData = new Float32Array(cw * cd * 4);
 		const flat: number[] = [];
 		cols.forEach((c, i) => {
-			cellData[i * 2] = flat.length;
-			cellData[i * 2 + 1] = c.length;
-			flat.push(...c);
+			const solid = c.filter((k) => !isFlat(boxes[k]!));
+			const planes = c.filter((k) => isFlat(boxes[k]!));
+			const top = Math.min(100, ...planes.filter((k) => isCeiling(boxes[k]!)).map((k) => boxes[k]!.min[1]));
+			cellData.set([flat.length, c.length, solid.length, top], i * 4);
+			flat.push(...solid, ...planes);
 		});
 		// Panels that can light each column, sorted by nothing: the shader applies the exact radius.
 		const lightCells = new Float32Array(cw * cd * 2);
@@ -168,7 +177,7 @@ export class GlobalIllumination {
 		this.boxData = data;
 		this.boxTex = dataTexture(data, BOX_ROW * 4, rows, THREE.RGBAFormat);
 		shared.uGiBoxes.value = this.boxTex;
-		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGFormat);
+		shared.uGiCells.value = dataTexture(cellData, cw, cd, THREE.RGBAFormat);
 		shared.uGiLightCells.value = dataTexture(lightCells, cw, cd, THREE.RGFormat);
 		shared.uGiIndex.value = dataTexture(idx, INDEX_ROW, idx.length / INDEX_ROW, THREE.RedFormat);
 		shared.uGiCellInfo.value.set(ox, oz, cw, cd);
@@ -251,9 +260,14 @@ export class GlobalIllumination {
 	}
 
 	/** Bodies that block light this frame: x, y, z, radius per sphere. */
-	setOccluders(spheres: ReadonlyArray<readonly [number, number, number, number]>): void {
-		const n = Math.min(spheres.length, shared.uGiOcc.value.length);
-		for (let i = 0; i < n; i++) shared.uGiOcc.value[i]!.set(...(spheres[i] as [number, number, number, number]));
+	setOccluders(boxes: readonly OccluderBox[]): void {
+		const n = Math.min(boxes.length, shared.uGiOcc.value.length);
+		for (let i = 0; i < n; i++) {
+			const [x, y, z, hx, hy, hz] = boxes[i]!;
+			const size = 4 * Math.max(hx * hy, hy * hz, hx * hz);
+			shared.uGiOcc.value[i]!.set(x, y, z, size * 14);
+			shared.uGiOccHalf.value[i]!.set(hx, hy, hz, 0);
+		}
 		shared.uGiOccCount.value = n;
 	}
 
@@ -271,6 +285,11 @@ export class GlobalIllumination {
 		const ms = performance.now() - t;
 		this.renderer.setRenderTarget(prev);
 		return { ms, mrays: done / 1e6, texels: this.accum!.width * this.accum!.height };
+	}
+
+	/** True once every room has its first full light. The smooth pass may still run. */
+	get lit(): boolean {
+		return this.dirty === null && (!this.jobs[0] || Boolean(this.jobs[0].fine));
 	}
 
 	get busy(): boolean {
@@ -400,15 +419,17 @@ const LIGHT = /* glsl */ `
 	float giOcc = giOcclusion( giP, giG );
 	iblIrradiance += giIrradiance( giP, giN, giG ) * giOcc;
 	vec3 giSpec = giIrradiance( giP, giR, giG ) * RECIPROCAL_PI * giOcc;
-	float giSharp = 1.0 - smoothstep( 0.14, 0.46, material.roughness );
+	float giSharp = 1.0 - smoothstep( 0.14, 0.42, material.roughness );
+		// Blur grows with distance. Where it is wider than the scene detail, the volume light takes over and the ray stops.
+		float giSpread = 0.003 + material.roughness * material.roughness * 1.4;
 	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
 		GiHit h;
-		if ( giTrace( giP + giG * 0.012, giR, 45.0, h ) ) {
+		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 1.5 / giSpread ), h ) ) {
 			vec3 hp = giP + giR * h.t;
-			float giCone = h.t * ( 0.003 + material.roughness * material.roughness * 1.4 );
+			float giCone = h.t * giSpread;
 			vec3 giE = h.n.y < -0.5 && hp.y > 2.5 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
 			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
-			giSpec = mix( giSpec, L, giSharp );
+			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.45, 1.5, giCone ) ) );
 		}
 	}
 	radiance += giSpec;

@@ -234,7 +234,6 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		const seat = d.slot.seatPos;
 		decal.add(quad, mat(seat.x, lift(), seat.z, r() * 6.28, UP, 0, [0.96, 0.96, 1]), 0xffffff, grime.dents);
 		const [wx, wz] = d.at(0, 1.55);
-		floorDecal(grime.wear, wx, 0, wz, 1.25, 0.62, d.yaw + span(r, -0.2, 0.2));
 		if (!d.occupied) {
 			const cluster = `${d.slot.roomId}:${d.slot.clusterIndex}`;
 			if (!vacated.has(cluster) && r() < 0.75) {
@@ -315,8 +314,6 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		// Scuffs at shoe and chair-back height, more of them beside the door
 		for (let i = 0; i < 5; i++) wallDecal(pick(r, grime.scuffs), near, span(r, 0.16, 0.5), room.center.z + (r() < 0.5 ? -1 : 1) * span(r, 1.1, 2.6), span(r, 0.4, 0.8), 0.2, doorYaw, span(r, -0.1, 0.1));
 		for (let i = 0; i < 4; i++) { const s = r() < 0.5; wallDecal(pick(r, grime.scuffs), room.center.x + span(r, -3.6, 3.6), span(r, 0.2, 0.85), s ? room.minZ : room.maxZ, span(r, 0.4, 0.9), 0.2, s ? 0 : Math.PI, span(r, -0.12, 0.12)); }
-		// The path from the door is worn
-		for (let i = 0; i < 4; i++) floorDecal(grime.wear, near + inX * -span(r, 0.4, 2.6), 0, room.center.z + span(r, -0.45, 0.45), 1.6, 0.8, span(r, -0.4, 0.4));
 		// Letter tray and desk fan on the credenza
 		const kx = west ? room.minX + 0.25 : room.maxX - 0.25;
 		for (let k = 0; k < 3; k++) {
@@ -440,7 +437,6 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		outlet(b.center.x + 1.2, b.minZ, 0); outlet(b.center.x, b.maxZ, Math.PI);
 		exitSign(b.minX, DOOR_HEIGHT + 0.24, 0, Math.PI / 2, false);
 		floorDecal(grime.rings[0]!, b.deskPos.x + 0.41, 0.772, 0.36, 0.095, 0.095, 0.5);
-		for (let i = 0; i < 3; i++) floorDecal(grime.wear, b.minX + 0.7 + i * 0.9, 0, span(r, -0.2, 0.2), 1.5, 0.8, span(r, -0.2, 0.2));
 		floorDecal(grime.dents, b.chairPos.x, 0, b.chairPos.z, 1, 1, 0.3);
 		extinguisher(w.maxX, 2.4, -Math.PI / 2);
 		exitSign(w.maxX, DOOR_HEIGHT + 0.24, 0, -Math.PI / 2, false);
