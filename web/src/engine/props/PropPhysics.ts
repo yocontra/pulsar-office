@@ -152,6 +152,19 @@ export class PropPhysics {
 	/** Runs `step` each frame until it returns false. */
 	animate(step: (dt: number) => boolean): void { this.moving.add(step); }
 
+	/** A piece of furniture broke: nothing rests on it any more, and what stood on it falls. */
+	freeSupport(box: THREE.Box3): void {
+		this.solver.freeStatics(box.min.x, box.max.x, box.min.y, box.max.y, box.min.z, box.max.z);
+		for (const b of this.solver.bodies) {
+			if (!b.alive || b.x < box.min.x || b.x > box.max.x || b.z < box.min.z || b.z > box.max.z || b.y < box.min.y || b.y > box.max.y + 0.6) continue;
+			this.solver.wake(b);
+			if (b.type === "terminal") this.homeless.add(b);
+		}
+		this.clearContact(box);
+	}
+	/** Terminals without a desk: nobody puts them back. */
+	private readonly homeless = new Set<Body>();
+
 	/** Height of the first fixed surface under a point. */
 	supportBelow(x: number, y: number, z: number): number {
 		return this.solver.raycast(x, y, z, 0, -1, 0, y + 0.05, 0, true)?.y ?? 0;
@@ -387,7 +400,7 @@ export class PropPhysics {
 	private strike(b: Body, dir: XYZ, strength: number, x: number, y: number, z: number, bullet: boolean): void {
 		this.solver.wake(b);
 		const l = 1 / (Math.hypot(dir.x, dir.y, dir.z) || 1);
-		const j = Math.min(strength, b.mass * MAX_KICK, b.type === "terminal" ? b.mass * this.slack(b, dir) : Infinity) * l;
+		const j = Math.min(strength, b.mass * MAX_KICK, b.type === "terminal" && !this.homeless.has(b) ? b.mass * this.slack(b, dir) : Infinity) * l;
 		b.impulseAt(dir.x * j, dir.y * j, dir.z * j, x, y, z);
 		if (b.type === "mug" && (bullet || (j / l) * b.invMass > 6.5)) this.shatter(b);
 		if (b.type === "phone" && b.alive && (bullet || strength > 1.8)) this.wreckPhone(b, dir);
@@ -585,7 +598,7 @@ export class PropPhysics {
 	/** People type at these keyboards, so a pushed terminal goes back when the player has left. */
 	private tidy(p: XYZ): void {
 		for (const b of this.byKind.get("terminal") ?? []) {
-			if (b.awake || !b.alive || this.away(b) < 0.004) { this.movedAt.delete(b); continue; }
+			if (b.awake || !b.alive || this.homeless.has(b) || this.away(b) < 0.004) { this.movedAt.delete(b); continue; }
 			const t = (this.movedAt.get(b) ?? 0) + 1;
 			this.movedAt.set(b, t);
 			const home = this.planned.get(b.key)!;

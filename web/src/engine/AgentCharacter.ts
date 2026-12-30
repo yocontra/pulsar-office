@@ -79,6 +79,7 @@ const CLIP_FADE: Record<MotionName, number> = {
 /** Seat offset of the procedural fallback pose (the baked seated clips lower the hips themselves). */
 const FALLBACK_SEAT_OFFSET = new THREE.Vector3(0, -0.37, 0.04);
 /** Time to slide from the stand position onto the chair when a sprint ends. */
+const SEATLESS_STEP = 0.62;
 const SIT_SLIDE_SECONDS = 0.6;
 const WOUND_BONE: Record<RagdollHitZone, string> = {
 	head: "Bip01 Head", chest: "Bip01 Spine2", stomach: "Bip01 Spine1", lShoulder: "Bip01 L UpperArm", rShoulder: "Bip01 R UpperArm", lLeg: "Bip01 L Thigh", rLeg: "Bip01 R Thigh",
@@ -288,6 +289,8 @@ export interface AgentCharacterSystem {
 	setMeetingSpeaker(speakerId: string | null, lookAtPlayer: boolean): void;
 	/** The lamps of one circuit changed: people stop typing and look up at the lamps, each after their own delay. */
 	startle(dark: boolean, x: number, z: number): void;
+	/** The desk or the chair of this place is a wreck: who works there stands beside it from now on. */
+	loseSeat(deskKey: string): void;
 	syncSubagentHuddles(
 		assignments: Array<{ roomIndex: number; lead: OfficeAgent }>,
 		layout: FloorLayout,
@@ -1296,6 +1299,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		engagedUntil.set(agentId, performance.now() + durationSec * 1000);
 	};
 
+	const lostSeats = new Set<string>();
 	const onChair = (actor: AgentActor) => actor.locomotion === "seated" && (actor.combatState === "none" || actor.combatState === "flinch");
 	const getChairPoses: AgentCharacterSystem["getChairPoses"] = () => {
 		const map = new Map<string, { x: number; z: number; yaw: number }>();
@@ -2637,7 +2641,15 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			}
 			const isAtBoss = actor.locomotion === "at-boss-desk";
 			const isCoffee = actor.locomotion === "coffee-social";
-			const isSeated = actor.locomotion === "seated";
+			// Without a desk or a chair the work goes on standing, a step back from the wreck.
+			const seatless = actor.locomotion === "seated" && lostSeats.has(actor.deskKey);
+			const isSeated = actor.locomotion === "seated" && !seatless;
+			if (seatless) {
+				actor.sitSlide = 1;
+				const yaw = actor.slot.facingYaw, tx = actor.slot.seatPos.x - Math.sin(yaw) * SEATLESS_STEP - actor.root.position.x, tz = actor.slot.seatPos.z - Math.cos(yaw) * SEATLESS_STEP - actor.root.position.z, far = Math.hypot(tx, tz), k = far > 1e-4 ? Math.min(1, (dt * 0.9) / far) : 0;
+				actor.root.position.x += tx * k; actor.root.position.z += tz * k;
+				actor.sitFrom.x = actor.root.position.x; actor.sitFrom.z = actor.root.position.z;
+			}
 
 			// At the chair a person turns the back to it on the feet, then sits down.
 			const turning = isSeated && actor.sitSlide === 1 && Math.abs(normalizeAngle(actor.slot.facingYaw - actor.currentYaw)) > 0.4;
@@ -2815,7 +2827,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 								? isSpeakingNow
 									? "StandTalking"
 									: "StandCoffeeHold"
-								: isAtBoss
+								: isAtBoss || seatless
 									? isSpeakingNow
 										? "StandTalking"
 										: "StandAtBossDesk"
@@ -3420,6 +3432,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		}
 	};
 
+	const loseSeat = (deskKey: string) => { lostSeats.add(deskKey); };
+
 	const startle = (dark: boolean, x: number, z: number) => {
 		for (const a of actors.values()) {
 			if (Math.hypot(a.root.position.x - x, a.root.position.z - z) > 6.5) continue;
@@ -3759,6 +3773,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		returnFromConference,
 		setMeetingSpeaker,
 		startle,
+		loseSeat,
 		syncSubagentHuddles,
 		getHuddleTeams: () => {
 			const byRoom = new Map<number, {

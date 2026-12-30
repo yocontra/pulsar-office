@@ -57,6 +57,15 @@ export class SolidGrid {
 		}
 	}
 
+	raise(b: AABB, to: number): void {
+		for (let j = Math.max(0, Math.floor((b.minZ - this.minZ) / CELL)); j < this.nz && this.minZ + j * CELL < b.maxZ; j++)
+			for (let i = Math.max(0, Math.floor((b.minX - this.minX) / CELL)); i < this.nx && this.minX + i * CELL < b.maxX; i++) {
+				const k = j * this.nx + i;
+				if (to >= LOW) this.cells[k] = 1;
+				this.tops[k] = Math.max(this.tops[k]!, to);
+			}
+	}
+
 	/** Free the cells of a door opening or any other place that must stay open. */
 	clear(b: AABB): void {
 		for (let j = 0; j < this.nz; j++) {
@@ -175,6 +184,9 @@ export class SolidWorld {
 		}
 		this.grid.lower({ minX, maxX, minZ, maxZ }, floor ? 0 : minY);
 	}
+
+	/** Something new is in the way: a part of a desk that still stands, or a large piece of a wreck. */
+	add(b: AABB & { maxY: number }): void { this.boxes.push(b); this.grid.raise(b, b.maxY); }
 
 	support(x: number, z: number, reach: number): number { return this.grid.support(x, z, reach); }
 

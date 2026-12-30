@@ -8,6 +8,7 @@ import type { PropMaterial } from "../audio/synth.ts";
 import type { WorkstationSystem } from "../Workstation.ts";
 import { type Breakable, type Breakables, falls } from "./Breakables.ts";
 import { Batch, cracks, type DecalKind, mat } from "./PropKit.ts";
+import type { HeavyWeapon } from "./HeavyRules.ts";
 import type { PropPhysics } from "./PropPhysics.ts";
 import { seeded } from "./PropPlan.ts";
 
@@ -128,6 +129,7 @@ export class Wrecks {
 			// It has nothing to show any more, so it is not drawn again.
 			onBreak: () => { di.crt.lastDrawAt = Infinity; },
 		});
+		for (const f of fixtures) if (f.kind === "crt" && f.key.startsWith("crt:")) this.terminals.set(f.key.slice(4), f);
 		for (const f of fixtures) {
 			for (const o of f.objects ?? []) o.traverse((q) => { this.owner.set(q, f); });
 			for (const [mesh, i] of f.on ?? []) { let m = this.instances.get(mesh); if (!m) this.instances.set(mesh, (m = new Map())); m.set(i, f); }
@@ -194,6 +196,19 @@ export class Wrecks {
 
 	private live(): Fixture[] { return (this.arch.userData.liveFixtures as () => Fixture[])(); }
 
+	/** Furniture that breaks in stages (Heavies.ts), and the ceiling (Ceilings.ts). They get each blow that no fixture took. */
+	readonly heavy: Array<{ hit(h: SurfaceHit, dir: THREE.Vector3, weapon: HeavyWeapon): boolean }> = [];
+	private heavyHit(h: SurfaceHit, dir: XYZ, weapon: HeavyWeapon): void { const d = new THREE.Vector3(dir.x, dir.y, dir.z).normalize(); for (const s of this.heavy) if (s.hit(h, d, weapon)) return; }
+	/** A mesh that hits can find, at the place where it is now. */
+	addTarget(mesh: THREE.Mesh): void { const t = this.targets.find((q) => q.mesh === mesh), box = this.boundsOf(mesh); if (t) t.box = box; else this.targets.push({ mesh, box }); }
+	removeTarget(mesh: THREE.Mesh): void { const i = this.targets.findIndex((q) => q.mesh === mesh); if (i >= 0) this.targets.splice(i, 1); }
+	/** While it falls nothing can hit it. */
+	hideTarget(mesh: THREE.Mesh): void { const t = this.targets.find((q) => q.mesh === mesh); if (t) t.box = new THREE.Box3(); }
+	/** What a fixture stood on is gone. */
+	fell(f: Fixture, dir: XYZ, quiet: boolean): void { if (!this.isDown(f)) this.wreck(f, dir, quiet); }
+	private readonly terminals = new Map<string, Fixture>();
+	fellTerminal(deskKey: string, dir: XYZ, quiet: boolean): void { const f = this.terminals.get(deskKey); if (f) this.fell(f, dir, quiet); }
+
 	/** A small thing from Breakables.ts goes; what stood on it goes too. */
 	breakObject(o: Breakable, dir: XYZ): void {
 		if (o.broken) return;
@@ -235,6 +250,7 @@ export class Wrecks {
 		}
 		if (h.mesh.userData.fixture?.kind === "bits") { this.breakBit(h, dir); return; }
 		this.mark(h, 1);
+		this.heavyHit(h, dir, "gun");
 	}
 
 	/** A swing is wider than a line: it also takes a fixture that is a little off the middle. */
@@ -257,12 +273,13 @@ export class Wrecks {
 		const f = h.fixture;
 		if (f && !this.isDown(f)) { this.wreck(f, dir, false, h); return; }
 		if (h.mesh.userData.fixture?.kind === "bits") { this.breakBit(h, dir); return; }
-		if (saw) { this.debris(h, 0.6, true); return; }
+		if (saw) { this.debris(h, 0.6, true); this.heavyHit(h, dir, "saw"); return; }
 		if (!moves(h.mesh) && h.surface !== "cloth" && h.surface !== "carpet" && h.surface !== "lamp") this.props.addDecal(h.pos, h.normal, h.surface === "glass" ? "crack" : "dent", (heavy ? 0.2 : 0.14) * (h.surface === "glass" ? 3 : 1));
 		this.debris(h, heavy ? 1.4 : 0.8, true);
+		this.heavyHit(h, dir, heavy ? "heavy" : "bat");
 	}
 
-	private isDown(f: Fixture): boolean { return this.smashed.has(f.key); }
+	isDown(f: Fixture): boolean { return this.smashed.has(f.key); }
 
 	private mark(h: SurfaceHit, k: number): void {
 		const [kind, size, tinted] = MARK[h.surface];
@@ -303,7 +320,7 @@ export class Wrecks {
 		return mesh.geometry.boundingBox!.clone().applyMatrix4(m.premultiply(mesh.matrixWorld));
 	}
 
-	private boxOf(f: Fixture): THREE.Box3 { return f.box?.clone() ?? (f.objects ?? []).reduce((b, o) => b.expandByObject(o), new THREE.Box3()); }
+	boxOf(f: Fixture): THREE.Box3 { return f.box?.clone() ?? (f.objects ?? []).reduce((b, o) => b.expandByObject(o), new THREE.Box3()); }
 
 	/** Breaks a fixture. `quiet` puts it in its end state without debris or sound. */
 	private wreck(f: Fixture, dir: XYZ | null, quiet: boolean, h?: SurfaceHit): void {
@@ -490,7 +507,7 @@ function lowestOf(root: THREE.Object3D, m: THREE.Matrix4, rest: THREE.Matrix4): 
 }
 
 /** Material and colour of the skin at one triangle. */
-function lookOf(mesh: THREE.Mesh, face: THREE.Face): { surface: Surface; color: number } {
+export function lookOf(mesh: THREE.Mesh, face: THREE.Face): { surface: Surface; color: number } {
 	const all = mesh.material, m = (Array.isArray(all) ? all[face.materialIndex] ?? all[0]! : all) as THREE.MeshStandardMaterial;
 	const c = (m.color ?? new THREE.Color(0x222422)).clone(), vc = m.vertexColors ? mesh.geometry.attributes.color : undefined;
 	if (vc) c.multiply(new THREE.Color(vc.getX(face.a), vc.getY(face.a), vc.getZ(face.a)));

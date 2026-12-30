@@ -145,6 +145,20 @@ export function loadRagdollPhysics(): Promise<void> {
 	}));
 }
 
+/** The world for other rigid things (props/Rubble.ts), so that people fall over debris and debris falls on people. Null until it is loaded. */
+export const sharedWorld = (): { R: typeof Rapier; w: Rapier.World; readonly time: number } | null => world;
+/** Takes the shared world forward to `clock`, unless a falling person already did. */
+export function stepShared(clock: number): void {
+	const wd = world;
+	if (!wd) return;
+	while (wd.time + STEP <= clock + 1e-6) { wd.advances++; stepWorld(wd); }
+}
+/** Debris meets the floor, furniture, people and other debris. */
+export const DEBRIS = 0x0003_0007;
+/** What is left of a piece of furniture from the plan. The plan itself never learns that something broke. */
+let standing: (b: AABB) => readonly AABB[] = (b) => [b];
+export function setStanding(f: ((b: AABB) => readonly AABB[]) | null): void { standing = f ?? ((b) => [b]); }
+
 /** Membership in the high half, filter in the low half. */
 const PEOPLE = 0x0001_0007, SOLID = 0x0002_0001, CHAIR = 0x0004_0001;
 
@@ -350,7 +364,7 @@ function removeDoll(wd: World, rd: RagdollInstance): void {
 
 function addStatics(wd: World, rd: RagdollInstance): void {
 	const at = rd.pos[0]!, { R, w } = wd;
-	const near = (rd.layout?.colliders ?? []).filter((b) => at.x > b.minX - REACH && at.x < b.maxX + REACH && at.z > b.minZ - REACH && at.z < b.maxZ + REACH);
+	const near = (rd.layout?.colliders ?? []).flatMap((b) => standing(b)).filter((b) => at.x > b.minX - REACH && at.x < b.maxX + REACH && at.z > b.minZ - REACH && at.z < b.maxZ + REACH);
 	for (const b of near) {
 		if (wd.statics.has(b)) continue;
 		// Walls and cupboards are solid from floor to ceiling. Desks and tables have parts of their own.

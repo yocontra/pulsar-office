@@ -31,6 +31,7 @@ import {
 } from "./materials/index.ts";
 import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, roundTop, rubberPlant } from "./materials/props.ts";
 import { roomCeilingGrid } from "./materials/ceilingGrid.ts";
+import type { CeilingPlan } from "./props/Ceilings.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { buildFurniture } from "./props/Furniture.ts";
 import type { Fixture } from "./props/Wrecks.ts";
@@ -558,6 +559,9 @@ export function buildArchitecture(
 		tiles.position.set(cx, cy, cz);
 		tiles.receiveShadow = true;
 		ceilingGroup.add(tiles);
+		// For props/Ceilings.ts: which module is a tile.
+		const plan: CeilingPlan = { zoneId, minX, minZ, sx, sz, nx, nz, cy, lamps: [], grilles: grilles ? grid.grilles.map(([i, j]) => `${i}/${j}`) : [] };
+		tiles.userData.ceiling = plan;
 
 		const spanX = 2, spanZ = kind === "corridor" ? 2 : 1;
 		// The unbroken light spine of the Severance corridors.
@@ -567,6 +571,7 @@ export function buildArchitecture(
 		for (const ix of xs) {
 			for (const iz of zs) {
 				const x = minX + (ix + spanX / 2) * sx, z = minZ + (iz + spanZ / 2) * sz;
+				for (let a = 0; a < spanX; a++) for (let b = 0; b < spanZ; b++) plan.lamps.push(`${ix + a}/${iz + b}`);
 				const pw = sx * spanX - 0.024, pd = sz * spanZ - 0.024;
 				pushBox(frameMatrices, x, cy - 0.012, z, pw, 1, pd);
 				trimDummy.position.set(x, cy - 0.012, z);
@@ -601,7 +606,8 @@ export function buildArchitecture(
 	if (roomLenses) roomLenses.name = "LightLensesRoom";
 	if (corridorLenses) corridorLenses.name = "LightLensesCorridor";
 	addInstances(frameGeo, ceilingGridMat, frameMatrices, ceilingGroup);
-	addInstances(grilleGeo, ceilingGridMat, grilleMatrices, ceilingGroup);
+	const grilleInst = addInstances(grilleGeo, ceilingGridMat, grilleMatrices, ceilingGroup);
+	if (grilleInst) grilleInst.userData.grilles = true;
 
 	const conf = layout.conferenceRoom;
 
@@ -1400,6 +1406,8 @@ export function buildArchitecture(
 	let elevTargetOpen = 0;
 	let elevHoldTimer = 0;
 	const triggerElevatorCycle = (_kind: "arrive" | "depart") => {
+		// A dented door jams in its rail.
+		if (elevDoorL.userData.jammed || elevDoorR.userData.jammed) return;
 		elevTargetOpen = 1;
 		elevHoldTimer = 3.2;
 	};
