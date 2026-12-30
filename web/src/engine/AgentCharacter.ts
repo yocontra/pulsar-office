@@ -2281,7 +2281,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			const chair = chairs.get(actor.deskKey);
 			if (chair && actor.locomotion === "seated" && actor.combatState === "none") {
 				// Pulled back to the desk by the person who sits down.
-				const k = 1 - Math.exp(-dt * 6);
+				const away = Math.hypot(actor.slot.seatPos.x - chair.x, actor.slot.seatPos.z - chair.z);
+				const k = Math.min(1 - Math.exp(-dt * 6), (2 * dt) / Math.max(1e-3, away));
 				chair.vx = chair.vz = chair.spin = 0;
 				chair.x += (actor.slot.seatPos.x - chair.x) * k;
 				chair.z += (actor.slot.seatPos.z - chair.z) * k;

@@ -158,7 +158,9 @@ function build(head: THREE.SkinnedMesh, others: THREE.SkinnedMesh[], face: FaceF
 		const gp = g.getAttribute("position");
 		const gn = g.getAttribute("normal");
 		const gu = g.getAttribute("uv");
-		const gi = g.index;
+		// The triangles of the file, not the smoothed ones: the hair keeps its places.
+		const own = g.userData.baseIndex as number[] | undefined;
+		const gi = own ? new THREE.Uint16BufferAttribute(own, 1) : g.index;
 		if (!gi || !gn || !gu) return;
 		const sum: number[] = [];
 		let area = 0;
