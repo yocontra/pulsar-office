@@ -48,7 +48,7 @@ import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
 import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { FilmContrastEffect } from "./FilmContrastEffect.ts";
 import { breakerPosition, buildMainBreaker, outageRemark, readOutages, TRIP_AFTER, writeOutages, type MainBreaker, type OutageRow } from "./MainBreaker.ts";
-import { QualityGovernor } from "./QualityGovernor.ts";
+import { QUALITY_STEPS, QualityGovernor, START_STEP } from "./QualityGovernor.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
@@ -1746,6 +1746,22 @@ export class OfficeEngine {
 		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
 	}
 
+	/**
+	 * Compiles every shader and uploads every mesh and texture behind the loading screen. Without this the first look into
+	 * each room stops the picture for up to 0.1 s, which a sprint through the corridor shows as a stutter.
+	 */
+	private drawEverythingOnce(): void {
+		const undo: Array<() => void> = [];
+		this.scene.traverse((o) => {
+			const { mask } = o.layers, { frustumCulled } = o;
+			o.layers.mask = 1;
+			o.frustumCulled = false;
+			undo.push(() => { o.layers.mask = mask; o.frustumCulled = frustumCulled; });
+		});
+		this.composer.render(0);
+		for (const f of undo) f();
+	}
+
 	private setMsaa(samples: number): void {
 		const target = this.composer.inputBuffer;
 		const n = Math.min(samples, this.renderer.capabilities.maxSamples);
@@ -1767,7 +1783,7 @@ export class OfficeEngine {
 	}
 
 	/** Automated runs measure and compare, so they keep the reference look. */
-	private governor: QualityGovernor | null = navigator.webdriver ? null : new QualityGovernor();
+	private governor: QualityGovernor | null = navigator.webdriver ? null : new QualityGovernor(START_STEP);
 	private applyQuality(bits: number): void {
 		this.gi?.setDisabled(bits);
 		this.setMsaa(bits & 512 ? 0 : bits & 8192 ? 4 : 2);
@@ -1815,7 +1831,7 @@ export class OfficeEngine {
 		const rawDt = this.timer.getDelta();
 		// Loading and the first light pass are slow for other reasons.
 		if (this.governor && this.giWarmup === 0 && this.readyBy === null) {
-			const bits = this.governor.sample(rawDt * 1000);
+			const bits = this.governor.sample(rawDt * 1000, this.player.getSpeed() < 0.2);
 			if (bits !== null) this.applyQuality(bits);
 		}
 		const fullDt = Math.min(0.05, Math.max(0.001, rawDt));
@@ -2200,6 +2216,8 @@ export class OfficeEngine {
 		}
 		if (this.readyBy !== null && (!this.gi || this.gi.lit || performance.now() > this.readyBy)) {
 			this.readyBy = null;
+			if (this.governor) this.applyQuality(QUALITY_STEPS[this.governor.step]!);
+			this.drawEverythingOnce();
 			this.callbacks.onReady();
 		}
 		if (this.weaponPass) this.weaponPass.enabled = !this.overviewActive && this.weapons.inView;

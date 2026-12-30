@@ -12,11 +12,13 @@ export const QUALITY_STEPS = [
 	8192, // 4x multisampling
 	0, // the reference look: 2x multisampling and every effect
 	8, // no screen ambient occlusion: the traced light and the contact shadows stay
-	8 | 2, // no traced reflections
-	8 | 2 | 512, // no multisampling; the SMAA pass stays
-	8 | 2 | 512 | 1, // no contact shadows
+	8 | 512, // no multisampling; the SMAA pass stays
+	8 | 512 | 2, // no traced reflections
+	8 | 512 | 2 | 1, // no contact shadows
 ] as const;
 export const REFERENCE_STEP = 1;
+/** A game starts here: even frames come first, and more effects follow only where the machine has time for them. */
+export const START_STEP = 3;
 
 const WINDOW = 48;
 /** Frames ignored after a change: new buffers and shaders make them long. */
@@ -25,8 +27,9 @@ const SETTLE = 12;
 const GOOD_MS = 17.6;
 
 export class QualityGovernor {
-	step: number = REFERENCE_STEP;
 	private readonly times: number[] = [];
+	constructor(public step: number = REFERENCE_STEP) {}
+
 	private skip = SETTLE;
 	/** The shortest steady frame seen: the refresh interval of the display. */
 	private best = Infinity;
@@ -36,7 +39,7 @@ export class QualityGovernor {
 	private trial: { from: number; median: number } | null = null;
 
 	/** Call once per drawn frame with the real time since the last one. Returns the new bits when they change. */
-	sample(ms: number): number | null {
+	sample(ms: number, still = true): number | null {
 		// A long gap is a hidden tab or a loading step, not a slow frame.
 		if (ms > 250) {
 			this.times.length = 0;
@@ -67,7 +70,8 @@ export class QualityGovernor {
 		if (steady) {
 			this.trial = null;
 			this.calmMs += span;
-			if (this.step > 0 && this.calmMs >= this.upWaitMs) {
+			// A change of effects can cost one long frame. Nobody should feel that while they run.
+			if (still && this.step > 0 && this.calmMs >= this.upWaitMs) {
 				this.calmMs = 0;
 				this.trial = { from: this.step, median };
 				return this.go(this.step - 1);
