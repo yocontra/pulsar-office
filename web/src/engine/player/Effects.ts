@@ -21,7 +21,7 @@ interface Particle {
 interface Pool { mesh: THREE.InstancedMesh; items: Particle[]; next: number; live: number }
 interface Puff { alive: boolean; pos: THREE.Vector3; vel: THREE.Vector3; life: number; max: number; size: number; grow: number; alpha: number; seed: number; tint: THREE.Color }
 
-const MAX_PUFFS = 40;
+const MAX_PUFFS = 72;
 const DUST: Record<HitSurface, { color: number; chips: number; dust: number; dustColor?: number }> = {
 	carpet: { color: 0x1d3a2b, dustColor: 0x6f7d74, chips: 7, dust: 0.22 },
 	stone: { color: 0xb9b7b0, chips: 9, dust: 0.6 },
@@ -42,7 +42,7 @@ export class EffectPools {
 	private readonly puffs: Puff[] = [];
 	private readonly marks = new Marks();
 	private readonly puffMesh: THREE.InstancedMesh;
-	private readonly puffMat: THREE.ShaderMaterial;
+	private readonly puffMat: THREE.MeshStandardMaterial;
 	private readonly puffData: THREE.InstancedBufferAttribute;
 	private readonly disposables: Array<{ dispose(): void }> = [];
 	private readonly m = new THREE.Matrix4();
@@ -84,35 +84,38 @@ export class EffectPools {
 		for (let i = 0; i < 96; i++) this.pools.chip.mesh.setColorAt(i, this.color.setHex(0xffffff));
 
 		const quad = new THREE.PlaneGeometry(1, 1);
-		this.puffData = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PUFFS * 2), 2);
+		this.puffData = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PUFFS * 3), 3);
 		quad.setAttribute("aPuff", this.puffData);
-		this.puffMat = new THREE.ShaderMaterial({
-			transparent: true,
-			depthWrite: false,
-			vertexShader: /* glsl */ `
-				attribute vec2 aPuff;
-				varying vec2 vUv; varying vec2 vPuff; varying vec3 vTint;
-				void main() {
-					vUv = uv * 2.0 - 1.0; vPuff = aPuff; vTint = instanceColor;
-					float size = length(instanceMatrix[0].xyz);
-					vec4 mv = modelViewMatrix * vec4(instanceMatrix[3].xyz, 1.0);
-					mv.xy += position.xy * size;
-					gl_Position = projectionMatrix * mv;
-				}`,
-			fragmentShader: /* glsl */ `
-				varying vec2 vUv; varying vec2 vPuff; varying vec3 vTint;
-				float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-				float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-					return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
-				void main() {
-					float r = length(vUv);
-					if (r > 1.0) discard;
-					vec2 p = vUv * 1.7 + vPuff.y * 17.0;
-					float n = noise(p) * 0.6 + noise(p * 2.3) * 0.3 + noise(p * 5.1) * 0.1;
-					float body = smoothstep(1.0, 0.05, r + (n - 0.5) * 0.9);
-					gl_FragColor = vec4(vTint, body * vPuff.x);
-				}`,
-		});
+		// A standard material, so the light of the room falls on smoke as on anything else: grey in a dim room, black in the dark.
+		this.puffMat = new THREE.MeshStandardMaterial({ roughness: 1, transparent: true, depthWrite: false });
+		this.puffMat.onBeforeCompile = (sh) => {
+			sh.vertexShader = sh.vertexShader
+				.replace("#include <common>", "#include <common>\nattribute vec3 aPuff; varying vec2 vPuffUv; varying vec3 vPuff;")
+				.replace("#include <project_vertex>", `vPuffUv = uv * 2.0 - 1.0; vPuff = aPuff;
+					vec4 mvPosition = modelViewMatrix * vec4(instanceMatrix[3].xyz, 1.0);
+					mvPosition.xy += position.xy * length(instanceMatrix[0].xyz);
+					gl_Position = projectionMatrix * mvPosition;`);
+			sh.fragmentShader = sh.fragmentShader
+				.replace("#include <common>", `#include <common>
+					varying vec2 vPuffUv; varying vec3 vPuff;
+					float pHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+					float pNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+						return mix(mix(pHash(i), pHash(i + vec2(1, 0)), f.x), mix(pHash(i + vec2(0, 1)), pHash(i + vec2(1, 1)), f.x), f.y); }`)
+				.replace("#include <color_fragment>", `#include <color_fragment>
+					float pr = length(vPuffUv);
+					if (pr > 1.0) discard;
+					// Sheets that curl: noise that is bent by slower noise, and more so as the smoke ages.
+					float turn = vPuff.y * 6.28 + vPuff.z * 0.9;
+					vec2 pp = mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * vPuffUv * vec2(1.0, 1.7) + vPuff.y * 31.0;
+					vec2 bend = vec2(pNoise(pp * 1.1 + vPuff.z), pNoise(pp * 1.1 + 9.0 - vPuff.z)) - 0.5;
+					vec2 pq = pp * 1.5 + bend * (1.2 + 2.2 * vPuff.z);
+					float sheet = 1.0 - abs(2.0 * pNoise(pq * 1.6) - 1.0), wisp = 1.0 - abs(2.0 * pNoise(pq * 3.7 + 4.0) - 1.0);
+					float density = 0.2 + 1.25 * sheet * sheet * sheet + 0.7 * wisp * wisp * wisp * sheet;
+					diffuseColor.a = clamp(density * pow(max(0.0, 1.0 - pr * pr * (0.8 + 0.5 * pNoise(pp * 2.0))), 1.4) * vPuff.x, 0.0, 1.0);`)
+				.replace("#include <normal_fragment_begin>", `#include <normal_fragment_begin>
+					// Light goes through smoke, so the round shape only leans the light a little.
+					normal = normalize(vec3(vPuffUv * 0.6, 0.9));`);
+		};
 		this.puffMesh = new THREE.InstancedMesh(quad, this.puffMat, MAX_PUFFS);
 		this.puffMesh.frustumCulled = false;
 		this.puffMesh.visible = false;
@@ -252,12 +255,16 @@ export class EffectPools {
 			if (u >= 1) { p.alive = false; continue; }
 			p.vel.multiplyScalar(Math.exp(-3.2 * dt));
 			p.vel.y += 0.16 * dt;
+			// The air of the room is never still: a slow swirl that differs from place to place.
+			const swirl = p.pos.y * 5 + p.seed * 6.3 + p.life * 1.3;
+			p.vel.x += Math.sin(swirl) * 0.22 * dt;
+			p.vel.z += Math.cos(swirl * 0.8) * 0.22 * dt;
 			p.pos.addScaledVector(p.vel, dt);
 			const size = p.size + p.grow * (1 - Math.exp(-3 * u));
 			this.m.makeScale(size, size, size).setPosition(p.pos);
 			this.puffMesh.setMatrixAt(live, this.m);
 			this.puffMesh.setColorAt(live, p.tint);
-			this.puffData.setXY(live, p.alpha * Math.min(1, u * 14) * (1 - u) * (1 - u), p.seed);
+			this.puffData.setXYZ(live, p.alpha * Math.min(1, u * 14) * (1 - u) ** 1.6, p.seed, u);
 			live++;
 		}
 		this.puffMesh.visible = live > 0;

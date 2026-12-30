@@ -754,9 +754,10 @@ export class WeaponSystem {
 		const cone = (0.018 - 0.0155 * clamp(this.ads.x, 0, 1)) * (0.7 + this.spread), turn = r() * 6.283, off = Math.sqrt(r()) * cone;
 		this.shotDir.set(Math.cos(turn) * off, Math.sin(turn) * off, -1).normalize().applyQuaternion(this.camera.quaternion);
 		this.onShotRay?.(this.camera.position.clone(), this.shotDir.clone());
-		for (let i = 0; i < 3; i++) {
-			this.vc.copy(fwd).multiplyScalar(0.9 - i * 0.3).add(this.vd.set((r() - 0.5) * 0.12, 0.05, (r() - 0.5) * 0.12));
-			this.fx.puff(muzzle, this.vc, 0.03, 0.16 + i * 0.05, 0.5 + i * 0.14, 0.16, 0xd4d6d4);
+		// A thin jet that slows down and hangs as sheets, not a ball.
+		for (let i = 0; i < 6; i++) {
+			this.vc.copy(fwd).multiplyScalar(1.7 - i * 0.26).add(this.vd.set((r() - 0.5) * 0.2, 0.04 + r() * 0.08, (r() - 0.5) * 0.2));
+			this.fx.puff(muzzle, this.vc, 0.022 + i * 0.006, 0.12 + i * 0.05, 0.7 + i * 0.22 + r() * 0.3, 0.3 - i * 0.025, 0xc9cbca);
 		}
 	}
 
@@ -936,7 +937,7 @@ export class WeaponSystem {
 		this.wispTimer -= dt;
 		if (this.equipped === "gun" && this.barrelHeat > 0.12 && this.sinceShot > 0.12 && this.wispTimer <= 0) {
 			this.wispTimer = 0.055;
-			this.fx.puff(this.getMuzzleWorldPos(this.va), this.vb.set((Math.random() - 0.5) * 0.03, 0.22, (Math.random() - 0.5) * 0.03), 0.012, 0.06, 0.8, 0.13 * Math.min(1, this.barrelHeat), 0xdadcda);
+			this.fx.puff(this.getMuzzleWorldPos(this.va), this.vb.set((Math.random() - 0.5) * 0.03, 0.22, (Math.random() - 0.5) * 0.03), 0.01, 0.075, 1.1, 0.26 * Math.min(1, this.barrelHeat), 0xc9cbca);
 		}
 	}
 
