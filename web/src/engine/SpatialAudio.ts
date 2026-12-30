@@ -827,7 +827,7 @@ export class SpatialAudio {
 		if (speed < 0.25) return;
 		const v = Math.min(1.5, speed / 4), level = IMPACT_LEVEL[material];
 		this.playBuffer(`impact:${material}:${this.variant(material, IMPACT_VARIANTS)}`, pos, {
-			gain: level * v ** 1.2, ref: 1.6, max: 26, priority: 3, rate: 0.93 + Math.random() * 0.14, lowpassHz: 1800 + 3400 * speed,
+			gain: 0.4 * level * v ** 1.2, ref: 1.6, max: 26, priority: 3, rate: 0.93 + Math.random() * 0.14, lowpassHz: 1800 + 3400 * speed,
 		});
 	}
 
@@ -969,7 +969,7 @@ export class SpatialAudio {
 	/** Distinct weapon equip foley per weapon. */
 	playEquipWeapon(kind: WeaponKind): void {
 		this.foley?.setHeld(kind);
-		if (this.playSample([`equip-${kind}`], { gain: 0.56, wet: 0.14 })) return;
+		if (this.playSample([`equip-${kind}`], { gain: 0.14, wet: 0.14 })) return;
 		if (!this.ctx || !this.live) return;
 		const now = this.ctx.currentTime;
 		const osc = this.ctx.createOscillator();
@@ -986,53 +986,57 @@ export class SpatialAudio {
 
 	/** Multi-stage tactical sidearm reload sequence (mag drop -> insert -> slide rack). */
 	playReloadSound(): void {
-		this.playSample(["gun-reload"], { gain: 0.68, pitchJitter: 0.015, gainJitterDb: 0.5, wet: 0.18 });
+		this.playSample(["gun-reload"], { gain: 0.2, pitchJitter: 0.015, gainJitterDb: 0.5, wet: 0.18 });
 	}
 
 	/** Crisp empty-mag dry-fire click. */
 	playDryFire(): void {
-		this.playSample(["gun-dryfire"], { gain: 0.52, pitchJitter: 0.04, wet: 0.10 });
+		this.playSample(["gun-dryfire"], { gain: 0.24, pitchJitter: 0.04, wet: 0.10 });
 	}
 
 	/** Delayed brass shell casing bouncing on carpet/tile. */
 	playShellCasing(pos: Vec3): void {
-		this.playSample(["gun-casing-0", "gun-casing-1"], { pos, gain: 0.36, pitchJitter: 0.05, wet: 0.14, refDist: 1.5, maxDist: 14 });
+		this.playSample(["gun-casing-0", "gun-casing-1"], { pos, gain: 0.15, pitchJitter: 0.05, wet: 0.3, refDist: 1.5, maxDist: 14 });
 	}
 
 	/** Weighty carpet body-fall thud triggered by Ragdoll floor impacts. */
 	playBodyThud(pos: Vec3, impactSpeed = 3.0): void {
 		const norm = Math.max(0.28, Math.min(1.0, impactSpeed / 5.5));
-		this.playSample(["body-thud-0", "body-thud-1"], { pos, gain: 0.78 * norm, pitchJitter: 0.06, wet: 0.18, refDist: 2.2, maxDist: 24 });
+		this.playSample(["body-thud-0", "body-thud-1"], { pos, gain: 0.17 * norm, pitchJitter: 0.06, wet: 0.18, refDist: 2.2, maxDist: 24 });
 	}
 
 	/** Spinning swivel-chair bump/rattle when hitting a seated agent. */
 	playChairKick(pos: Vec3): void {
-		this.playSample(["chair-kick"], { pos, gain: 0.56, pitchJitter: 0.05, wet: 0.16, refDist: 1.8, maxDist: 18 });
+		this.playSample(["chair-kick"], { pos, gain: 0.06, pitchJitter: 0.05, wet: 0.16, refDist: 1.8, maxDist: 18 });
 	}
 
 	/** Subtle tactile hit confirmation / metallic headshot ding. */
 	playHeadshotConfirm(): void {
-		this.playSample(["headshot-ding"], { gain: 0.44, pitchJitter: 0.02, wet: 0.12 });
+		this.playSample(["headshot-ding"], { gain: 0.12, pitchJitter: 0.02, wet: 0.12 });
 	}
 
-	/** Multi-layer studio physical-modeling weapon SFX (falls back quietly if still decoding). */
+	/**
+	 * Weapon sounds. The shot is the loudest thing in the building and alone reaches the limiter; the bat and the saw stay
+	 * about 8 dB below it, where the limiter does not flatten them. The two compressors of the master chain add about 10 dB, so these gains look small. All of them excite the room that they are in.
+	 */
 	playWeaponSwing(kind: WeaponKind, heavy = false): void {
 		if (kind === "bat") {
 			this.playSample(["bat-swing-0", "bat-swing-1", "bat-swing-2"], {
-				gain: heavy ? 0.88 : 0.68,
+				gain: heavy ? 0.12 : 0.09,
 				rate: heavy ? 0.88 : 1.0,
-				wet: 0.16,
+				wet: 0.4,
 			});
 		} else if (kind === "saw") {
 			this.playSample(["saw-slash-0", "saw-slash-1", "saw-slash-2"], {
-				gain: 0.68,
-				wet: 0.16,
+				gain: 0.09,
+				wet: 0.4,
 			});
 		} else {
 			this.playSample(["gun-shot-0", "gun-shot-1", "gun-shot-2"], {
-				gain: 0.82,
+				gain: 1.5,
 				pitchJitter: 0.03,
-				wet: 0.24,
+				gainJitterDb: 0.5,
+				wet: 0.6,
 			});
 		}
 	}
@@ -1041,11 +1045,11 @@ export class SpatialAudio {
 	playWeaponHit(kind: WeaponKind, pos: Vec3, heavy = false, headshot = false): void {
 		if (kind === "bat") {
 			const pool = heavy ? ["bat-heavy"] : ["bat-hit-0", "bat-hit-1", "bat-hit-2"];
-			this.playSample(pool, { pos, gain: heavy ? 0.96 : 0.82, wet: 0.22, refDist: 2.4, maxDist: 30 });
+			this.playSample(pool, { pos, gain: heavy ? 0.05 : 0.07, gainJitterDb: 0.7, wet: 0.7, refDist: 2.4, maxDist: 30 });
 		} else if (kind === "saw") {
-			this.playSample(["saw-hit-0", "saw-hit-1"], { pos, gain: 0.82, wet: 0.18, refDist: 2.2, maxDist: 28 });
+			this.playSample(["saw-hit-0", "saw-hit-1"], { pos, gain: 0.062, gainJitterDb: 0.7, wet: 0.7, refDist: 2.2, maxDist: 28 });
 		} else {
-			this.playSample(["hit-confirm"], { gain: 0.48, wet: 0.06 });
+			this.playSample(["hit-confirm"], { gain: 0.14, wet: 0.4 });
 		}
 		if (headshot) this.playHeadshotConfirm();
 	}
