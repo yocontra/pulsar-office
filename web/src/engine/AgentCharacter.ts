@@ -11,6 +11,7 @@ import {
 	type FloorLayout,
 	type Vec3,
 } from "./FloorLayout.ts";
+import { classifyMaterial, enhanceCharacterMaterial, measureFaceFrame } from "./characters/CharacterMaterials.ts";
 import {
 	applyRagdollImpulse,
 	applyRagdollToSkeleton,
@@ -543,7 +544,7 @@ function seededHash(s: string): number {
 
 /**
  * Give every agent a unique executive look:
- *  - Cloned clothing materials (never mutates shared GLTF mats) tinted with one of 10 corporate suit palettes
+ *  - Cloned materials (never mutates shared GLTF mats) with skin, hair, eye and wool shading; the suit is dyed with one of 10 palettes
  *  - Subtle stature variation (height 0.96..1.04)
  *  - Deterministic brass/tortoise eyeglasses (~45% of agents) attached to Bip01 Head
  *  - Project-coded Lumon lanyard & white ID badge attached to Bip01 Spine2
@@ -558,6 +559,8 @@ function applyUniqueAppearance(
 ): void {
 	const suitTint = new THREE.Color(isSubagent ? 0x224a52 : SUIT_PALETTES[seed % SUIT_PALETTES.length]!);
 	const lanyardHex = isSubagent ? 0x5ce1e6 : LANYARD_COLORS[projectSeed % LANYARD_COLORS.length]!;
+
+	const face = measureFaceFrame(modelRoot);
 
 	modelRoot.traverse((obj) => {
 		if (!(obj as THREE.Mesh).isMesh) return;
@@ -578,20 +581,10 @@ function applyUniqueAppearance(
 			} else if (ml.includes("glasses")) {
 				std.transparent = true;
 				std.depthWrite = false;
-			} else if (
-				ml.includes("head") ||
-				ml.includes("skin") ||
-				ml.includes("face") ||
-				ml.includes("eye") ||
-				ml.includes("hair") ||
-				ml.includes("hand") ||
-				ml.includes("shoe") ||
-				ml.includes("scalp")
-			) {
-				// Keep Blender-authored skin/eye/hair/hand/shoe/scalp PBR values untouched
-			} else {
-				std.color.lerp(suitTint, isSubagent ? 0.52 : 0.36);
 			}
+			const kind = classifyMaterial(std.name);
+			if (kind === null) std.color.lerp(suitTint, isSubagent ? 0.52 : 0.36);
+			else if (kind !== "glasses" && kind !== "shoes") enhanceCharacterMaterial(std, kind, face, suitTint, isSubagent ? 0.9 : 0.72);
 			return std;
 		});
 		m.material = isArray ? clonedMats : clonedMats[0]!;
@@ -3103,7 +3096,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		for (const d of lodDisposables) d.dispose();
 	};
 
-	return {
+	const system: AgentCharacterSystem = {
 		group,
 		getActor: (id) => actors.get(id),
 		getAllPositions: () =>
@@ -3186,4 +3179,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		update,
 		dispose,
 	};
+	// Demo mode only: capture scripts step the clock and measure bones through this handle.
+	if (typeof location !== "undefined" && new URLSearchParams(location.search).has("demo")) {
+		(globalThis as Record<string, unknown>).__PULSAR_OFFICE_CHARACTERS__ = system;
+	}
+	return system;
 }
