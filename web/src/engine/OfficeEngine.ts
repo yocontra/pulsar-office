@@ -48,7 +48,7 @@ import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/Pro
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
 import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { FilmContrastEffect } from "./FilmContrastEffect.ts";
-import { TRIP_AFTER, breakerPosition, buildMainBreaker, type MainBreaker } from "./MainBreaker.ts";
+import { breakerPosition, buildMainBreaker, outageRemark, readOutages, TRIP_AFTER, writeOutages, type MainBreaker, type OutageRow } from "./MainBreaker.ts";
 import { QualityGovernor } from "./QualityGovernor.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
@@ -80,6 +80,7 @@ export interface EngineCallbacks {
 	onPowerEvent?: (kind: PowerEvent["type"]) => void;
 	/** The old wiring gave up: too many lamps were shot out. */
 	onBreakerTrip?: () => void;
+	onOutageLogged?: (row: OutageRow) => void;
 }
 
 export interface EngineStats {
@@ -155,6 +156,7 @@ export class OfficeEngine {
 	private smaaPass: EffectPass | null = null;
 	private emergencyLenses: THREE.InstancedMesh | null = null;
 	private emergencyMat: THREE.MeshStandardMaterial | null = null;
+	private emergencyIds: string[] = [];
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -1497,19 +1499,50 @@ export class OfficeEngine {
 		this.emergencyLenses?.removeFromParent();
 		this.emergencyLenses?.geometry.dispose();
 		const lamps = scene.boxes.filter((b) => b.lightId?.startsWith("emergency/"));
-		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0x5a0d0a, roughness: 0.35, emissive: 0xff1206, emissiveIntensity: 0 });
+		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0xcfd1cb, roughness: 0.4, emissive: 0xff1206, emissiveIntensity: 0 });
+		// The instance colour carries the charge of each lamp, so only its glow changes and not its white housing.
+		this.emergencyMat.onBeforeCompile = (shader) => {
+			shader.fragmentShader = shader.fragmentShader
+				.replace("#include <color_fragment>", "")
+				.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.r;");
+		};
 		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.emergencyMat, lamps.length);
+		this.emergencyIds = lamps.map((b) => b.lightId!);
 		const m = new THREE.Matrix4();
 		lamps.forEach(({ min, max }, i) => {
 			m.makeScale(max[0] - min[0], max[1] - min[1], max[2] - min[2]).setPosition((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
 			mesh.setMatrixAt(i, m);
+			mesh.setColorAt(i, new THREE.Color().setScalar(this.power?.isFlat(this.emergencyIds[i]!) ? 0 : 1));
 		});
 		mesh.name = "EmergencyLenses";
 		this.emergencyLenses = mesh;
 		this.arch?.group.add(mesh);
 	}
 
+	private dimEmergencyLens(id: string): void {
+		const i = this.emergencyIds.indexOf(id);
+		if (i < 0 || !this.emergencyLenses?.instanceColor) return;
+		this.emergencyLenses.setColorAt(i, new THREE.Color(0, 0, 0));
+		this.emergencyLenses.instanceColor.needsUpdate = true;
+	}
+
+	/** The mains are back: the length of the outage goes on the card beside the breaker. */
+	private logOutage(): void {
+		if (!this.power) return;
+		const rows = readOutages(), seconds = this.power.outage;
+		const record = rows.length > 0 && rows.every((r) => r.seconds > seconds);
+		const row = { no: (rows.at(-1)?.no ?? 0) + 1, seconds, remark: outageRemark(seconds, this.power.batteries, record) };
+		rows.push(row);
+		writeOutages(rows);
+		this.breaker?.setLog(rows);
+		this.callbacks.onOutageLogged?.(row);
+	}
+
 	private setSignPower(level: number): void {
+		if (level === 0 && this.emergencyLenses?.instanceColor) {
+			for (let i = 0; i < this.emergencyIds.length; i++) this.emergencyLenses.setColorAt(i, new THREE.Color(1, 1, 1));
+			this.emergencyLenses.instanceColor.needsUpdate = true;
+		}
 		if (this.emergencyMat) this.emergencyMat.emissiveIntensity = level > 0 ? 0 : 0.3;
 		(this.arch?.group.userData.setPowerLevel as ((level: number) => void) | undefined)?.(level);
 		// The traced light of each door sign goes out with the sign itself.
@@ -1521,7 +1554,10 @@ export class OfficeEngine {
 	private onPowerEvent(e: PowerEvent): void {
 		if (e.type === "tube-fail") this.audio.playLightFail(e);
 		else if (e.type === "relay") this.audio.playRelayClunk(e);
-		else if (e.type === "power-down") this.audio.playPowerDown();
+		else if (e.type === "battery-fail") {
+			this.audio.playRelayClunk(e);
+			this.dimEmergencyLens(e.lightId);
+		} else if (e.type === "power-down") this.audio.playPowerDown();
 		else this.audio.playPowerUp();
 		// Signs, beacons and picture lamps hang on the same mains.
 		if (e.type === "power-down" || e.type === "power-up") {
@@ -1614,11 +1650,16 @@ export class OfficeEngine {
 	}
 
 	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
+	isPowered(): boolean {
+		return this.power?.isPowered ?? true;
+	}
+
 	togglePower(): boolean | null {
 		if (!this.power) return null;
 		this.lampsShot = 0;
 		this.tripIn = null;
 		this.power.setPower(!this.power.isPowered, this.player.pos.x, this.player.pos.z);
+		if (this.power.isPowered) this.logOutage();
 		if (this.layout) this.audio.playRelayClunk(breakerPosition(this.layout));
 		return this.power.isPowered;
 	}

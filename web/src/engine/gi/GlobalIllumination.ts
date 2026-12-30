@@ -566,8 +566,26 @@ const LIGHT = /* glsl */ `
 			ivec2 giB = ivec2( ( h.box & 255 ) * 4, h.box >> 8 );
 			vec3 giS = texelFetch( uGiBoxes, giB + ivec2( 1, 0 ), 0 ).xyz - texelFetch( uGiBoxes, giB, 0 ).xyz;
 			float giKeep = step( 0.05, min( giS.x, giS.z ) );
-			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
-			giSpec = mix( giSpec, L, giKeep * giSharp * ( 1.0 - smoothstep( giLamp ? 0.35 : 0.06, giLamp ? 1.1 : 0.5, giCone ) ) ); // the lamps are filtered already; box edges are not
+			// The same holds for a battery lamp or a sign: small, bright and with hard edges.
+			if ( ! giLamp && min( giS.y, min( giS.x, giS.z ) ) < 0.1 && dot( giE, giE ) > 0.0 ) giKeep = 0.0;
+			vec3 giSurf = giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n );
+			// A blurred joint of wall and ceiling: the wall turns into the ceiling within the width of the cone, so no line is drawn.
+			if ( ! giLamp && giS.y > 2.0 ) {
+				float giRoof = texelFetch( uGiBoxes, giB + ivec2( 1, 0 ), 0 ).y; // a wall ends at its ceiling
+				float giTop = smoothstep( giRoof - 0.04 - giCone, giRoof - 0.04, hp.y );
+				if ( giTop > 0.0 ) {
+					vec3 cp = vec3( hp.x, giRoof - 0.1, hp.z );
+					giSurf = mix( giSurf, 0.75 * giIrradiance( cp, vec3( 0.0, - 1.0, 0.0 ), vec3( 0.0, - 1.0, 0.0 ) ), giTop );
+					giE = mix( giE, giCeilingGlow( hp, giCone ), giTop );
+				}
+			}
+			// With distance the shape of the scene blurs into the light that arrives there, and at last into the light of the room.
+			// Walls and ceiling take the same path; two different paths drew a seam across every glossy table.
+			vec3 giFar = 0.72 * giIrradiance( hp, - giR, - giR );
+			float giSoft = smoothstep( 0.06, 0.5, giCone );
+			vec3 L = mix( giSurf, giFar, giSoft ) * RECIPROCAL_PI + ( giLamp ? giE : giE * ( 1.0 - giSoft ) );
+			L = mix( L, giSpec, smoothstep( 0.55, 1.08, giCone ) );
+			giSpec = mix( giSpec, L, giKeep * giSharp );
 		}
 	}
 	radiance += giSpec;

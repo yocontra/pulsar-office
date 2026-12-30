@@ -110,12 +110,13 @@ export interface OfficeArchitecture {
 type SignTone = "alert" | "active" | "idle" | "vacant" | "brass" | "amber";
 
 const SIGN_PALETTE: Record<SignTone, { bg0: string; bg1: string; bg2: string; stroke: string; dot: string; text: string; sub: string }> = {
-	alert: { bg0: "#7a0a16", bg1: "#b81224", bg2: "#630812", stroke: "#ff5c6c", dot: "#ff2a3c", text: "#ffffff", sub: "#ffd2d6" },
-	active: { bg0: "#0d5936", bg1: "#168550", bg2: "#0a472a", stroke: "#5ef2b0", dot: "#36ff9f", text: "#f2fff8", sub: "#c2fce0" },
-	idle: { bg0: "#4c555c", bg1: "#647078", bg2: "#3f474d", stroke: "#b8c4cc", dot: "#d4dde3", text: "#f5f8fa", sub: "#d0dae0" },
-	vacant: { bg0: "#1e2326", bg1: "#282f33", bg2: "#171b1e", stroke: "#556066", dot: "#6b7880", text: "#b8c2c7", sub: "#859299" },
-	brass: { bg0: "#1d1a10", bg1: "#2d2614", bg2: "#16130b", stroke: "#d4af62", dot: "#e5c372", text: "#fdf4dc", sub: "#d8bf84" },
-	amber: { bg0: "#2f1206", bg1: "#4a1b08", bg2: "#210c04", stroke: "#ff9248", dot: "#ff7b3b", text: "#ffece0", sub: "#f5b084" },
+	// One sign system: the same plate everywhere, and only the dot tells the state. A person who waits gets a red plate.
+	alert: { bg0: "#6b0f17", bg1: "#741119", bg2: "#640d14", stroke: "#a8545a", dot: "#ff3b48", text: "#fbf3ea", sub: "#e6c3bf" },
+	active: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#6f8d80", dot: "#4fe39a", text: "#f3f1e6", sub: "#b9c9bf" },
+	idle: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#6f8d80", dot: "#e9e4d2", text: "#f3f1e6", sub: "#b9c9bf" },
+	vacant: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#5b7268", dot: "#5b7268", text: "#d5d8cc", sub: "#94a69b" },
+	brass: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#a58f5c", dot: "#d9c07a", text: "#f3f1e6", sub: "#b9c9bf" },
+	amber: { bg0: "#16302a", bg1: "#18342d", bg2: "#142c26", stroke: "#6f8d80", dot: "#e8a15c", text: "#f3f1e6", sub: "#b9c9bf" },
 };
 
 function roomSignTone(agentCount: number, busyCount: number, alertCount: number): SignTone {
@@ -2464,7 +2465,7 @@ export function buildArchitecture(
 		const beaconBulb = new THREE.MeshStandardMaterial({
 			color: hasAlert ? 0xff1e32 : busyCount > 0 ? 0x2c9c78 : 0x4b585e,
 			emissive: hasAlert ? 0xff1e32 : busyCount > 0 ? 0x166a50 : 0x22292d,
-			emissiveIntensity: hasAlert ? 3.0 : busyCount > 0 ? 0.5 : 0.15,
+			emissiveIntensity: hasAlert ? 1.4 : busyCount > 0 ? 0.5 : 0.15,
 			roughness: 0.12,
 		});
 

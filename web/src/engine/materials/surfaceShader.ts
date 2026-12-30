@@ -93,7 +93,7 @@ const BODY: Record<Exclude<SurfaceKind, "carpetTile" | "perforated">, string> = 
 	vec3 mac = texture2D(uSfMacro, vSfUv * 0.31 + h * 3.0).rgb;
 	vec3 tone = vec3(t.b / uSfMean.x) * (1.0 + (h.y - 0.5) * 0.09 + (mac.r - 0.5) * 0.06);
 	tone *= mix(vec3(1.0), vec3(1.0, 0.975, 0.92), h3 * h3);
-	float wet = step(0.91, h3) * mac.b * smoothstep(0.62, 0.2, length(f - h));
+	float wet = step(0.994, h3) * mac.b * smoothstep(0.62, 0.2, length(f - h));
 	tone *= mix(vec3(1.0), vec3(0.74, 0.58, 0.36), min(wet * 1.2, 0.75));
 	vec2 e2 = min(f, 1.0 - f) * 0.6;
 	float e = min(e2.x, e2.y) - 0.012;
@@ -261,14 +261,14 @@ const BODY: Record<Exclude<SurfaceKind, "carpetTile" | "perforated">, string> = 
 	float seed = sfHash(floor(p * 0.8 + 0.5) + 2.0);
 	vec3 mac = texture2D(uSfMacro, p * 0.6 + seed).rgb;
 	float ndv = abs(V.y);
-	float tubes = 1.0 + 0.34 * cos(6.2831853 * vSfUv.y * 4.0 + 3.14159);
+	float tubes = 1.0 + 0.22 * cos(6.2831853 * vSfUv.y * 4.0 + 3.14159);
 	vec2 e = min(vSfUv, 1.0 - vSfUv);
 	float ends = mix(0.72, 1.0, smoothstep(0.0, 0.11, e.x)) * mix(0.80, 1.0, smoothstep(0.0, 0.07, e.y));
 	float cutoff = mix(0.70, 1.04, smoothstep(0.08, 0.62, ndv));
 	float lens = 1.0 + vis * (0.42 * dot(facet, V.xz) - 0.24 * (1.0 - ridge));
 	float dust = 1.0 - 0.10 * mac.b * smoothstep(0.35, 0.0, min(e.x, e.y)) - 0.05 * mac.g;
-	// The camera sees the lens at less than its true luminance, so the tubes behind the acrylic do not clip to flat white.
-	sfEmit = 0.36 * tubes * ends * cutoff * lens * dust * (0.97 + 0.06 * seed);
+	// Close to clipping, as on a photograph that is exposed for the walls; the tubes behind the acrylic stay just visible.
+	sfEmit = 0.62 * tubes * ends * cutoff * lens * dust * (0.97 + 0.06 * seed);
 	diffuseColor.rgb *= dust;
 	sfNormal = vec3(facet.x * 0.35 * vis, -1.0, facet.y * 0.35 * vis);
 	sfRough = roughness;

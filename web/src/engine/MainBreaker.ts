@@ -10,9 +10,50 @@ export function breakerPosition(layout: Pick<FloorLayout, "corridor">): { x: num
 	return { x: layout.corridor.maxX, y: 1.42, z: layout.corridor.minZ + 1.8 };
 }
 
+export interface OutageRow {
+	no: number;
+	/** Seconds of darkness. */
+	seconds: number;
+	remark: string;
+}
+
+/** What the company writes about an outage of this length. */
+export function outageRemark(seconds: number, batteriesLeft: number, record: boolean): string {
+	if (batteriesLeft === 0) return "Every lamp was lost. Noted.";
+	if (record) return "A record. Do not be proud.";
+	if (seconds < 45) return "Prompt.";
+	return "Adequate.";
+}
+
+const LOG_KEY = "pulsar-office:outages";
+const LOG_ROWS = 7;
+
+export function readOutages(): OutageRow[] {
+	try {
+		const rows: unknown = JSON.parse(localStorage.getItem(LOG_KEY) ?? "[]");
+		return Array.isArray(rows)
+			? rows.filter((r): r is OutageRow => typeof r?.no === "number" && typeof r?.seconds === "number" && typeof r?.remark === "string").slice(-LOG_ROWS)
+			: [];
+	} catch {
+		return [];
+	}
+}
+
+export function writeOutages(rows: readonly OutageRow[]): void {
+	try {
+		localStorage.setItem(LOG_KEY, JSON.stringify(rows.slice(-LOG_ROWS)));
+	} catch {
+		// Private browsing: the card lasts for this visit only.
+	}
+}
+
+export const outageTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
 export interface MainBreaker {
 	group: THREE.Group;
 	update(dt: number, on: boolean): void;
+	/** Writes the outages on the card beside the cabinet, newest last. */
+	setLog(rows: readonly OutageRow[]): void;
 	dispose(): void;
 }
 
@@ -97,11 +138,56 @@ export function buildMainBreaker(layout: FloorLayout, maxAniso: number): MainBre
 	bar.rotateZ(Math.PI / 2);
 	add(bar, grip, 0, 0, 0.122, lever);
 
+	// The outage log: a card in a steel holder. It keeps what the player did.
+	const logCanvas = document.createElement("canvas");
+	logCanvas.width = 768;
+	logCanvas.height = 1024;
+	const logMap = new THREE.CanvasTexture(logCanvas);
+	logMap.colorSpace = THREE.SRGBColorSpace;
+	logMap.anisotropy = maxAniso;
+	const logMat = new THREE.MeshStandardMaterial({ map: logMap, roughness: 0.82 });
+	add(chamferBox(0.228, 0.3, 0.006, 0.002), bare, 0.42, 0.06, 0.003);
+	add(new THREE.PlaneGeometry(0.21, 0.28), logMat, 0.42, 0.057, 0.0068);
+	add(chamferBox(0.1, 0.022, 0.012, 0.003), bare, 0.42, 0.2, 0.01);
+	const setLog = (rows: readonly OutageRow[]) => {
+		const g = logCanvas.getContext("2d")!;
+		g.fillStyle = "#efe9d6";
+		g.fillRect(0, 0, 768, 1024);
+		g.fillStyle = "#23302b";
+		g.textAlign = "left";
+		g.font = '700 58px "Helvetica Neue", Arial, sans-serif';
+		g.fillText("OUTAGE LOG", 48, 128);
+		g.font = '500 27px "Helvetica Neue", Arial, sans-serif';
+		g.fillText("No.", 48, 208);
+		g.fillText("Dark for", 140, 208);
+		g.fillText("Remark", 290, 208);
+		g.strokeStyle = "#7f8f86";
+		g.lineWidth = 2;
+		for (let i = 0; i <= LOG_ROWS; i++) {
+			g.beginPath();
+			g.moveTo(40, 226 + i * 96);
+			g.lineTo(728, 226 + i * 96);
+			g.stroke();
+		}
+		g.fillText("Outages are not to be enjoyed.", 48, 966);
+		g.fillStyle = "#1d2f63";
+		g.font = '500 34px "Bradley Hand", "Segoe Print", "Comic Sans MS", cursive';
+		rows.slice(-LOG_ROWS).forEach((r, i) => {
+			const y = 290 + i * 96;
+			g.fillText(String(r.no), 52, y);
+			g.fillText(outageTime(r.seconds), 146, y - 3);
+			g.fillText(r.remark, 290, y + 2, 436);
+		});
+		logMap.needsUpdate = true;
+	};
+	setLog(readOutages());
+
 	const UP = -0.95, DOWN = 0.95;
 	let angle = UP, speed = 0;
 	lever.rotation.x = angle;
 	return {
 		group,
+		setLog,
 		update(dt, on) {
 			// A spring toggles the contacts: slow to leave, fast through the middle, a hard stop.
 			const goal = on ? UP : DOWN;
@@ -123,7 +209,7 @@ export function buildMainBreaker(layout: FloorLayout, maxAniso: number): MainBre
 		},
 		dispose() {
 			group.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
-			for (const m of [steel, bare, dark, grip, green, red, plateMat, plateMap]) m.dispose();
+			for (const m of [steel, bare, dark, grip, green, red, plateMat, plateMap, logMat, logMap]) m.dispose();
 			group.removeFromParent();
 		},
 	};

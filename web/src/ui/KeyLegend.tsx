@@ -37,7 +37,7 @@ const GROUPS: Array<{ title: string; keys: Array<[string[], string]> }> = [
 	{
 		title: "Building",
 		keys: [
-			[["B"], "Main breaker"],
+			[["B"], "Cut the power"],
 			[["O"], "Overview"],
 			[["U"], "Hide interface"],
 			[["H"], "These controls"],

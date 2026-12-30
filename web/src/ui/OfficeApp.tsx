@@ -11,6 +11,7 @@ import type {
 } from "../../../src/shared/types.ts";
 import { isFiringPhrase, parseVoiceCommand, type WeaponKind } from "../../../src/shared/firing.ts";
 import { OfficeEngine, type EngineStats } from "../engine/OfficeEngine.ts";
+import { outageTime } from "../engine/MainBreaker.ts";
 import type { FocusTarget } from "../engine/PlayerController.ts";
 import { VoiceController, type NeuralTtsStatus } from "../engine/VoiceController.ts";
 import { isHumanVerified, onVerifiedChange } from "../net/human-auth.ts";
@@ -384,9 +385,14 @@ export function OfficeApp() {
 
 	const togglePower = useCallback(() => {
 		const on = engineRef.current?.togglePower();
-		if (on === null || on === undefined) return;
-		flashToast(on ? "Main breaker closed. Power restored" : "Main breaker open. Emergency lighting");
-	}, []);
+		if (on === false) flashToast("Main breaker open. The batteries will not last");
+	}, [flashToast]);
+
+	/** The remote switch only opens the breaker. Somebody has to walk to the lever to close it. */
+	const cutPower = useCallback(() => {
+		if (engineRef.current?.isPowered() === false) flashToast("The lever is at the far end of the corridor. Follow the last lamp");
+		else togglePower();
+	}, [flashToast, togglePower]);
 
 	const toggleOverview = useCallback(() => {
 		const next = !engineRef.current?.isOverviewMode();
@@ -525,6 +531,7 @@ export function OfficeApp() {
 			},
 			onFocusChange: (t) => setFocus(t),
 			onBreakerTrip: () => flashToast("The main breaker has tripped. Raise the lever at the far end of the corridor"),
+			onOutageLogged: (row) => flashToast(`Power restored. Dark for ${outageTime(row.seconds)}. ${row.remark}`),
 			onRoomChange: (label, hasAlert, rId) => {
 				setRoomLabel(label);
 				setRoomHasAlert(hasAlert);
@@ -1032,7 +1039,7 @@ export function OfficeApp() {
 			}
 			if (e.code === "KeyB") {
 				e.preventDefault();
-				togglePower();
+				cutPower();
 				return;
 			}
 			if (e.code === "KeyU") {
@@ -1432,7 +1439,7 @@ export function OfficeApp() {
 					onJumpSpecial={(where) => {
 						if (where === "webui") openManagerConsole();
 	else if (where === "overview") toggleOverview();
-						else if (where === "breaker") togglePower();
+						else if (where === "breaker") cutPower();
 						else if (where === "map") setMapOpen(true);
 						else if (where === "intercom") setIntercomOpen(true);
 						else if (where === "controls") hud.toggleLegend();

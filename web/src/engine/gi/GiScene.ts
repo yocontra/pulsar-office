@@ -157,7 +157,8 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 	for (const r of layout.rooms) {
 		const s = r.door.signPos;
 		box(s.x - 0.3, s.y - 0.13, s.z - 0.02, s.x + 0.3, s.y + 0.13, s.z + 0.02, [0.1, 0.1, 0.1], {
-			emit: r.hasAlert ? [2.4, 0.08, 0.1] : [0.1, 0.8, 0.35],
+			// A sign is readable; it does not light the corridor.
+			emit: r.hasAlert ? [0.3, 0.02, 0.02] : [0.03, 0.2, 0.09],
 			lightId: `sign/${r.id}`,
 			facing: "zz",
 		});

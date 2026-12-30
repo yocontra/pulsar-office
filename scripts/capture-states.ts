@@ -45,6 +45,13 @@ try {
 	const far = await page.evaluate(() => { const c = (window as any).__ENGINE.layout.corridor; return [c.maxX, c.minZ + 1.8]; });
 	const face = async () => { await cam([far[0] - 1.05, 1.68, far[1] + 0.35], [far[0], 1.42, far[1]]); await pump(8); };
 	await cam([-0.4, 1.68, far[1] + 9], [0.3, 1.4, far[1]]); await pump(300); await shot("breaker-far");
+	// The remote key may cut the power, but never restore it.
+	await page.keyboard.press("KeyB"); await pump(5);
+	if (await powered()) errors.push("the B key restored the power");
+	// Two minutes later the batteries are flat, and only the lamp above the lever still burns.
+	await page.evaluate(() => { const p = (window as any).__ENGINE.power; for (let i = 0; i < 1250; i++) p.update(0.1, 0, 0); });
+	if ((await page.evaluate(() => (window as any).__ENGINE.power.batteries)) !== 0) errors.push("the batteries did not run down");
+	await cam([-0.4, 1.68, far[1] + 9], [0.3, 1.4, far[1]]); await pump(420); await shot("breaker-last-lamp");
 	await face(); await pump(60); await face(); await shot("breaker-off");
 	await page.keyboard.press("KeyE"); await pump(200);
 	if (!(await powered())) errors.push("the lever did not restore the power");
