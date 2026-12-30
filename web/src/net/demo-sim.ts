@@ -411,11 +411,11 @@ const TRANSCRIPT_SNIPPETS: Record<string, string[]> = {
 };
 
 const DEMO_CHAT: Array<[string, string, string, "urgent" | "normal" | "fyi"]> = [
-	["demo-mark", "demo-helly", "CSP patch looks tight — check worker-src blob: for Draco.", "normal"],
-	["demo-irving", "demo-mark", "Static cache p99 dropped to 0.84ms after refactor.", "fyi"],
-	["demo-dylan", "demo-casey", "Captured gameplay preview — looping on CRT now.", "normal"],
-	["demo-burt", "demo-cobel", "Crimson door beacon bounce calibrated for white plaster.", "fyi"],
-	["demo-helly", "demo-mark", "Ready to merge as soon as operator signs off.", "urgent"],
+	["demo-mark", "demo-helly", "Your security patch looks good to me. Can you check the worker rule once more?", "normal"],
+	["demo-irving", "demo-mark", "The cache is a lot faster since your change. Under a millisecond now.", "fyi"],
+	["demo-dylan", "demo-casey", "I recorded that preview. It's playing on my screen if you want to see it.", "normal"],
+	["demo-burt", "demo-cobel", "I fixed the red light by the door. It looks right on the white walls now.", "fyi"],
+	["demo-helly", "demo-mark", "Mine is ready to merge. We're only waiting for the sign-off.", "urgent"],
 ];
 
 export class DemoSimulator {
@@ -652,9 +652,9 @@ export class DemoSimulator {
 		const prev = this.meeting.messages[this.meeting.messages.length - 1];
 		const line = prev
 			? prev.speakerId === "operator"
-				? `Got it, manager. On "${prev.body.slice(0, 48)}", I'm updating ${speaker.branch ?? "main"} now.`
-				: `Building on ${prev.speakerName}'s point — ${speaker.workBoard?.summary ?? speaker.activity ?? "my checks are clean"}.`
-			: `${speaker.workBoard?.summary ?? speaker.activity ?? "Ready to sync"}. What do you think team?`;
+				? this.vary(["Okay, that makes sense. I'll change it on my side.", "Sure. I can have that done today.", "Good point. I'll look at it right after this."])
+				: this.vary(["Right. Mine is close, too. I'm just checking the last few things.", `I agree with ${prev.speakerName}. And I don't think it needs much more.`, "Nothing is blocking me. I should be done this afternoon.", "I'd like one more pair of eyes on mine before it goes out."])
+			: this.vary(["Okay, let's keep this short. Who wants to go first?", "Thanks for coming, everyone. Where are we?"]);
 		this.meeting.messages.push({
 			id: `dmtg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
 			speakerId: speaker.id,
@@ -700,6 +700,11 @@ export class DemoSimulator {
 		for (const fn of this.listeners) fn(s);
 	}
 
+	private said = 0;
+	private vary(lines: readonly string[]): string {
+		return lines[this.said++ % lines.length]!;
+	}
+
 	sendMessage(agentId: string, body: string): string {
 		const agent = this.agents.find((a) => a.id === agentId);
 		if (!agent) return "Agent not found.";
@@ -714,12 +719,12 @@ export class DemoSimulator {
 			agent.needsYou = null;
 			agent.status = "busy";
 			agent.activity = `Proceeding on operator reply: ${body.slice(0, 40)}`;
-			reply = `Understood, manager. I've logged your decision and resumed work on ${agent.branch ?? agent.project}.`;
+			reply = this.vary(["Okay, thanks. That's all I needed. I'll carry on.", "Great, that helps. Back to it, then.", "Got it. I'll finish this now and let you know."]);
 		} else {
 			agent.status = "busy";
 			reply = wasIdle
-				? `Got it! Grabbing my folder and sprinting right back to my desk on "${body.slice(0, 50)}".`
-				: `Copy that. Working on "${body.slice(0, 60)}" right now in ${agent.project}.`;
+				? this.vary(["Sure, I can do that. Let me get back to my desk.", "Oh, good, something to do. I'll start right away.", "Okay. Give me a minute to sit down, and I'll get going."])
+				: this.vary(["Sure. I'll do that next.", "Okay, I'm on it.", "Yeah, no problem. I'll come find you when it's done."]);
 		}
 		lines.push(`← ${agent.name}: ${reply}`);
 		this.transcripts.set(agentId, lines);
@@ -746,8 +751,8 @@ export class DemoSimulator {
 		if (!agent) return "Agent not found.";
 		const lines = this.transcripts.get(agentId) ?? [];
 		const reply = approved
-			? `Approval received. Applying change in ${agent.project} now.`
-			: `Understood. Reverting the proposed change and awaiting new instructions.`;
+			? this.vary(["Thank you. I'll put it in now.", "Great, thanks. It won't take long.", "Okay, good. Going ahead with it."])
+			: this.vary(["Okay, fair enough. I'll take it back out.", "All right. I'll undo it. What would you like instead?", "No problem. I'll leave it the way it was."]);
 		lines.push(approved ? "✓ [Operator] APPROVED" : "✕ [Operator] DENIED");
 		lines.push(`← ${agent.name}: ${reply}`);
 		agent.needsYou = null;

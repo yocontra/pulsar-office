@@ -1,4 +1,4 @@
-import { speechChunks } from "./speech.ts";
+import { speechChunks, toSpeech } from "./speech.ts";
 import type { Vec3 } from "./FloorLayout.ts";
 import type { SpatialAudio } from "./SpatialAudio.ts";
 import { mapVoiceToKokoro } from "../../../src/shared/voices.ts";
@@ -601,19 +601,20 @@ export class VoiceController {
 	private async synthItem(
 		item: { text: string; voiceId: string; rate?: number },
 	): Promise<{ kind: "pcm"; pcm: Float32Array; sampleRate: number } | { kind: "bytes"; bytes: ArrayBuffer } | null> {
+		const words = toSpeech(item.text); // the subtitle keeps the written form
 		// 1. Prefer explicitly configured cloud neural TTS (Cartesia / ElevenLabs / OpenAI)
 		if (this.useServerCloudTts && this.ttsAvailable) {
-			const bytes = await this.fetchTts(item.text, item.voiceId, item.rate);
+			const bytes = await this.fetchTts(words, item.voiceId, item.rate);
 			if (bytes && bytes.byteLength > 100) return { kind: "bytes", bytes };
 		}
 		// 2. Primary zero-config natural neural TTS: Kokoro-82M WebGPU/WASM in-browser!
 		if (this.kokoroState.state === "ready") {
-			const neural = await this.generateKokoroPcm(item.text, item.voiceId, item.rate ?? 1.0);
+			const neural = await this.generateKokoroPcm(words, item.voiceId, item.rate ?? 1.0);
 			if (neural) return { kind: "pcm", pcm: neural.pcm, sampleRate: neural.sampleRate };
 		}
 		// 3. Fallback while Kokoro downloads or if unavailable
 		if (this.ttsAvailable) {
-			const bytes = await this.fetchTts(item.text, item.voiceId, item.rate);
+			const bytes = await this.fetchTts(words, item.voiceId, item.rate);
 			if (bytes && bytes.byteLength > 100) return { kind: "bytes", bytes };
 		}
 		return null;

@@ -1981,7 +1981,7 @@ export class OfficeEngine {
 				} else {
 					this.coffeeBanterTimer -= dt;
 					if (this.coffeeBanterTimer <= 0) {
-						this.coffeeBanterTimer = 9 + Math.random() * 5;
+						this.coffeeBanterTimer = 22 + Math.random() * 25;
 						if (nearCoffee) {
 							const social = this.characters?.getCoffeeSocialAgents() ?? [];
 							if (social.length >= 2) {
