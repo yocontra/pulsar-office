@@ -233,7 +233,7 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 		// The atlas paints an open eye socket where a lowered lid lies. The lid gets the skin from below the eye.
 		float lid = uAmount * ( 1.0 - smoothstep( 0.13, 0.20, length( ( fp.xy - vec2( 0.5, 0.0 ) ) * vec2( 0.46, 1.0 ) ) ) );
 		float dark = 1.0 - smoothstep( 0.5, 0.92, chLum( diffuseColor.rgb ) / max( chLum( under.rgb ), 0.01 ) );
-		diffuseColor.rgb = mix( diffuseColor.rgb, under.rgb * vec3( 0.88, 0.76, 0.72 ), lid * dark * 0.92 );
+		diffuseColor.rgb = mix( diffuseColor.rgb, under.rgb * vec3( 0.92, 0.80, 0.76 ), lid * dark );
 		chLid = lid;
 	}
 	chHairColor = diffuseColor.rgb;
@@ -295,6 +295,15 @@ void RE_Direct_Skin( ${RE_ARGS} ) {
 	if ( chSkin < 0.99 ) {
 		${hairCeiling("( 1.0 - chSkin ) * 0.55")}
 	}
+	{
+		// Oil on nose, forehead and lower lip mirrors the lit ceiling as a broad soft highlight; dry cheeks hardly do.
+		vec3 up = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
+		float c = saturate( dot( reflect( - geometryViewDir, geometryNormal ), up ) );
+		float oil = 1.0 - smoothstep( 0.38, 0.66, material.roughness );
+		float fr = 0.028 + 0.972 * pow( 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ), 5.0 );
+		vec3 lamp = ( irradiance + iblIrradiance * PI ) * RECIPROCAL_PI;
+		reflectedLight.indirectSpecular += lamp * fr * chSkin * mix( 0.5, 2.6, oil ) * pow( c, mix( 4.0, 14.0, oil ) );
+	}
 #endif
 `,
 	},
@@ -339,6 +348,7 @@ ${HAIR_PARS}void RE_Direct_Hair( ${RE_ARGS} ) {
 		pars: /* glsl */ `
 float chCornea = 0.0;
 float chLidShade = 1.0;
+uniform float uLid;
 varying vec3 vEyeWorld;
 `,
 		albedo: /* glsl */ `
@@ -346,10 +356,12 @@ varying vec3 vEyeWorld;
 	float rim = length( eye.xy );
 	chCornea = 1.0 - smoothstep( 0.44, 0.56, rim );
 	// The lids and lashes shade the ball: most from above, then toward both corners.
-	chLidShade = ( 1.0 - 0.62 * smoothstep( 0.05, 0.55, eye.y ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	// The edge moves with gaze and blink. Right below it lies the dark line of lashes and wet lid.
+	float below = uLid - 0.12 * eye.x * eye.x - eye.y;
+	chLidShade = ( 1.0 - 0.58 * exp( - max( below, 0.0 ) / 0.20 ) ) * ( 1.0 - 0.72 * exp( - pow2( max( below, 0.0 ) / 0.085 ) ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
 	// The painted ball turns brown behind the visible part; a side glance must still show white.
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
-	vec3 sclera = vec3( 0.80, 0.755, 0.72 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
+	vec3 sclera = vec3( 0.66, 0.61, 0.575 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
 	diffuseColor.rgb *= mix( sclera, mix( vec3( 1.0, 0.94, 0.88 ), vec3( 0.35 ), 1.0 - smoothstep( 0.14, 0.22, rim ) ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 `,
@@ -362,7 +374,7 @@ varying vec3 vEyeWorld;
 	iblIrradiance *= pow( vec3( chLidShade ), vec3( 0.85, 1.0, 1.05 ) );
 #endif
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
-	radiance *= mix( chLidShade, 1.0, mix( 0.35, 0.8, chCornea ) );
+	radiance *= mix( chLidShade, 1.0, 0.25 ) * mix( 0.45, 1.0, chCornea );
 #endif
 `,
 		finish: /* glsl */ `
@@ -569,12 +581,14 @@ export function enhanceCharacterMaterial(
 		uDetailScale: { value: kind === "fabric" ? 95 : isHead ? 26 : 20 },
 		uTint: { value: kind === "hair" || isHead ? face!.hairColor.clone() : kind === "skin" ? new THREE.Color(0, 0, 0) : tint.clone() },
 		uHairGain: { value: face?.hairGain ?? 1 },
+		uLid: { value: 0.45 },
 		uAmount: { value: kind === "fabric" ? tintAmount : isHead ? 1 : 0 },
 		uFace: { value: face?.matrix ?? IDENTITY },
 		uForward: { value: face?.forward ?? FORWARD },
 		uCrown: { value: face?.crown ?? FORWARD },
 		uHairLum: { value: isHead ? face!.hairLum : 0 },
 	};
+	if (kind === "eyes") mat.userData.uLid = uniforms.uLid;
 	const previous = mat.onBeforeCompile;
 	const previousKey = Object.prototype.hasOwnProperty.call(mat, "customProgramCacheKey") ? mat.customProgramCacheKey.call(mat) : previous.toString();
 	mat.onBeforeCompile = (shader, renderer) => {

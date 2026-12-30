@@ -50,6 +50,8 @@ export class FaceRig {
 	blink = 0;
 	yaw = 0;
 	pitch = 0;
+	/** Height of the upper lid edge on the ball (1 = ball radius), read by the eye shader for the shadow of the lid. */
+	private lid: { value: number } | null = null;
 
 	private readonly axisX = new THREE.Vector3();
 	private readonly axisY = new THREE.Vector3();
@@ -92,6 +94,7 @@ export class FaceRig {
 		this.axisZ.set(0, 0, 1).applyQuaternion(inv);
 		this.eyeLocal.copy(l.restPos).add(r.restPos).multiplyScalar(0.5);
 		this.unit = l.restPos.distanceTo(r.restPos);
+		modelRoot.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m?.userData?.uLid) this.lid = m.userData.uLid; });
 		this.eyes.push(
 			{ eye: l, top: get("leyeblinktop"), bottom: get("leyeblinkbottom"), side: 1 },
 			{ eye: r, top: get("reyeblinktop"), bottom: get("reyeblinkbottom"), side: -1 },
@@ -191,7 +194,9 @@ export class FaceRig {
 			eye.bone.quaternion.copy(q).multiply(q2.setFromAxisAngle(this.axisX, this.pitch)).multiply(eye.restQuat);
 			// The upper lid rides on the cornea: it follows the gaze down almost fully.
 			const open = this.pitch * (this.pitch > 0 ? 0.72 : 0.5) + 0.045 - wide;
-			if (top) this.swing(top, eye.restPos, open + (LID_TOP_CLOSE - open) * this.blink);
+			const shut = open + (LID_TOP_CLOSE - open) * this.blink;
+			if (top) this.swing(top, eye.restPos, shut);
+			if (this.lid) this.lid.value = Math.sin(Math.max(-1, Math.min(1.4, 0.5 - shut + this.pitch)));
 			if (bottom) this.swing(bottom, eye.restPos, this.pitch * 0.22 + LID_BOTTOM_CLOSE * this.blink);
 		}
 

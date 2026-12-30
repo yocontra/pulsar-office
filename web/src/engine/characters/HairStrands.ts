@@ -13,7 +13,7 @@ export interface HairStrands {
 }
 
 const EDGE_CARDS = 620;
-const LOOSE_CARDS = 420;
+const LOOSE_CARDS = 340;
 const SEGMENTS = 4;
 const COLUMNS = 8;
 
@@ -38,11 +38,11 @@ export function strandMap(): THREE.DataTexture {
 			const end = h * (0.55 + rnd() * 0.43);
 			const tone = 185 + rnd() * 70;
 			// One hair covers less than a pixel: the coverage says how much.
-			const solid = 0.45 + rnd() * 0.4;
+			const solid = 0.8 + rnd() * 0.2;
 			for (let y = 0; y < end; y++) {
 				const t = y / h;
 				const x = root + lean * t * t + wave * Math.sin(t * 5 + k);
-				const half = 1.25 * (1 - 0.8 * (y / end) ** 2);
+				const half = 0.85 * (1 - 0.8 * (y / end) ** 2);
 				for (let px = Math.floor(x - 3); px <= Math.ceil(x + 3); px++) {
 					if (px < 1 || px >= cell - 1) continue;
 					const a = solid * Math.max(0, Math.min(1, half + 0.5 - Math.abs(px - x)));
@@ -258,7 +258,7 @@ function build(head: THREE.SkinnedMesh, others: THREE.SkinnedMesh[], face: FaceF
 			side.crossVectors(n, dir);
 			dir.addScaledVector(side, (rnd() - 0.5) * 0.8);
 			dir.addScaledVector(n, -dir.dot(n)).normalize();
-			card(unit * (0.3 + rnd() * 0.42), unit * (0.05 + rnd() * 0.05), 0.1 + rnd() * rnd() * 0.45, 0.12, rnd() * Math.PI, rnd() < 0.45 ? Math.floor(rnd() * 5) : 5 + Math.floor(rnd() * 3), 0.85 + rnd() * 0.5);
+			card(unit * (0.3 + rnd() * 0.42), unit * (0.05 + rnd() * 0.05), 0.06 + rnd() * rnd() * 0.4, 0.14, rnd() * Math.PI, rnd() < 0.2 ? Math.floor(rnd() * 5) : 5 + Math.floor(rnd() * 3), 0.85 + rnd() * 0.5);
 			return true;
 		}, share);
 	}
