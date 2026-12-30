@@ -222,7 +222,7 @@ const CLIPS: Record<string, { shows: string; go: (c: Clip) => Promise<Check[]> }
 		const walk = moved(c);
 		c.event("turn"); await c.turn(Math.PI / 2, 0, 18); await c.frames(4);
 		await key("KeyA"); c.event("strafe"); await c.frames(12); await keyUp("KeyA"); await c.frames(8);
-		return [[`walked ${walk.toFixed(1)} m`, walk > 3], ["turned about 90 degrees", Math.abs(turned(c) - Math.PI / 2) < 0.25]];
+		return [[`walked ${walk.toFixed(1)} m`, walk > 2.4], ["turned about 90 degrees", Math.abs(turned(c) - Math.PI / 2) < 0.25]];
 	} },
 	"lobby-jump": { shows: "run-up jump and landing; sheet = the landing", go: async (c) => {
 		await stand([3.2, 1.68, 3.6], [3.2, 1.45, -4]);

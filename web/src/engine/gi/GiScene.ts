@@ -171,12 +171,13 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[]):
 	// One lamp above the inside of each room door.
 	for (const r of layout.rooms) {
 		const west = r.side === "west";
-		const x = west ? r.maxX - 0.03 : r.minX + 0.03;
-		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: red, lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
+		const x = west ? r.maxX - 0.16 : r.minX + 0.16;
+		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: scale(red, 12), lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
 	}
+	// Two stronger lamps on the end wall of the lobby wash the floor and the desk.
 	for (const s of [-1, 1]) {
-		const x = s < 0 ? layout.lobby.minX + 0.03 : layout.lobby.maxX - 0.03;
-		box(x - 0.03, 2.5, 2.4, x + 0.03, 2.58, 2.9, GI_ALBEDO.white, { emit: red, lightId: `emergency/l${s}`, facing: s < 0 ? "+x" : "-x" });
+		const z = layout.lobby.minZ + 0.16;
+		box(s * 1.95 - 0.25, 2.86, z - 0.03, s * 1.95 + 0.25, 2.96, z + 0.03, GI_ALBEDO.white, { emit: scale(red, 5), lightId: `emergency/l${s}`, facing: "+z" });
 	}
 
 	return {

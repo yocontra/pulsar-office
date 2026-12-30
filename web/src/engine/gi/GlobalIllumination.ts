@@ -155,8 +155,8 @@ export class GlobalIllumination {
 					const b = boxes[i]!;
 					const bx = (b.min[0] + b.max[0]) / 2;
 					const bz = (b.min[2] + b.max[2]) / 2;
-					const own = home.some((q) => bx > q.minX && bx < q.maxX && bz > q.minZ && bz < q.maxZ);
-					const reach = own ? 16.75 : 6;
+					const own = home.some((q) => bx > q.minX - 0.3 && bx < q.maxX + 0.3 && bz > q.minZ - 0.3 && bz < q.maxZ + 0.3);
+					const reach = own ? 16.75 : 8.25;
 					if ((bx - wx) ** 2 + (bz - wz) ** 2 < reach * reach) flat.push(i);
 				}
 				lightCells[(z * cw + x) * 2] = start;

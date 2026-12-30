@@ -6,13 +6,16 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { cloneTextureRepeat, type OfficeAssets } from "../AssetLoader.ts";
 import { DESK_HEIGHT, DOOR_HEIGHT, type AABB, type FloorLayout } from "../FloorLayout.ts";
-import { Batch, buildGrimeAtlas, buildPrintAtlas, lathe, mat, type PrintAtlas, type Rect, tube } from "./PropKit.ts";
+import { buildRoomStories } from "./RoomStories.ts";
+import { Batch, buildGrimeAtlas, buildPrintAtlas, lathe, mat, type PrintAtlas, type Rect, tube, splitByRoom } from "./PropKit.ts";
 import { CAFE_TOP_Y, CONF_TOP_Y, COUNTER_TOP_Y, CREDENZA_TOP_Y, LOBBY_BENCH, LOBBY_TABLE, pick, planProps, type PropPlan, RECEPTION_TOP_Y, type Rng, seeded, span, UMBRELLA_STAND } from "./PropPlan.ts";
 
 export interface SetDressing {
 	group: THREE.Group;
 	/** Hide with the ceilings in the overview. */
 	ceiling: THREE.Group;
+	/** Lets PropPhysics move the notes with a terminal: `props.drive(dressing)`. */
+	setTerminalPose: (deskKey: string, pose: THREE.Matrix4) => void;
 	/** Shared with PropPhysics. */
 	atlas: PrintAtlas;
 	plan: PropPlan;
@@ -46,6 +49,9 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	disposables.push(atlas.texture, grime.texture);
 
 	const matte = new Batch(), satin = new Batch(), metal = new Batch(), print = new Batch(), walnut = new Batch(), decal = new Batch(), exit = new Batch();
+	/** Notes stuck to the terminals: they follow a terminal that is pushed. */
+	const bezel = new Batch();
+	const bezelOf = new Map<string, { from: number; to: number; home: THREE.Matrix4 }>();
 	const cSatin = new Batch(), cMetal = new Batch(), cDecal = new Batch();
 	const quad = new THREE.PlaneGeometry(1, 1);
 	const cube = new THREE.BoxGeometry(1, 1, 1);
@@ -254,7 +260,9 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		print.add(quad, pm.clone().multiply(mat(0, 0.0295, 0.0056, 0, -0.25, 0, [0.176, 0.0352, 1])), 0xffffff, plate);
 		// Notes: on the bezel, on the divider, and the memo that everybody got.
 		const n = 1 + Math.floor(r() * 3);
-		for (let i = 0; i < n; i++) print.add(note, local((r() < 0.5 ? -1 : 1) * span(r, 0.205, 0.232), span(r, 0.99, 1.1), 0.1615, 0, 0, span(r, -0.16, 0.16)), 0xffffff, pick(r, atlas.sticky));
+		const n0 = bezel.vertices;
+		for (let i = 0; i < n; i++) bezel.add(note, local((r() < 0.5 ? -1 : 1) * span(r, 0.205, 0.232), span(r, 0.99, 1.1), 0.1615, 0, 0, span(r, -0.16, 0.16)), 0xffffff, pick(r, atlas.sticky));
+		bezelOf.set(d.slot.key, { from: n0, to: bezel.vertices, home: local(0, Y, 0).invert() });
 		for (let i = 1 + Math.floor(r() * 3); i > 0; i--) print.add(note, local(-0.598, Y + span(r, 0.18, 0.36), span(r, -0.55, 0.2), Math.PI / 2, 0, span(r, -0.14, 0.14)), 0xffffff, pick(r, atlas.sticky));
 		if (r() < 0.75) {
 			const small = 0.62;
@@ -442,26 +450,52 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 		}
 	}
 
+	// --- Furniture and room stories --------------------------------------------------------------------
+	try {
+		buildRoomStories(layout, plan, { matte, satin, metal, print, walnut, atlas, pinned, frame });
+	} catch (err) {
+		console.warn("[office] room stories are off", err);
+	}
 	// --- Bake ------------------------------------------------------------------------------------------
 	const walnutMaps = [cloneTextureRepeat(assets.textures.walnut.albedo, 0.5, 0.5), cloneTextureRepeat(assets.textures.walnut.normal, 0.5, 0.5), cloneTextureRepeat(assets.textures.walnut.roughness, 0.5, 0.5)] as const;
 	for (const t of walnutMaps) if (t) disposables.push(t);
 	const paint = (roughness: number, metalness = 0) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness });
 	const grimeMat = new THREE.MeshStandardMaterial({ map: grime.texture, vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, roughness: 0.85 });
-	const mesh = (b: Batch, m: THREE.Material, name: string, parent: THREE.Group, shadow: boolean) => {
+	const rects = [layout.corridor, layout.lobby, ...layout.rooms, ...layout.conferenceRooms, layout.coffeeRoom, layout.bossOffice, layout.weaponsRoom];
+	const mesh = (b: Batch, m: THREE.Material, name: string, parent: THREE.Group, shadow: boolean, split = true) => {
 		if (b.empty) return;
-		const o = new THREE.Mesh(b.geometry(), m);
-		o.name = `Dressing_${name}`;
-		o.castShadow = shadow; o.receiveShadow = true;
-		o.matrixAutoUpdate = false;
-		o.raycast = () => {};
-		parent.add(o);
-		disposables.push(o.geometry, m);
+		const whole = b.geometry();
+		disposables.push(m);
+		for (const g of split ? splitByRoom(whole, rects) : [whole]) {
+			const o = new THREE.Mesh(g, m);
+			o.name = `Dressing_${name}`;
+			o.castShadow = shadow; o.receiveShadow = true;
+			o.matrixAutoUpdate = false;
+			o.raycast = () => {};
+			parent.add(o);
+			disposables.push(g);
+		}
 	};
 	const matteMat = paint(0.88), satinMat = paint(0.44), metalMat = paint(0.34, 1);
 	mesh(matte, matteMat, "Matte", group, true);
 	mesh(satin, satinMat, "Satin", group, true);
 	mesh(metal, metalMat, "Metal", group, true);
-	mesh(print, new THREE.MeshStandardMaterial({ map: atlas.texture, vertexColors: true, roughness: 0.86, side: THREE.DoubleSide }), "Print", group, false);
+	const printMat = new THREE.MeshStandardMaterial({ map: atlas.texture, vertexColors: true, roughness: 0.86, side: THREE.DoubleSide });
+	mesh(print, printMat, "Print", group, false);
+	mesh(bezel, printMat, "BezelNotes", group, false, false);
+	const notes = (group.getObjectByName("Dressing_BezelNotes") as THREE.Mesh | undefined)?.geometry;
+	const rest = notes ? { p: notes.attributes.position!.clone(), n: notes.attributes.normal!.clone() } : null;
+	const v = new THREE.Vector3(), delta = new THREE.Matrix4();
+	const setTerminalPose = (deskKey: string, pose: THREE.Matrix4) => {
+		const o = bezelOf.get(deskKey);
+		if (!o || !notes || !rest) return;
+		delta.multiplyMatrices(pose, o.home);
+		for (let i = o.from; i < o.to; i++) {
+			v.fromBufferAttribute(rest.p, i).applyMatrix4(delta); notes.attributes.position!.setXYZ(i, v.x, v.y, v.z);
+			v.fromBufferAttribute(rest.n, i).transformDirection(delta); notes.attributes.normal!.setXYZ(i, v.x, v.y, v.z);
+		}
+		notes.attributes.position!.needsUpdate = notes.attributes.normal!.needsUpdate = true;
+	};
 	mesh(walnut, new THREE.MeshStandardMaterial({ map: walnutMaps[0], normalMap: walnutMaps[1], roughnessMap: walnutMaps[2], color: walnutMaps[0] ? 0xffffff : 0x5c3a24, roughness: 0.7 }), "Walnut", group, true);
 	mesh(exit, new THREE.MeshStandardMaterial({ map: atlas.texture, emissiveMap: atlas.texture, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.4 }), "Exit", group, false);
 	mesh(decal, grimeMat, "Grime", group, false);
@@ -470,7 +504,7 @@ export function buildSetDressing(layout: FloorLayout, assets: OfficeAssets, maxA
 	mesh(cDecal, grimeMat, "CeilingGrime", ceiling, false);
 
 	return {
-		group, ceiling, atlas, plan,
+		group, ceiling, atlas, plan, setTerminalPose,
 		colliders: plan.colliders,
 		update: () => {},
 		dispose: () => { for (const d of disposables) d.dispose(); group.clear(); },

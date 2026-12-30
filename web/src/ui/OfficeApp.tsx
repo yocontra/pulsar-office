@@ -76,6 +76,8 @@ declare global {
 	}
 }
 
+const HIT_PLACE = { head: "head", chest: "chest", stomach: "stomach", lShoulder: "left shoulder", rShoulder: "right shoulder", lLeg: "left leg", rLeg: "right leg" } as const;
+
 export function OfficeApp() {
 	const mountRef = useRef<HTMLDivElement | null>(null);
 	const engineRef = useRef<OfficeEngine | null>(null);
@@ -817,7 +819,7 @@ export function OfficeApp() {
 						setConfirmTerminate(target);
 					} else if (ev.knockedDown && target) {
 						const verb = ev.weapon === "gun" ? "Shot" : ev.weapon === "saw" ? "Slashed" : ev.heavy ? "Crushed" : "Whomped";
-						flashToast(`${verb} ${target.name}. ${ev.hp} HP left`);
+						flashToast(`${verb} ${target.name}${ev.hitZone ? ` in the ${HIT_PLACE[ev.hitZone]}` : ""}. ${ev.hp} HP left`);
 					}
 				}, heavy);
 				setWeaponAmmo(engine.getWeaponAmmo());
@@ -890,6 +892,7 @@ export function OfficeApp() {
 			hp: number;
 			knockedDown: boolean;
 			headshot: boolean;
+			hitZone?: keyof typeof HIT_PLACE;
 			ko: boolean;
 			heavy?: boolean;
 		}) => {
@@ -906,7 +909,7 @@ export function OfficeApp() {
 			}
 			if (ev.knockedDown && target) {
 				const verb = ev.weapon === "gun" ? "Shot" : ev.weapon === "saw" ? "Slashed" : ev.heavy ? "Crushed" : "Whomped";
-				flashToast(`${verb} ${target.name}. ${ev.hp} HP left`);
+				flashToast(`${verb} ${target.name}${ev.hitZone ? ` in the ${HIT_PLACE[ev.hitZone]}` : ""}. ${ev.hp} HP left`);
 			}
 			if (target && autoSpeakRef.current && engine && !engine.audio.isMuted) {
 				const quips = ev.knockedDown

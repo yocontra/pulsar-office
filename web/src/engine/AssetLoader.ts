@@ -58,7 +58,18 @@ export function cloneTextureRepeat(
 /** The desk frame, partition trim and centre column: warm grey painted aluminium in place of a noisy dark metal scan. */
 function paintDeskFrame(material: THREE.Material | THREE.Material[]) {
 	const m = material as THREE.MeshStandardMaterial;
-	if (!m.isMeshStandardMaterial || !/^(BrassTrim|BrushedSteel|DarkSteel)$/.test(m.name)) return;
+	if (!m.isMeshStandardMaterial) return;
+	// Laminate and moulded plastic are even in colour. The painted maps looked like stained concrete.
+	if (m.name === "DeskCream" || m.name === "CreamABS") {
+		const desk = m.name === "DeskCream";
+		m.map = m.roughnessMap = m.metalnessMap = m.aoMap = null;
+		m.color.setRGB(desk ? 0.55 : 0.5, desk ? 0.53 : 0.46, desk ? 0.47 : 0.37);
+		m.normalScale.setScalar(0.25);
+		m.metalness = 0;
+		m.roughness = desk ? 0.38 : 0.52;
+		return;
+	}
+	if (!/^(BrassTrim|BrushedSteel|DarkSteel)$/.test(m.name)) return;
 	m.map = m.normalMap = m.roughnessMap = m.metalnessMap = m.aoMap = null;
 	const dark = m.name === "DarkSteel";
 	m.color.setRGB(dark ? 0.07 : 0.36, dark ? 0.073 : 0.36, dark ? 0.07 : 0.335);
