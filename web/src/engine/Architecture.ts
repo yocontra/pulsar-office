@@ -510,8 +510,8 @@ export function buildArchitecture(
 	group.userData.lightPanels = lightPanels;
 
 	/**
-	 * Lay-in ceiling on a 0.6 m module: mineral-fibre tiles and 24 mm T-bars (both in the ceiling shader) and 2 x 2 module troffers.
-	 * Room troffers stand every fourth module, centred in the room. The corridor is luminous from end to end.
+	 * Lay-in ceiling on a 0.6 m module: mineral-fibre tiles and 24 mm T-bars (both in the ceiling shader) and troffers.
+	 * Room lamps are 1.2 x 0.6 m, five modules apart along x and four along z: about a tenth of the ceiling, as in real offices. The corridor is luminous from end to end.
 	 */
 	const buildCeiling = (minX: number, maxX: number, minZ: number, maxZ: number, cy: number, kind: "room" | "corridor", grilles = false) => {
 		const w = maxX - minX, d = maxZ - minZ;
@@ -526,18 +526,20 @@ export function buildArchitecture(
 		tiles.receiveShadow = true;
 		ceilingGroup.add(tiles);
 
-		const starts = (n: number) => {
-			if (kind === "corridor") return Array.from({ length: n / 2 }, (_, i) => i * 2);
-			const count = Math.max(1, Math.floor((n + 1) / 4));
-			const first = Math.max(0, Math.round((n - (count * 4 - 2)) / 2));
-			return Array.from({ length: count }, (_, i) => first + i * 4).filter((i) => i + 2 <= n);
+		const spanX = 2, spanZ = kind === "corridor" ? 2 : 1;
+		const starts = (n: number, span: number, pitch: number) => {
+			// At least one tile stays free along each wall.
+			const count = Math.max(1, Math.floor((n - 2 - span) / pitch) + 1);
+			const first = Math.max(0, Math.round((n - (count - 1) * pitch - span) / 2));
+			return Array.from({ length: count }, (_, i) => first + i * pitch).filter((i) => i + span <= n);
 		};
-		const xs = starts(nx), zs = starts(nz);
-		const taken = (i: number, list: number[]) => list.some((a) => i > a && i < a + 2);
+		const strip = (n: number) => Array.from({ length: n / 2 }, (_, i) => i * 2);
+		const xs = kind === "corridor" ? strip(nx) : starts(nx, spanX, 5);
+		const zs = kind === "corridor" ? strip(nz) : starts(nz, spanZ, 4);
 		for (const ix of xs) {
 			for (const iz of zs) {
-				const x = minX + (ix + 1) * sx, z = minZ + (iz + 1) * sz;
-				const pw = sx * 2 - 0.024, pd = sz * 2 - 0.024;
+				const x = minX + (ix + spanX / 2) * sx, z = minZ + (iz + spanZ / 2) * sz;
+				const pw = sx * spanX - 0.024, pd = sz * spanZ - 0.024;
 				pushBox(frameMatrices, x, cy - 0.012, z, pw, 1, pd);
 				trimDummy.position.set(x, cy - 0.012, z);
 				trimDummy.rotation.set(Math.PI / 2, 0, 0);

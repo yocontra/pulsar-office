@@ -424,12 +424,12 @@ const LIGHT = /* glsl */ `
 		float giSpread = 0.003 + material.roughness * material.roughness * 1.4;
 	if ( ( uGiOff & 2 ) == 0 && giSharp > 0.0 && dot( giR, giG ) > 0.0 ) {
 		GiHit h;
-		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 0.7 / giSpread ), h ) ) {
+		if ( giTrace( giP + giG * 0.012, giR, min( 45.0, 1.5 / giSpread ), h ) ) {
 			vec3 hp = giP + giR * h.t;
 			float giCone = h.t * giSpread;
 			vec3 giE = h.n.y < -0.5 && hp.y > 2.5 ? giCeilingGlow( hp, giCone ) : giEmission( h.box );
 			vec3 L = giE + giAlbedo( h.box ) * giIrradiance( hp, h.n, h.n ) * RECIPROCAL_PI;
-			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.2, 0.7, giCone ) ) );
+			giSpec = mix( giSpec, L, giSharp * ( 1.0 - smoothstep( 0.45, 1.5, giCone ) ) );
 		}
 	}
 	radiance += giSpec;
