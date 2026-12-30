@@ -41,6 +41,30 @@ const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const LID_TOP_CLOSE = 0.74;
 const LID_BOTTOM_CLOSE = -0.11;
 
+/** Largest turn of the eye in the head. Past this a person turns the head, and only white would show between the lids. */
+export const GAZE_YAW = 0.32;
+export const GAZE_PITCH = 0.3;
+/** Angle by which the thick lid margin hides the ball below the lid bone. */
+const LID_THICK = 0.14;
+
+/** Keeps the gaze inside an ellipse: a corner of the eye is never looked into with both angles at their limit. */
+export function limitGaze(yaw: number, pitch: number): [number, number] {
+	const over = Math.hypot(yaw / GAZE_YAW, pitch / GAZE_PITCH);
+	return over > 1 ? [yaw / over, pitch / over] : [yaw, pitch];
+}
+
+/** How far an open upper lid is lowered. It goes down with the eye, but always stops above the pupil. `rest` = elevation of its edge in the bind pose. */
+export function openLid(pitch: number, rest: number, wide = 0): number {
+	const raise = clamp((0.6 - rest) * 0.6, 0, 0.17);
+	const follow = pitch * (pitch > 0 ? 0.6 : 0.5) + 0.045 - wide - raise;
+	return Math.min(follow, rest - LID_THICK + pitch - 0.2);
+}
+
+/** Elevation of the visible lid edge above the centre of the iris. Below 0 the pupil is covered. */
+export function lidAboveIris(pitch: number, rest: number, shut: number): number {
+	return rest - LID_THICK - shut + pitch;
+}
+
 export class FaceRig {
 	/** Rotates head-local vectors into the face frame. */
 	readonly headToFace = new THREE.Quaternion();
@@ -52,9 +76,8 @@ export class FaceRig {
 	pitch = 0;
 	/** Height of the upper lid edge on the ball (1 = ball radius), read by the eye shader for the shadow of the lid. */
 	private lid: { value: number } | null = null;
-	/** Elevation of the upper lid edge in the bind pose. Some heads were scanned with sleepy lids; `raise` opens them. */
+	/** Elevation of the upper lid edge in the bind pose. Some heads were scanned with sleepy lids; `openLid` raises them. */
 	private lidRest = 0.6;
-	private raise = 0;
 	/** Ball radius in the unit of the eye shader (0.19 eye distances). It differs by a third between heads. */
 	private ball = 1;
 
@@ -109,7 +132,6 @@ export class FaceRig {
 			const o = v.copy(top.restPos).sub(l.restPos);
 			this.lidRest = Math.atan2(o.dot(this.axisY), o.dot(this.axisZ));
 			this.ball = Math.hypot(o.dot(this.axisY), o.dot(this.axisZ)) / this.unit / 0.19;
-			this.raise = clamp((0.6 - this.lidRest) * 0.6, 0, 0.17);
 		}
 		for (const n of ["linnereyebrow", "rinnereyebrow", "mmiddleeyebrow", "loutereyebrow", "routereyebrow"]) {
 			const b = get(n);
@@ -191,8 +213,7 @@ export class FaceRig {
 		q2.copy(input.headQuat).invert();
 		v.copy(input.target).sub(input.eyePos).applyQuaternion(q2).applyQuaternion(this.headToFace);
 		const flat = Math.max(0.15, Math.hypot(v.x, v.z));
-		const wantYaw = clamp(Math.atan2(v.x, Math.max(0.02, v.z)) + this.hopYaw, -0.36, 0.36);
-		const wantPitch = clamp(-Math.atan2(v.y, flat) + this.hopPitch, -0.36, 0.34);
+		const [wantYaw, wantPitch] = limitGaze(Math.atan2(v.x, Math.max(0.02, v.z)) + this.hopYaw, -Math.atan2(v.y, flat) + this.hopPitch);
 		const vergence = clamp(0.032 / flat, 0, 0.12);
 		// A saccade lasts 30 to 60 ms: fast enough to be a jump, slow enough not to flicker.
 		const jump = 1 - Math.exp(-dt / 0.016);
@@ -205,7 +226,7 @@ export class FaceRig {
 			q.setFromAxisAngle(this.axisY, this.yaw - side * vergence + drift);
 			eye.bone.quaternion.copy(q).multiply(q2.setFromAxisAngle(this.axisX, this.pitch)).multiply(eye.restQuat);
 			// The upper lid rides on the cornea: it follows the gaze down almost fully.
-			const open = this.pitch * (this.pitch > 0 ? 0.6 : 0.5) + 0.045 - wide - this.raise;
+			const open = openLid(this.pitch, this.lidRest, wide);
 			const shut = open + (LID_TOP_CLOSE - open) * this.blink;
 			if (top) this.swing(top, eye.restPos, shut);
 			if (this.lid) this.lid.value = this.ball * Math.sin(Math.max(-1, Math.min(1.4, this.lidRest - shut + this.pitch))) - 0.2; // the lid is about 2 mm thick
