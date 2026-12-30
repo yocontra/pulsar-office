@@ -3,6 +3,8 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
+import type { GiPanel } from "./gi/GiScene.ts";
+import { BrokenLamps } from "./player/BrokenLamps.ts";
 import { EffectPools } from "./player/Effects.ts";
 import { HandRig, loadHands } from "./player/Hands.ts";
 import { clamp, smooth01, Spring } from "./player/math.ts";
@@ -229,6 +231,7 @@ export class WeaponSystem {
 	private leftArm: HandRig | null = null;
 	private rightArm: HandRig | null = null;
 	private readonly fx = new EffectPools();
+	readonly lamps = new BrokenLamps();
 	private readonly muzzleLight = new THREE.PointLight(0xffc58a, 0, 2.2, 1.6);
 	private readonly flash: THREE.Mesh;
 	private readonly flashMat: THREE.ShaderMaterial;
@@ -334,6 +337,7 @@ export class WeaponSystem {
 			if (m.isMesh) this.disposables.push(m.geometry);
 		});
 		this.viewRoot.add(this.magazine);
+		this.fx.group.add(this.lamps.group);
 		this.scene.add(this.fx.group);
 
 		// Procedural weapons first until GLBs finish loading
@@ -377,7 +381,7 @@ export class WeaponSystem {
 		this.tracer = new THREE.Mesh(tracerGeo, tracerMat);
 		this.tracer.visible = false;
 		this.fx.group.add(this.tracer);
-		this.disposables.push(flashGeo, this.flashMat, tracerGeo, tracerMat, this.fx);
+		this.disposables.push(flashGeo, this.flashMat, tracerGeo, tracerMat, this.fx, this.lamps);
 		for (const k of WEAPON_KINDS) this.mountViewModel(k, this.models[k]);
 	}
 
@@ -631,6 +635,16 @@ export class WeaponSystem {
 		if (this.sinceContact < 0.05 && this.equipped !== "gun" && !this.struck) this.stopOnTarget();
 	}
 
+	/** A shot met a ceiling lamp: the lens bursts where the ray crossed it. */
+	breakLamp(lamp: GiPanel, from: THREE.Vector3, dir: THREE.Vector3): void {
+		const at = new THREE.Vector3().copy(from).addScaledVector(dir, (lamp.y - from.y) / dir.y);
+		this.lamps.break(lamp, at);
+		at.y -= 0.03;
+		this.fx.sparks(at, 14, 2.4, this.va.set(0, -0.6, 0));
+		// Phosphor from the tube: a fine white powder that sinks.
+		for (let i = 0; i < 5; i++) this.fx.puff(at, this.va.set((Math.random() - 0.5) * 0.7, -0.35 - Math.random() * 0.5, (Math.random() - 0.5) * 0.7), 0.05, 0.4, 1.3 + Math.random() * 0.7, 0.2, 0xe8e8e2);
+	}
+
 	spawnSeveranceBurst(worldPos: THREE.Vector3): void {
 		this.fx.sparks(worldPos, 16, 3);
 	}
@@ -837,6 +851,7 @@ export class WeaponSystem {
 		if (!this.ejected && this.sinceShot >= EJECT_AT) { this.ejected = true; this.ejectShell(); }
 		this.updateFlash(dt);
 		this.fx.update(dt);
+		this.lamps.update(dt);
 	}
 
 	/** The body goes with a stroke that has a target, and towards the rack. */
@@ -1204,9 +1219,11 @@ export class WeaponSystem {
 		for (const k of WEAPON_KINDS) this.models[k].visible = true;
 		this.flash.visible = this.magazine.visible = true;
 		this.fx.setAllVisible(true);
+		this.lamps.setAllVisible(true);
 		renderer.compile(scene, camera);
 		renderer.compile(this.viewScene, this.viewCamera);
 		this.fx.setAllVisible(false);
+		this.lamps.setAllVisible(false);
 		this.flash.visible = this.magazine.visible = false;
 		WEAPON_KINDS.forEach((k, i) => { this.models[k].visible = vis[i]!; });
 	}

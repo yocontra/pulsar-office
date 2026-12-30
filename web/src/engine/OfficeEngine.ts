@@ -279,6 +279,7 @@ export class OfficeEngine {
 		// Each surface answers a bullet or a bat with its own sound.
 		const struck = { carpet: "paper", stone: "ceramic", tile: "ceramic", plaster: "wood", ceiling: "paper", wood: "wood", metal: "metal" } as const;
 		this.weapons.onSurfaceHit = (p, _n, surface) => this.audio.playImpact({ x: p.x, y: p.y, z: p.z }, 5, struck[surface]);
+		this.weapons.lamps.onLand = (p) => this.audio.playImpact(p, 1.4, "glass");
 		this.weapons.setShellBounceHandler((pos) => {
 			this.audio.playShellCasing({ x: pos.x, y: pos.y, z: pos.z });
 		});
@@ -774,6 +775,7 @@ export class OfficeEngine {
 			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[], this.arch.group.userData.pictureLamps);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
+			this.weapons.lamps.setCeiling(this.arch.group, traced.panels);
 			this.buildEmergencyLenses(traced);
 			if (this.power && !this.power.isPowered) this.setSignPower(0);
 			this.giWarmup = 40;
@@ -1396,7 +1398,7 @@ export class OfficeEngine {
 		this.props?.applyImpulseRay(origin, fwd, reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
 		if (eq === "gun" && !bestHitPos) {
 			const lamp = this.power?.shoot(origin.x, origin.y, origin.z, fwd.x, fwd.y, fwd.z, this.distanceToWall(origin, fwd, maxDist));
-			if (lamp) this.weapons.spawnImpactSparks(new THREE.Vector3(lamp.x, lamp.y - 0.05, lamp.z), true);
+			if (lamp) this.weapons.breakLamp(lamp, origin, fwd);
 			if (lamp && this.power?.isPowered && ++this.lampsShot >= TRIP_AFTER && this.tripIn === null) this.tripIn = 0.7;
 		}
 		if (eq === "gun") {
