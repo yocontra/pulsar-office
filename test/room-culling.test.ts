@@ -44,6 +44,6 @@ describe("RoomGraph", () => {
 	it("hides most of the floor from inside a room that faces away from its door", () => {
 		const r = layout.rooms[0]!;
 		const seen = graph.visibleFrom((r.minX + r.maxX) / 2, (r.minZ + r.maxZ) / 2, -r.door.normalX, -r.door.normalZ, HALF)!;
-		expect([...seen]).toEqual([r.id]);
+		expect([...seen.keys()]).toEqual([r.id]);
 	});
 });
