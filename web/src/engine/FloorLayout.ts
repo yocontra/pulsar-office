@@ -1192,7 +1192,7 @@ export function buildMessageTubeSpline(
 	const toRoom = findRoomContaining(layout, toPos.x, toPos.z);
 	const pts: Vec3[] = [
 		{ x: fromPos.x, y: DESK_HEIGHT + 0.56, z: fromPos.z },
-		{ x: fromPos.x, y: y - 0.12, z: fromPos.z },
+		{ x: fromPos.x, y, z: fromPos.z },
 	];
 	if (fromRoom) {
 		if (Math.abs(fromPos.z - fromRoom.door.pos.z) > 0.2) {
@@ -1212,7 +1212,7 @@ export function buildMessageTubeSpline(
 			pts.push({ x: toPos.x, y, z: toRoom.door.pos.z });
 		}
 	}
-	pts.push({ x: toPos.x, y: y - 0.12, z: toPos.z });
+	pts.push({ x: toPos.x, y, z: toPos.z });
 	pts.push({ x: toPos.x, y: DESK_HEIGHT + 0.56, z: toPos.z });
 	return pts;
 }

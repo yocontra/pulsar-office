@@ -178,11 +178,11 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 	// One above the main breaker, so that the way back to the light can be found.
 	const main = breakerPosition(layout);
 	box(c.maxX - 0.06, 2.3, main.z - 0.2, c.maxX, 2.38, main.z + 0.2, GI_ALBEDO.white, { emit: scale(red, 2.2), lightId: "emergency/breaker", facing: "-x" });
-	// One lamp above the inside of each room door.
+	// One lamp above the exit sign on the inside of each room door.
 	for (const r of layout.rooms) {
 		const west = r.side === "west";
 		const x = west ? r.maxX - 0.16 : r.minX + 0.16;
-		box(x - 0.03, 2.56, r.door.pos.z - 0.22, x + 0.03, 2.64, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: scale(red, 12), lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
+		box(x - 0.03, 2.79, r.door.pos.z - 0.22, x + 0.03, 2.87, r.door.pos.z + 0.22, GI_ALBEDO.white, { emit: scale(red, 12), lightId: `emergency/${r.id}`, facing: west ? "-x" : "+x" });
 	}
 	// The other rooms: a door normal points out of the room, so the lamp hangs on its other side.
 	const special = [["boss", layout.bossOffice], ["weapons", layout.weaponsRoom], ["coffee", layout.coffeeRoom], ...layout.conferenceRooms.map((r, i) => [`conf-${i}`, r] as const)] as const;
@@ -191,7 +191,7 @@ export function buildGiScene(layout: FloorLayout, lenses: readonly LightLens[], 
 		// 16 cm in from the edge of the room, so that the lamp clears the wall.
 		const x = nx > 0.5 ? r.maxX - 0.16 : nx < -0.5 ? r.minX + 0.16 : pos.x, z = nz > 0.5 ? r.maxZ - 0.16 : nz < -0.5 ? r.minZ + 0.16 : pos.z;
 		const hx = Math.abs(nz) > 0.5 ? 0.22 : 0.03, hz = Math.abs(nz) > 0.5 ? 0.03 : 0.22;
-		box(x - hx, 2.56, z - hz, x + hx, 2.64, z + hz, GI_ALBEDO.white, {
+		box(x - hx, 2.79, z - hz, x + hx, 2.87, z + hz, GI_ALBEDO.white, {
 			emit: scale(red, 15),
 			lightId: `emergency/${id}`,
 			facing: nx > 0.5 ? "-x" : nx < -0.5 ? "+x" : nz > 0.5 ? "-z" : "+z",

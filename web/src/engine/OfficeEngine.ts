@@ -40,8 +40,7 @@ import {
 	resolvePlayerCollision,
 	slugifyProject,
 	type FloorLayout,
-	type Vec3,
-} from "./FloorLayout.ts";
+	type Vec3, type AABB } from "./FloorLayout.ts";
 import { buildGiScene, type LightLens, type GiScene } from "./gi/GiScene.ts";
 import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
@@ -54,6 +53,7 @@ import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
+import { solidBoxes } from "./SolidMap.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
 import { WeaponOverlayPass } from "./WeaponOverlayPass.ts";
@@ -157,6 +157,7 @@ export class OfficeEngine {
 	private emergencyLenses: THREE.InstancedMesh | null = null;
 	private emergencyMat: THREE.MeshStandardMaterial | null = null;
 	private emergencyIds: string[] = [];
+	private solids: AABB[] = [];
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -822,6 +823,14 @@ export class OfficeEngine {
 			this.breaker = buildMainBreaker(layout, maxAniso);
 			this.arch.group.add(this.breaker.group);
 		}
+		// What you can see, you cannot walk through.
+		const doors = [layout.coffeeRoom.door, layout.bossOffice.door, layout.weaponsRoom.door, ...layout.rooms.map((r) => r.door), ...layout.conferenceRooms.map((r) => r.door)];
+		const open = doors.map(({ pos, normalX, width }) => {
+			const alongZ = Math.abs(normalX) > 0.5, hx = alongZ ? 0.7 : width / 2 - 0.04, hz = alongZ ? width / 2 - 0.04 : 0.7;
+			return { minX: pos.x - hx, maxX: pos.x + hx, minZ: pos.z - hz, maxZ: pos.z + hz };
+		});
+		this.solids = [...layout.colliders, ...solidBoxes([this.arch.group, this.dressing.group], layout.bounds, open, layout.colliders)];
+		layout.playerColliders = [...this.solids];
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
@@ -869,7 +878,7 @@ export class OfficeEngine {
 					const dz = this.player.pos.z - prevRoom.door.pos.z;
 					const clampedX = Math.max(nextRoom.minX + 0.65, Math.min(nextRoom.maxX - 0.65, nextRoom.door.pos.x + dx));
 					const clampedZ = Math.max(nextRoom.minZ + 0.65, Math.min(nextRoom.maxZ - 0.65, nextRoom.door.pos.z + dz));
-					const safe = resolvePlayerCollision({ x: clampedX, y: this.player.pos.y, z: clampedZ }, PLAYER_RADIUS, layout.colliders);
+					const safe = resolvePlayerCollision({ x: clampedX, y: this.player.pos.y, z: clampedZ }, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
 					this.player.pos.set(safe.x, safe.y, safe.z);
 				} else {
 					this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
@@ -883,7 +892,7 @@ export class OfficeEngine {
 				);
 				this.player.pos.set(safe.x, safe.y, safe.z);
 			} else {
-				const safe = resolvePlayerCollision(this.player.pos, PLAYER_RADIUS, layout.colliders);
+				const safe = resolvePlayerCollision(this.player.pos, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
 				this.player.pos.set(safe.x, safe.y, safe.z);
 			}
 		} else if (!prevLayout && this.player.pos.lengthSq() < 15 && this.player.pos.z === 3.4) {
@@ -1518,7 +1527,13 @@ export class OfficeEngine {
 		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.emergencyMat, lamps.length);
 		this.emergencyIds = lamps.map((b) => b.lightId!);
 		const m = new THREE.Matrix4();
-		lamps.forEach(({ min, max }, i) => {
+		lamps.forEach(({ min: lo, max: hi, facing, lightId }, i) => {
+			// The light source hangs clear of the wall for the tracer. The visible housing reaches back to the wall.
+			const min = [...lo], max = [...hi], back = /emergency\/(c\d|breaker|l-?1)/.test(lightId ?? "") ? 0 : 0.125;
+			if (facing === "-x") max[0]! += back;
+			else if (facing === "+x") min[0]! -= back;
+			else if (facing === "-z") max[2]! += back;
+			else if (facing === "+z") min[2]! -= back;
 			m.makeScale(max[0] - min[0], max[1] - min[1], max[2] - min[2]).setPosition((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
 			mesh.setMatrixAt(i, m);
 			mesh.setColorAt(i, new THREE.Color().setScalar(this.power?.isFlat(this.emergencyIds[i]!) ? 0 : 1));
@@ -1526,6 +1541,20 @@ export class OfficeEngine {
 		mesh.name = "EmergencyLenses";
 		this.emergencyLenses = mesh;
 		this.arch?.group.add(mesh);
+	}
+
+	/** People and desk chairs near the player stop them too. Everything else is in `solids` since the build. */
+	private refreshPeopleColliders(layout: FloorLayout): void {
+		const list = layout.playerColliders;
+		if (!list) return;
+		list.length = this.solids.length;
+		const { x, z } = this.player.pos;
+		for (const p of this.getAgentPositions()) {
+			const d = Math.hypot(p.x - x, p.z - z);
+			// Somebody who already stands inside the player (a teleport, a narrow door) does not push.
+			if (d > 2.5 || d < 0.34 || p.locomotion === "dying") continue;
+			list.push({ minX: p.x - 0.12, maxX: p.x + 0.12, minZ: p.z - 0.12, maxZ: p.z + 0.12, label: "person" });
+		}
 	}
 
 	private dimEmergencyLens(id: string): void {
@@ -1768,6 +1797,7 @@ export class OfficeEngine {
 
 		if (this.layout) {
 			if (!this.overviewActive) {
+				this.refreshPeopleColliders(this.layout);
 				this.player.update(fullDt, this.layout);
 				const isAimingGun = this.weapons.isAiming() && this.weapons.getEquipped() === "gun";
 				const targetFov = isAimingGun ? 50 : this.player.isSprinting ? 66 : 62;
