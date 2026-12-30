@@ -1,3 +1,4 @@
+import { rayCapsule } from "./rayCapsule.ts";
 import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { OfficeAgent } from "../../../src/shared/types.ts";
@@ -1426,8 +1427,6 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		) => {
 			const actor = actors.get(agentId);
 			if (!actor || actor.locomotion === "dying" || actor.combatState === "ko") return null;
-			const ox = rayOrigin.x, oy = rayOrigin.y, oz = rayOrigin.z;
-			const dx = rayDir.x, dy = rayDir.y, dz = rayDir.z;
 			const tmpB = new THREE.Vector3();
 			const bonePos = (name: string, fallbackY: number): Vec3 => {
 				const b = getBone(actor.bones, name);
@@ -1437,42 +1436,31 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 				return { x: actor.root.position.x, y: actor.root.position.y + fallbackY, z: actor.root.position.z };
 			};
-			const zones: Array<{ zone: RagdollHitZone; center: Vec3; r: number }> = [
-				{ zone: "head", center: bonePos("Bip01 Head", 1.54), r: 0.19 * radiusScale },
-				{ zone: "lShoulder", center: bonePos("Bip01 L UpperArm", 1.34), r: 0.17 * radiusScale },
-				{ zone: "rShoulder", center: bonePos("Bip01 R UpperArm", 1.34), r: 0.17 * radiusScale },
-				{ zone: "chest", center: bonePos("Bip01 Spine2", 1.24), r: 0.23 * radiusScale },
-				{ zone: "stomach", center: bonePos("Bip01 Pelvis", 0.96), r: 0.22 * radiusScale },
-				{ zone: "lLeg", center: bonePos("Bip01 L Calf", 0.45), r: 0.19 * radiusScale },
-				{ zone: "rLeg", center: bonePos("Bip01 R Calf", 0.45), r: 0.19 * radiusScale },
+			// The body as capsules between joints, so there is no hole between two zones and nothing outside the clothes.
+			const headAt = bonePos("Bip01 Head", 1.54), neck = bonePos("Bip01 Neck", 1.46), pelvis = bonePos("Bip01 Pelvis", 0.96);
+			const up = { x: headAt.x - neck.x, y: headAt.y - neck.y, z: headAt.z - neck.z }, ul = Math.hypot(up.x, up.y, up.z) || 1;
+			const skull = (d: number): Vec3 => ({ x: headAt.x + (up.x / ul) * d, y: headAt.y + (up.y / ul) * d, z: headAt.z + (up.z / ul) * d });
+			const limb = (zone: RagdollHitZone, side: "L" | "R", from: string, to: string, fy: number, ty: number, r: number) =>
+				({ zone, a: bonePos(`Bip01 ${side} ${from}`, fy), b: bonePos(`Bip01 ${side} ${to}`, ty), r });
+			const chest = bonePos("Bip01 Spine2", 1.24);
+			const zones: Array<{ zone: RagdollHitZone; a: Vec3; b: Vec3; r: number }> = [
+				{ zone: "head", a: skull(0.03), b: skull(0.11), r: 0.105 },
+				{ zone: "chest", a: neck, b: chest, r: 0.15 },
+				{ zone: "stomach", a: chest, b: pelvis, r: 0.155 },
+				limb("lShoulder", "L", "UpperArm", "Forearm", 1.34, 1.1, 0.07),
+				limb("rShoulder", "R", "UpperArm", "Forearm", 1.34, 1.1, 0.07),
+				limb("lShoulder", "L", "Forearm", "Hand", 1.1, 0.9, 0.055),
+				limb("rShoulder", "R", "Forearm", "Hand", 1.1, 0.9, 0.055),
+				limb("lLeg", "L", "Thigh", "Calf", 0.9, 0.5, 0.095),
+				limb("rLeg", "R", "Thigh", "Calf", 0.9, 0.5, 0.095),
+				limb("lLeg", "L", "Calf", "Foot", 0.5, 0.08, 0.075),
+				limb("rLeg", "R", "Calf", "Foot", 0.5, 0.08, 0.075),
 			];
-			// Also include upper thighs so leg-sweep hits register anywhere below the waist
-			zones.push(
-				{ zone: "lLeg", center: bonePos("Bip01 L Thigh", 0.72), r: 0.18 * radiusScale },
-				{ zone: "rLeg", center: bonePos("Bip01 R Thigh", 0.72), r: 0.18 * radiusScale },
-			);
 			let best: { zone: RagdollHitZone; hitPos: Vec3; dist: number; headshot: boolean } | null = null;
 			for (const z of zones) {
-				const vx = z.center.x - ox;
-				const vy = z.center.y - oy;
-				const vz = z.center.z - oz;
-				const t = vx * dx + vy * dy + vz * dz;
-				if (t < 0 || t > maxDist) continue;
-				const px = ox + dx * t - z.center.x;
-				const py = oy + dy * t - z.center.y;
-				const pz = oz + dz * t - z.center.z;
-				const distSq = px * px + py * py + pz * pz;
-				if (distSq <= z.r * z.r) {
-					const scoreDist = z.zone === "head" ? t - 0.08 : t;
-					if (!best || scoreDist < (best.zone === "head" ? best.dist - 0.08 : best.dist)) {
-						best = {
-							zone: z.zone,
-							hitPos: { x: z.center.x, y: z.center.y, z: z.center.z },
-							dist: t,
-							headshot: z.zone === "head",
-						};
-					}
-				}
+				const h = rayCapsule(rayOrigin, rayDir, z.a, z.b, z.r * radiusScale);
+				if (!h || h.t > maxDist || (best && h.t >= best.dist)) continue;
+				best = { zone: z.zone, hitPos: h.at, dist: h.t, headshot: z.zone === "head" };
 			}
 			return best;
 		};

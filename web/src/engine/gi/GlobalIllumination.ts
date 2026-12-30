@@ -1,3 +1,4 @@
+import { OccluderGrid } from "./OccluderGrid.ts";
 import * as THREE from "three";
 import type { GiBox, GiScene, Rgb } from "./GiScene.ts";
 import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG, SWITCH_FRAG } from "./giShaders.ts";
@@ -17,6 +18,7 @@ interface Epoch { rays: number; bounce: boolean }
 interface Job { fine?: boolean; region: Region; epochs: Epoch[]; epoch: number; batch: number; tile: number }
 
 /** Uniforms shared by the baker and by every patched material. */
+const OCC_GRID = new OccluderGrid();
 const shared = {
 	uGiBoxes: { value: null as THREE.Texture | null },
 	uGiCells: { value: null as THREE.Texture | null },
@@ -29,7 +31,8 @@ const shared = {
 	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
 	uGiOcc: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
 	uGiOccHalf: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
-	uGiOccCount: { value: 0 },
+	uGiOccGrid: { value: OCC_GRID.texture },
+	uGiOccOrigin: { value: OCC_GRID.origin },
 	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
 	uGiUnlit: { value: 1 },
 	uGiOff: { value: 0 },
@@ -381,16 +384,16 @@ export class GlobalIllumination {
 		shared.uGiUnlit.value = level;
 	}
 
-	/** Bodies that block light this frame: x, y, z, radius per sphere. */
-	setOccluders(boxes: readonly OccluderBox[]): void {
+	/** Boxes that block light this frame, sorted into the cells of the floor around the camera. */
+	setOccluders(boxes: readonly OccluderBox[], camX: number, camZ: number): void {
 		const n = Math.min(boxes.length, shared.uGiOcc.value.length);
 		for (let i = 0; i < n; i++) {
 			const [x, y, z, hx, hy, hz] = boxes[i]!;
 			const size = 4 * Math.max(hx * hy, hy * hz, hx * hz);
-			shared.uGiOcc.value[i]!.set(x, y, z, size * 30);
+			shared.uGiOcc.value[i]!.set(x, y, z, size * 14);
 			shared.uGiOccHalf.value[i]!.set(hx, hy, hz, 0);
 		}
-		shared.uGiOccCount.value = n;
+		OCC_GRID.fill(shared.uGiOcc.value, n, camX, camZ);
 	}
 
 	/** Forces the GPU to finish, then returns milliseconds and rays for a fixed amount of tracing. Diagnostics only. */

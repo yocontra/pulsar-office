@@ -422,7 +422,7 @@ export class PlayerController {
 		const b = this.body;
 		b.x = this.pos.x; b.z = this.pos.z; b.vx = this.velocity.x; b.vz = this.velocity.z;
 		const before = -b.vx * Math.sin(this.yaw) - b.vz * Math.cos(this.yaw);
-		const travelled = stepLocomotion(b, i, dt, PLAYER_RADIUS, layout.colliders);
+		const travelled = stepLocomotion(b, i, dt, PLAYER_RADIUS, layout.playerColliders ?? layout.colliders);
 		this.pos.x = b.x;
 		this.pos.z = b.z;
 		this.velocity.set(b.vx, 0, b.vz);

@@ -245,13 +245,19 @@ export const GI_OCCLUDER_GLSL = /* glsl */ `
 #define GI_MAX_OCC 64
 uniform vec4 uGiOcc[GI_MAX_OCC];  // centre of a box, squared reach
 uniform vec4 uGiOccHalf[GI_MAX_OCC];  // half extents
-uniform int uGiOccCount;
+uniform highp usampler2D uGiOccGrid;  // per half-metre cell: the 16 strongest boxes, 8 bits each, 255 = end
+uniform vec2 uGiOccOrigin;
 uniform int uGiOff;
 // Share of the light that near boxes take away: the size that each box shows in this direction, over the distance.
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;
 	if ((uGiOff & 1) != 0) return v;
-	for (int i = 0; i < uGiOccCount; i++) {
+	ivec2 cell = ivec2(floor((p.xz - uGiOccOrigin) * 2.0));
+	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(64)))) return v;
+	uvec4 list = texelFetch(uGiOccGrid, cell, 0);
+	for (int k = 0; k < 16; k++) {
+		uint i = (list[k >> 2] >> uint((k & 3) * 8)) & 255u;
+		if (i == 255u) break;
 		vec4 s = uGiOcc[i];
 		vec3 d = s.xyz - p, h = uGiOccHalf[i].xyz;
 		float d2 = dot(d, d);

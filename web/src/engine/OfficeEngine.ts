@@ -1379,6 +1379,17 @@ export class OfficeEngine {
 
 			const hit = rayToCap <= rayRadius || (eq !== "gun" && centerDist <= maxDist && dot >= minDot);
 			if (!hit) continue;
+			if (eq === "gun" && !isDown) {
+				// A bullet must meet the head, the trunk or a limb. The wide capsule above only finds the candidates.
+				const z = this.characters?.raycastAgentHitZone(ap.agentId, origin, fwd, maxDist, 1);
+				if (z && z.dist < bestDist) {
+					bestDist = z.dist;
+					bestId = ap.agentId;
+					bestHeadshot = z.headshot;
+					bestHitPos = new THREE.Vector3(z.hitPos.x, z.hitPos.y, z.hitPos.z);
+				}
+				continue;
+			}
 			if (tRay < bestDist) {
 				bestDist = tRay;
 				bestId = ap.agentId;
@@ -2132,7 +2143,7 @@ export class OfficeEngine {
 		this.culling?.update(this.camera, this.overviewActive || this.cullingOff);
 		if (this.gi) {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
-			this.gi.setOccluders(this.collectOccluders());
+			this.gi.setOccluders(this.collectOccluders(), this.camera.position.x, this.camera.position.z);
 			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
 		}
