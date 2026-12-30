@@ -58,7 +58,7 @@ const X = new THREE.Vector3(1, 0, 0);
 const KEY_TIP_Y = 0.822;
 const KEY_ROW_Z = 0.484;
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
-const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out; };
+const worldQuat = (o: THREE.Object3D, out: THREE.Quaternion) => { o.matrixWorld.decompose(scratch2, out, scale); return out.normalize(); };
 
 /** Two bone IK that keeps the current bend plane and the world rotation of the end bone. */
 function reach(limb: Limb, target: THREE.Vector3): void {
@@ -128,6 +128,8 @@ export interface BodyInput {
 	typing: boolean;
 	/** Close enough for planted feet to matter. */
 	near: boolean;
+	/** The clip has no free arm motion: swing the arms here. */
+	swing: boolean;
 	/** A cup in the right hand, and 0..1 on its way to the mouth. */
 	cup: boolean;
 	sip: number;
@@ -364,7 +366,7 @@ export class BodyRig {
 		}
 
 		this.cupHeld += ((input.cup ? 1 : 0) - this.cupHeld) * (1 - Math.exp(-dt * 6));
-		const wantFree = input.moving && !input.carrying ? 1 : 0;
+		const wantFree = input.swing && input.moving && !input.carrying ? 1 : 0;
 		this.free += (wantFree - this.free) * (1 - Math.exp(-dt * 7));
 		if (this.free > 0.01) this.swingArms(input.sprinting);
 		else if (input.holdHands) for (const arm of this.arms) reach(arm.limb, arm.want);
