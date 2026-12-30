@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 — 2026-12-29
+
+- Updated `README.md` with concise 3-step quick setup, controls table, and npm/GitHub-safe screenshot URLs.
+- Refreshed all 8 `docs/media/` screenshots from the latest build and added the 1080p X launch video (`pulsar-office-x.mp4`).
+
 ## 0.1.1 — 2026-12-29
 
 Initial public npm release of **pulsar-office** via Trusted Publishing (bump past staged `0.1.0` placeholder).

@@ -1,6 +1,6 @@
 {
   "name": "pulsar-office",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Hyper-realistic Severance-inspired 3D office game plugin for Pulsar — walk the severed floor, talk to your AI agents with spatial audio and voice, inspect live CRT contexts, hire and sever agents.",
   "keywords": [
     "pulsar",
