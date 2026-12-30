@@ -5,6 +5,7 @@ interface Zone { id: string; minX: number; maxX: number; minZ: number; maxZ: num
 interface Portal { ax: number; az: number; bx: number; bz: number; to: Zone }
 
 /** Objects may stand this far into a wall and still belong to the room (door frames, wall lamps). */
+const EDGE = 0.05;
 const PAD = 0.32;
 const FULL: readonly [number, number] = [-Math.PI, Math.PI];
 
@@ -105,8 +106,8 @@ export class RoomCulling {
 			const { min, max } = this.box;
 			const zone = this.graph.zones.find((q) => min.x >= q.minX - PAD && max.x <= q.maxX + PAD && min.z >= q.minZ - PAD && max.z <= q.maxZ + PAD);
 			if (!zone) return;
-			// A thing inside a doorway wall can show on both sides.
-			const both = this.graph.zones.some((q) => q !== zone && min.x <= q.maxX && max.x >= q.minX && min.z <= q.maxZ && max.z >= q.minZ);
+			// A wall between two rooms shows on both sides. The margin covers rounding where it ends exactly on the edge of the next room.
+			const both = this.graph.zones.some((q) => q !== zone && min.x <= q.maxX + EDGE && max.x >= q.minX - EDGE && min.z <= q.maxZ + EDGE && max.z >= q.minZ - EDGE);
 			if (both) return;
 			const list = this.fixed.get(zone.id);
 			if (list) list.push(o);
