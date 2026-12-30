@@ -360,14 +360,14 @@ varying vec3 vEyeWorld;
 	// The lids and lashes shade the ball: most from above, then toward both corners.
 	// The edge moves with gaze and blink. Right below it lies the dark line of lashes and wet lid.
 	float below = uLid - 0.12 * eye.x * eye.x - eye.y;
-	chLidShade = ( 1.0 - 0.58 * exp( - max( below, 0.0 ) / 0.20 ) ) * ( 1.0 - 0.72 * exp( - pow2( max( below, 0.0 ) / 0.085 ) ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
+	chLidShade = ( 1.0 - 0.42 * exp( - max( below, 0.0 ) / 0.20 ) ) * ( 1.0 - 0.72 * exp( - pow2( max( below, 0.0 ) / 0.085 ) ) ) * ( 1.0 - 0.30 * smoothstep( - 0.25, - 0.7, eye.y ) ) * ( 1.0 - 0.22 * smoothstep( 0.45, 1.0, abs( eye.x ) ) );
 	// The painted ball turns brown behind the visible part; a side glance must still show white.
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.60, 0.545, 0.52 ), smoothstep( 0.60, 0.80, rim ) );
 	vec3 sclera = vec3( 0.52, 0.475, 0.445 ) * mix( vec3( 1.0 ), vec3( 1.0, 0.86, 0.83 ), smoothstep( 0.6, 1.05, abs( eye.x ) ) );
 	diffuseColor.rgb *= mix( sclera, mix( vec3( 1.0, 0.94, 0.88 ), vec3( 0.35 ), 1.0 - smoothstep( 0.14, 0.22, rim ) ), chCornea );
 	diffuseColor.rgb *= 1.0 - 0.35 * exp( - pow2( ( rim - 0.50 ) / 0.06 ) );
 	// The wet lid margin and the lashes in front of the ball: dark whatever the light does.
-	diffuseColor.rgb *= 1.0 - 0.8 * exp( - pow2( max( below, 0.0 ) / 0.10 ) );
+	diffuseColor.rgb *= 1.0 - 0.55 * exp( - pow2( max( below, 0.0 ) / 0.08 ) );
 `,
 		surface: /* glsl */ `
 	roughnessFactor = mix( 0.24, 0.06, chCornea );
