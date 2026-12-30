@@ -160,7 +160,7 @@ export class Breakables {
 		for (const o of this.objects) {
 			if (o.broken || !ray.intersectBox(o.box, at) || at.distanceTo(ray.origin) > (best?.dist ?? maxDist)) continue;
 			for (const p of o.parts) {
-				if (p.flat || !ray.intersectsBox(p.box)) continue;
+				if ((p.flat && !p.unit) || !ray.intersectsBox(p.box)) continue;
 				const d = p.hit(ray);
 				if (d !== null && d <= (best?.dist ?? maxDist)) best = { object: o, dist: d };
 			}

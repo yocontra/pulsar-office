@@ -49,7 +49,7 @@ export interface Fixture {
 }
 export type Surface = "plaster" | "wood" | "metal" | "plastic" | "glass" | "cloth" | "carpet" | "paper" | "lamp";
 export interface SurfaceHit { dist: number; pos: THREE.Vector3; normal: THREE.Vector3; mesh: THREE.Mesh; instance: number; color: number; surface: Surface; fixture: Fixture | null }
-export interface WreckFx { sparks(at: THREE.Vector3, n: number, speed: number): void; dust(at: THREE.Vector3, dir: XYZ, color: number, big: boolean): void }
+export interface WreckFx { hit(at: THREE.Vector3, normal: THREE.Vector3, surface: "plaster" | "wood" | "metal" | "carpet"): void; sparks(at: THREE.Vector3, n: number, speed: number): void; dust(at: THREE.Vector3, dir: XYZ, color: number, big: boolean): void }
 
 const SOUND: Record<Surface, PropMaterial> = { plaster: "ceramic", wood: "wood", metal: "metal", plastic: "plastic", glass: "glass", cloth: "paper", carpet: "paper", paper: "paper", lamp: "glass" };
 /** Mark, its size for a bullet, whether it takes the colour of the skin, and how many chips fly. */
@@ -152,7 +152,7 @@ export class Wrecks {
 	}
 
 	/** The first surface on the way, with its material and colour. */
-	raycast(origin: XYZ, dir: XYZ, max: number): SurfaceHit | null {
+	raycast(origin: XYZ, dir: XYZ, max: number, skip?: Fixture): SurfaceHit | null {
 		const { caster, found } = this, at = new THREE.Vector3();
 		caster.ray.origin.copy(origin as THREE.Vector3); caster.ray.direction.copy(dir as THREE.Vector3).normalize();
 		caster.near = 0; caster.far = max;
@@ -168,10 +168,10 @@ export class Wrecks {
 		let best: THREE.Intersection | null = null;
 		for (const { mesh, enter } of list) {
 			if (best && enter > best.distance) break;
-			if (!shown(mesh)) continue;
+			if (!shown(mesh) || (skip && this.owner.get(mesh) === skip)) continue;
 			found.length = 0;
 			((mesh as THREE.InstancedMesh).isInstancedMesh ? THREE.InstancedMesh : THREE.Mesh).prototype.raycast.call(mesh, caster, found);
-			for (const h of found) if (!best || h.distance < best.distance) best = h;
+			for (const h of found) if (!(skip && h.instanceId !== undefined && this.instances.get(mesh as THREE.InstancedMesh)?.get(h.instanceId) === skip) && (!best || h.distance < best.distance)) best = h;
 			if (best) caster.far = best.distance;
 		}
 		if (!best) return null;
@@ -202,8 +202,19 @@ export class Wrecks {
 		for (const top of this.breakables.above(box)) this.breakObject(top, dir);
 	}
 
-	/** One bullet. */
-	bullet(h: SurfaceHit, dir: XYZ): void {
+	/**
+	 * One bullet. What breaks is what the crosshair is on; a hole in a wall goes where the barrel pointed.
+	 * Returns the place of the hit.
+	 */
+	shot(aimed: SurfaceHit, origin: THREE.Vector3, dir: THREE.Vector3, barrel: THREE.Vector3): THREE.Vector3 {
+		const breaks = (aimed.fixture && !this.isDown(aimed.fixture)) || aimed.mesh.userData.fixture?.kind === "bits";
+		const h = !breaks && barrel.dot(dir) > 0.998 ? this.raycast(origin, barrel, 40) ?? aimed : aimed;
+		this.bullet(h, dir);
+		return h.pos;
+	}
+
+
+	private bullet(h: SurfaceHit, dir: XYZ): void {
 		const f = h.fixture;
 		if (f && !this.isDown(f)) {
 			const n = (this.hits.get(f.key) ?? 0) + 1;
@@ -212,7 +223,7 @@ export class Wrecks {
 			const holds = f.kind === "board" ? n < 2 : f.kind === "crt" ? h.mesh.name.includes("Screen") || h.surface === "glass" ? false : n < 3 : false;
 			if (!holds) this.wreck(f, dir, false, h);
 			else if (f.sparks) this.fx.sparks(h.pos, 8, 1.8);
-			if (f.kind !== "board" && f.kind !== "hang") { if (holds) this.debris(h, 1); return; }
+			if (f.kind !== "board") { if (holds) this.debris(h, 1); return; }
 		}
 		if (h.mesh.userData.fixture?.kind === "bits") { this.breakBit(h, dir); return; }
 		this.mark(h, 1);
@@ -238,9 +249,9 @@ export class Wrecks {
 		const f = h.fixture;
 		if (f && !this.isDown(f)) { this.wreck(f, dir, false, h); return; }
 		if (h.mesh.userData.fixture?.kind === "bits") { this.breakBit(h, dir); return; }
-		if (saw) { this.debris(h, 0.6); return; }
+		if (saw) { this.debris(h, 0.6, true); return; }
 		if (!MOVES.test(h.mesh.name) && h.surface !== "cloth" && h.surface !== "carpet" && h.surface !== "lamp") this.props.addDecal(h.pos, h.normal, h.surface === "glass" ? "crack" : "dent", (heavy ? 0.2 : 0.14) * (h.surface === "glass" ? 3 : 1));
-		this.debris(h, heavy ? 1.4 : 0.8);
+		this.debris(h, heavy ? 1.4 : 0.8, true);
 	}
 
 	private isDown(f: Fixture): boolean { return this.smashed.has(f.key); }
@@ -251,12 +262,13 @@ export class Wrecks {
 		this.debris(h, k);
 	}
 
-	private debris(h: SurfaceHit, k: number): void {
+	private debris(h: SurfaceHit, k: number, stroke = false): void {
 		const n = MARK[h.surface][3], c = h.color, d = shade(c, 0.6);
 		if (!n) return;
 		this.props.chips(h.pos, h.normal, h.surface === "wood" ? [0xb98d5c, 0x8c6238, c] : h.surface === "plaster" ? [0xd9d6cb, 0xc4c0b4, 0xe8e6de] : [c, d], Math.round(n * k), h.surface === "wood" ? 0.42 : h.surface === "glass" ? 0.4 : 0.26);
-		if (h.surface === "metal") this.fx.sparks(h.pos, 8, 2.4);
-		else this.fx.dust(h.pos, h.normal, h.surface === "plaster" ? 0xdedbd0 : h.surface === "wood" ? 0xa98a64 : c, h.surface === "plaster");
+		// A stroke against the building already has its dust and its sound from the weapon.
+		if (h.surface === "plaster" || h.surface === "wood" || h.surface === "metal" || h.surface === "carpet") { if (!stroke) this.fx.hit(h.pos, h.normal, h.surface); return; }
+		this.fx.dust(h.pos, h.normal, c, false);
 		this.sound(h.pos, 2.2 + k, SOUND[h.surface]);
 	}
 
@@ -298,7 +310,7 @@ export class Wrecks {
 				for (const m of hidden) m.visible = false;
 				if (quiet) break;
 				this.props.burst(box, f.colors, d, f.material, Boolean(f.spill));
-				for (let i = 1; i < (f.spill ?? 0); i++) { const a = i * 2.4, r = 0.18 + i * 0.09; this.props.addDecal({ x: at.x + Math.cos(a) * r, y: 0, z: at.z + Math.sin(a) * r }, UP, "coffee", 0.34 + 0.07 * i, 0x7f8f92); }
+				for (let i = 1; i < (f.spill ?? 0); i++) { const a = i * 2.4, r = 0.18 + i * 0.09; this.props.addDecal({ x: at.x + Math.cos(a) * r, y: 0, z: at.z + Math.sin(a) * r }, UP, "water", 0.42 + 0.08 * i); }
 				if (f.pages) this.props.throwPages(at, d, f.pages);
 				for (const top of this.breakables.above(box)) this.breakObject(top, d);
 				break;
@@ -321,7 +333,7 @@ export class Wrecks {
 					for (const r of rest) { r.o.matrixAutoUpdate = false; r.o.matrix.multiplyMatrices(r.inv, new THREE.Matrix4().multiplyMatrices(m, r.m)); r.o.matrixWorldNeedsUpdate = true; }
 				};
 				const lowest = (m: THREE.Matrix4) => Math.min(...(f.objects ?? []).map((o, i) => lowestOf(o, m, rest[i]!.m)), ...(f.on ?? []).filter(([, i]) => i >= 0).map(([g, i]) => { const q = new THREE.Matrix4(); if (f.many && g !== f.on![0]![0]) return Infinity; g.getMatrixAt(i, q); return lowestOf(g, m, q); }));
-				this.fall({ box, facing: f.kind === "topple" ? undefined : f.facing, flat: f.flat, axis: f.axis, roll: f.roll, ground: f.ground, sink: f.many ? 0.12 : 0, material: f.material, move, lowest }, d, quiet, () => this.settle(f));
+				this.fall({ box, facing: f.kind === "topple" ? undefined : f.facing, flat: f.flat, axis: f.axis, roll: f.roll, ground: f.ground, sink: f.many ? 0.12 : 0, material: f.material, move, lowest, self: f }, d, quiet, () => this.settle(f));
 				break;
 			}
 		}
@@ -379,6 +391,7 @@ export class Wrecks {
 			// The mark is put where the point will be when the picture hangs still.
 			const pivot = new THREE.Vector3(base.x, base.y + hook, base.z), q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)), end);
 			h.pos.sub(pivot).applyQuaternion(q).add(pivot);
+			this.props.addDecal(h.pos, h.normal, "crack", 0.62);
 		}
 		let t = 0;
 		this.props.animate((dt) => { t += dt; const on = t < 1.6; set(on ? end * (1 - Math.exp(-3.2 * t) * Math.cos(t * 9)) : end); if (!on) this.settle(f); return on; });
@@ -394,7 +407,7 @@ export class Wrecks {
 	}
 
 	/** Turns and drops one rigid thing until it lies on what is below it. */
-	private fall(o: { box: THREE.Box3; facing?: number; flat?: boolean; axis?: [number, number, number]; roll?: number; ground?: number; sink?: number; material: PropMaterial; move(m: THREE.Matrix4): void; lowest(m: THREE.Matrix4): number }, dir: XYZ, quiet: boolean, done: () => void): void {
+	private fall(o: { box: THREE.Box3; facing?: number; flat?: boolean; axis?: [number, number, number]; roll?: number; ground?: number; sink?: number; self?: Fixture; material: PropMaterial; move(m: THREE.Matrix4): void; lowest(m: THREE.Matrix4): number }, dir: XYZ, quiet: boolean, done: () => void): void {
 		const s = o.box.getSize(new THREE.Vector3()), c = o.box.getCenter(new THREE.Vector3()), pivot = new THREE.Vector3(c.x, o.box.min.y, c.z), shift = new THREE.Vector3();
 		const turn = new THREE.Vector3(), roll = new THREE.Vector3(0, 0, 1);
 		let angle: number;
@@ -420,7 +433,14 @@ export class Wrecks {
 			at.copy(o.roll ? c : pivot);
 			return m.makeRotationFromQuaternion(q).setPosition(at.clone().addScaledVector(shift, out).setY(at.y + drop).sub(at.clone().applyQuaternion(q)));
 		};
-		const floor = o.ground ?? this.props.supportBelow(c.x + shift.x, o.box.min.y + 0.03, c.z + shift.z);
+		const below = o.self && o.ground === undefined ? this.raycast({ x: c.x + shift.x, y: o.box.min.y + 0.03, z: c.z + shift.z }, { x: 0, y: -1, z: 0 }, 4, o.self) : null;
+		const floor = o.ground ?? below?.pos.y ?? this.props.supportBelow(c.x + shift.x, o.box.min.y + 0.03, c.z + shift.z);
+		if (o.facing === undefined && !o.flat && !o.sink) {
+			// It comes to rest where its middle is lowest: a lamp lies on its shade and its foot, not on the shade alone.
+			let best = Infinity, rest = angle;
+			for (let i = -4; i <= 10; i++) { angle = Math.PI / 2 + i * 0.05; const p = pose(1, 0, 1), up = at.copy(c).applyMatrix4(p).y - o.lowest(p); if (up < best) { best = up; rest = angle; } }
+			angle = rest;
+		}
 		const drop = floor + 0.002 - (o.sink ?? 0) - o.lowest(pose(1, 0, 1));
 		if (quiet) { o.move(pose(1, drop, 1)); done(); return; }
 		const T = Math.max(o.facing !== undefined || o.flat ? 0.2 : 0.55, Math.sqrt((2 * Math.abs(drop)) / 9.81));

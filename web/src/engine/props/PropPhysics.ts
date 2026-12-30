@@ -27,7 +27,7 @@ export interface PropState {
 export interface TerminalRig { setTerminalPose(deskKey: string, pose: THREE.Matrix4): void }
 
 const DECAL_CAP = 128;
-const DECALS: readonly DecalKind[] = ["bullet", "dent", "coffee", "punch", "splinter", "crack"];
+const DECALS: readonly DecalKind[] = ["bullet", "dent", "coffee", "punch", "splinter", "crack", "water"];
 const LOOSE_CAP = { casing: 96, shard: 420, leaf: 48 } as const;
 type LooseKind = keyof typeof LOOSE_CAP;
 const isLoose = (k: PropKind): k is LooseKind => k in LOOSE_CAP;
@@ -109,7 +109,7 @@ export class PropPhysics {
 		}
 		for (const kind of DECALS) {
 			const tex = decalTexture(kind);
-			const material = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, roughness: kind === "coffee" ? 0.35 : kind === "crack" ? 0.25 : 0.9 });
+			const material = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, roughness: kind === "coffee" ? 0.35 : kind === "water" ? 0.04 : kind === "crack" ? 0.25 : 0.9 });
 			const mesh = this.instanced(new THREE.PlaneGeometry(1, 1), material, DECAL_CAP, `PropDecal_${kind}`, false);
 			// Drawn from the start with no instances, so that its shader is ready before the first hit.
 			for (let i = 0; i < DECAL_CAP; i++) mesh.setColorAt(i, this.tint.setHex(0xffffff));
@@ -459,7 +459,7 @@ export class PropPhysics {
 		}
 		if (wet) {
 			const h = this.solver.raycast((box.min.x + box.max.x) / 2, box.min.y + 0.03, (box.min.z + box.max.z) / 2, 0, -1, 0, 1.4, 0, true);
-			if (h) this.addDecal(h, { x: h.nx, y: h.ny, z: h.nz }, "coffee", 0.3, 0x8f9a9c);
+			if (h) this.addDecal(h, { x: h.nx, y: h.ny, z: h.nz }, "water", 0.3);
 		}
 		this.onImpact?.({ pos: box.getCenter(new THREE.Vector3()), speed: 4.5, material: "stone", kind: "mug", broke: true, sound });
 	}

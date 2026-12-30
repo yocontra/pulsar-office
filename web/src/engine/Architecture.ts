@@ -2431,7 +2431,8 @@ export function buildArchitecture(
 		{ spec: coffee.door, special: "coffee" },
 	];
 
-	const signFixture = (blade: THREE.Mesh, beacon: THREE.Mesh, id: string, across: boolean): Fixture => ({ kind: "fall", key: `sign:${id}`, material: "plastic", colors: [0xcbcdcd, 0x0a221d, 0xe8ecea], objects: [blade, beacon], sparks: true, dead: [blade, beacon], flat: true, depth: across ? 0.05 : 0.05 });
+	const darkSigns = new Set<string>();
+	const signFixture = (blade: THREE.Mesh, beacon: THREE.Mesh, id: string, across: boolean): Fixture => ({ kind: "fall", onBreak: () => { darkSigns.add(id); }, key: `sign:${id}`, material: "plastic", colors: [0xcbcdcd, 0x0a221d, 0xe8ecea], objects: [blade, beacon], sparks: true, dead: [blade, beacon], flat: true, depth: across ? 0.05 : 0.05 });
 	for (const { spec: d, special } of allDoors) {
 		const room = special ? undefined : layout.rooms.find((r) => r.id === d.roomId);
 		const hasAlert = special ? false : Boolean(room?.hasAlert);
@@ -2722,7 +2723,8 @@ export function buildArchitecture(
 				dc.beaconBulb.emissive.setHex(0xff1e32);
 				glow(dc.beaconBulb, 1.8 + pulse * 3.6);
 				glow(dc.bladeMat, 0.92 + pulse * 0.28);
-				alerting.push({
+				// A sign that is down lights nothing.
+				if (!darkSigns.has(dc.spec.roomId)) alerting.push({
 					dc,
 					dist: Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z),
 				});

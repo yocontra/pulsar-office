@@ -298,7 +298,7 @@ export function planProps(layout: FloorLayout): PropPlan {
 			contacts.push({ x: c.counterPos.x + dx, y: COUNTER_TOP_Y, z: c.counterPos.z + dz, hx: hx * 0.95, hz: hz * 0.95, yaw: 0 });
 		}
 		box(c.maxX - 0.13, c.counterPos.z, 0.12, 1.8, 1.702, 1.738, "wood");
-		box(c.coolerPos.x, c.coolerPos.z, 0.19, 0.19, 0, 1.3, "plastic");
+		box(c.coolerPos.x, c.coolerPos.z, 0.19, 0.19, 0, 1.03, "plastic");
 		for (const z of [c.minZ + 0.65, c.maxZ - 0.65]) box(c.maxX - 0.55, z, 0.2, 0.2, 0, 0.42, "stone", true);
 		c.tables.forEach((t, i) => {
 			box(t.x, t.z, 0.52, 0.52, 0.739, CAFE_TOP_Y, "wood", true);

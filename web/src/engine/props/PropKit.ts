@@ -374,10 +374,10 @@ export function cracks(c: CanvasRenderingContext2D, x: number, y: number, reach:
 	g.addColorStop(0, `${light}0.95)`); g.addColorStop(1, `${light}0)`); c.fillStyle = g; c.beginPath(); c.arc(x, y, reach * 0.07, 0, 7); c.fill();
 }
 
-export type DecalKind = "bullet" | "dent" | "coffee" | "punch" | "splinter" | "crack";
+export type DecalKind = "bullet" | "dent" | "coffee" | "punch" | "splinter" | "crack" | "water";
 /** Single-image texture for one kind of dynamic decal. */
 export function decalTexture(kind: DecalKind): THREE.CanvasTexture {
-	const size = kind === "coffee" || kind === "crack" ? 256 : 128;
+	const size = kind === "coffee" || kind === "crack" || kind === "water" ? 256 : 128;
 	const cv = document.createElement("canvas");
 	cv.width = cv.height = size;
 	const c = cv.getContext("2d")!;
@@ -407,7 +407,7 @@ export function decalTexture(kind: DecalKind): THREE.CanvasTexture {
 		cracks(c, m, m, size * 0.48, rnd, 13, "rgba(226,236,238,");
 		c.beginPath(); for (let i = 0; i < 14; i++) { const t = (i / 14) * 6.283, r = 6 + rnd() * 5; c.lineTo(m + Math.cos(t) * r, m + Math.sin(t) * r); } c.closePath(); c.fillStyle = "rgba(6,8,9,1)"; c.fill();
 	} else {
-		const drop = (x: number, y: number, r: number) => { c.beginPath(); for (let i = 0; i <= 40; i++) { const t = (i / 40) * 6.283; const q = r * (1 + 0.13 * Math.sin(t * 3 + 1) + 0.09 * Math.sin(t * 7 + 2)); c.lineTo(x + Math.cos(t) * q, y + Math.sin(t) * q); } c.closePath(); c.fillStyle = "rgba(70,30,6,0.84)"; c.fill(); c.strokeStyle = "rgba(44,17,3,0.7)"; c.lineWidth = 2; c.stroke(); };
+		const drop = (x: number, y: number, r: number) => { c.beginPath(); for (let i = 0; i <= 40; i++) { const t = (i / 40) * 6.283; const q = r * (1 + 0.13 * Math.sin(t * 3 + 1) + 0.09 * Math.sin(t * 7 + 2)); c.lineTo(x + Math.cos(t) * q, y + Math.sin(t) * q); } c.closePath(); c.fillStyle = kind === "water" ? "rgba(52,60,62,0.26)" : "rgba(70,30,6,0.84)"; c.fill(); c.strokeStyle = kind === "water" ? "rgba(40,48,50,0.2)" : "rgba(44,17,3,0.7)"; c.lineWidth = 2; c.stroke(); };
 		drop(m, m, 62);
 		for (let i = 0; i < 24; i++) { const t = rnd() * 6.28, d = 62 + rnd() * 54; drop(m + Math.cos(t) * d, m + Math.sin(t) * d, 1.5 + rnd() * 6); }
 	}

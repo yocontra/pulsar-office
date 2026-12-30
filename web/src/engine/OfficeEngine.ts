@@ -1441,7 +1441,7 @@ export class OfficeEngine {
 		// A bullet breaks the first thing it meets; a swing clears what stands in its way.
 		const targets = eq === "gun" ? (thing && !(first && first.dist < thing.dist - 0.06) ? [thing.object] : []) : (this.breakables?.sweep(origin, fwd, clear, eq === "bat" ? 0.24 : 0.14).slice(0, heavy ? 6 : 3) ?? []);
 		if (eq !== "gun") this.wrecks?.stroke(origin, fwd, reach, skin, heavy, eq === "saw", targets.length > 0 || bestHitPos !== null);
-		else if (skin && !bestHitPos && !targets.length && !(first?.prop && first.prop !== "terminal" && first.dist < skin.dist)) this.wrecks!.bullet(skin, fwd);
+		const shotAt = eq === "gun" && skin && !bestHitPos && !targets.length && !(first?.prop && first.prop !== "terminal" && first.dist < skin.dist) ? this.wrecks!.shot(skin, origin, fwd, this.weapons.lastShot) : null;
 		for (const o of targets) {
 			this.wrecks!.breakObject(o, fwd);
 			if (eq === "gun") { bestId = null; bestHitPos = null; }
@@ -1458,8 +1458,8 @@ export class OfficeEngine {
 		}
 		if (eq === "gun") {
 			const muzzleWorld = this.weapons.getMuzzleWorldPos();
-			const endWorld = bestHitPos ?? muzzleWorld.clone().addScaledVector(fwd, 18);
-			this.weapons.spawnShotTracer(muzzleWorld, endWorld);
+			const endWorld = bestHitPos ?? shotAt ?? (targets.length || first ? skin?.pos : null) ?? muzzleWorld.clone().addScaledVector(fwd, 18);
+			this.weapons.spawnShotTracer(muzzleWorld, endWorld, !bestHitPos && skin !== null);
 		}
 
 		// The exact place of the hit. A wide bat stroke may miss every zone: then the capsule height decides.

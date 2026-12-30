@@ -577,13 +577,14 @@ export class WeaponSystem {
 	}
 
 	/** Show the shot. A miss is traced against the building, so that it leaves a mark where it lands. */
-	spawnShotTracer(fromWorld: THREE.Vector3, toWorld: THREE.Vector3): void {
+	spawnShotTracer(fromWorld: THREE.Vector3, toWorld: THREE.Vector3, marked = false): void {
 		const end = this.va.copy(toWorld), dir = this.vb.copy(toWorld).sub(this.camera.position);
 		const len = dir.length();
 		// A miss goes where the barrel pointed, not where the crosshair is.
-		if (len > 17) end.copy(this.camera.position).addScaledVector(dir.copy(this.shotDir), len);
+		if (len > 17 && !marked) end.copy(this.camera.position).addScaledVector(dir.copy(this.shotDir), len);
 		else dir.divideScalar(len || 1);
-		const hit = playerMotion.layout ? raycastLayout(playerMotion.layout, this.camera.position.x, this.camera.position.y, this.camera.position.z, dir.x, dir.y, dir.z, 40) : null;
+		// The engine has already found the surface and marked it.
+		const hit = !marked && playerMotion.layout ? raycastLayout(playerMotion.layout, this.camera.position.x, this.camera.position.y, this.camera.position.z, dir.x, dir.y, dir.z, 40) : null;
 		// The engine sends a point 18 m out for a miss; anything nearer is a person.
 		if (hit && (len > 17 || hit.t < len - 1.2)) {
 			const solid = this.furnitureHit(dir, hit);
@@ -641,9 +642,14 @@ export class WeaponSystem {
 		if (this.sinceContact < 0.05 && this.equipped !== "gun" && !this.struck) this.stopOnTarget();
 	}
 
+	/** Where the last bullet went: a little off the crosshair. */
+	get lastShot(): THREE.Vector3 { return this.shotDir; }
+
 	/** Sparks and dust for things that break. The particles are the pooled ones of the weapons. */
 	readonly debrisFx = {
 		sparks: (at: THREE.Vector3, n: number, speed: number) => this.fx.sparks(at, n, speed),
+		/** Dust and sound of a bullet in the building, without a mark. */
+		hit: (at: THREE.Vector3, normal: THREE.Vector3, surface: HitSurface) => this.hitSurface(at, normal, surface, 1, false),
 		dust: (at: THREE.Vector3, dir: { x: number; y: number; z: number }, color: number, big: boolean) => this.fx.puff(at, this.va.set(dir.x * 0.5, dir.y * 0.5 + 0.1, dir.z * 0.5), 0.05, big ? 0.42 : 0.2, big ? 1.1 : 0.55, big ? 0.34 : 0.2, color),
 	};
 
