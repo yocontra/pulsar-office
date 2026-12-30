@@ -32,6 +32,7 @@ import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, ro
 import { roomCeilingGrid } from "./materials/ceilingGrid.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { buildFurniture } from "./props/Furniture.ts";
+import { buildLaptopKit, drawLaptopScreen, LAPTOP_SCREEN } from "./props/Laptop.ts";
 import { LOBBY_BENCH, LOBBY_TABLE, planFurniture } from "./props/PropPlan.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -1089,9 +1090,12 @@ export function buildArchitecture(
 		roughness: 0.4, // satin lacquer, about 0.23 with the map: the ceiling lamps show in it
 		metalness: 0,
 	});
-	const laptopAlumMat = new THREE.MeshStandardMaterial({ color: 0xbac2c4, roughness: 0.28, metalness: 0.88 });
-	const laptopKeyMat = new THREE.MeshStandardMaterial({ color: 0x1e2426, roughness: 0.72 });
-	disposables.push(confWalnutMat, laptopAlumMat, laptopKeyMat);
+	const laptops = buildLaptopKit(surf, maxAniso);
+	/** Seats whose laptop was hit. It stays a wreck when the people change. */
+	const brokenLaptops: Set<string> = (group.userData.brokenLaptops = new Set<string>());
+	const laptopKey = (roomId: string, seat: number) => `laptop:${roomId}:${seat}`;
+	const shared = new Set<unknown>([laptops.material, laptops.whole, laptops.wreck, laptops.plane]);
+	disposables.push(confWalnutMat, laptops);
 
 	const createEmissiveCanvasMat = (
 		tex: THREE.CanvasTexture,
@@ -1114,13 +1118,13 @@ export function buildArchitecture(
 		obj.traverse((child) => {
 			if ((child as THREE.Mesh).isMesh) {
 				const m = child as THREE.Mesh;
-				if (m.geometry && !seen.has(m.geometry)) {
+				if (m.geometry && !shared.has(m.geometry) && !seen.has(m.geometry)) {
 					seen.add(m.geometry);
 					m.geometry.dispose();
 				}
 				const mats = Array.isArray(m.material) ? m.material : [m.material];
 				for (const mat of mats) {
-					if (!mat || mat === laptopAlumMat || mat === laptopKeyMat || seen.has(mat)) continue;
+					if (!mat || shared.has(mat) || seen.has(mat)) continue;
 					const map = (mat as THREE.MeshStandardMaterial).map;
 					if (map && !seen.has(map)) {
 						seen.add(map);
@@ -1534,49 +1538,22 @@ export function buildArchitecture(
 			lg.position.set(slot.pos.x + fx * distTowardTable, 0.788, slot.pos.z + fz * distTowardTable);
 			lg.rotation.y = slot.facingYaw + Math.PI;
 
-			const base = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.024, 0.25), laptopAlumMat);
-			base.castShadow = true;
-			lg.add(base);
-			const kb = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.004, 0.12), laptopKeyMat);
-			kb.position.set(0, 0.014, 0.03);
-			lg.add(kb);
-			const lidPivot = new THREE.Group();
-			lidPivot.position.set(0, 0.012, -0.115);
-			lidPivot.rotation.x = -0.34;
-			const lid = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.23, 0.012), laptopAlumMat);
-			lid.position.set(0, 0.115, 0);
-			lid.castShadow = true;
-			lidPivot.add(lid);
-
-			const { canvas: lc, ctx: lctx } = createHiDpiCanvas(256, 160);
-			lctx.fillStyle = "#04161a";
-			lctx.fillRect(0, 0, 256, 160);
-			const accent = `#${(item.colorHex ?? 0x5ce1e6).toString(16).padStart(6, "0")}`;
-			lctx.fillStyle = accent;
-			lctx.fillRect(0, 0, 256, 26);
-			lctx.fillStyle = "#04161a";
-			lctx.font = '700 13px "SF Mono", Menlo, monospace';
-			lctx.fillText(item.label.toUpperCase().slice(0, 24), 8, 17);
-			lctx.fillStyle = accent;
-			lctx.font = '500 12px "SF Mono", Menlo, monospace';
-			lctx.fillText("> running subtask...", 10, 52);
-			lctx.fillText("+ analyzing module", 10, 76);
-			lctx.fillText("✓ assertions green", 10, 100);
-			lctx.fillText("▮ syncing to lead", 10, 128);
+			const key = laptopKey(h.spec.id, item.seatIndex);
+			const state = brokenLaptops.has(key) ? "wreck" : "whole";
+			const body = new THREE.Mesh(laptops[state], laptops.material);
+			body.castShadow = body.receiveShadow = true;
+			const lc = document.createElement("canvas");
+			lc.width = LAPTOP_SCREEN.pxW; lc.height = LAPTOP_SCREEN.pxH;
+			drawLaptopScreen(lc.getContext("2d")!, item.label, `#${(item.colorHex ?? 0x5ce1e6).toString(16).padStart(6, "0")}`, state === "wreck");
 			const scrTex = configureCanvasTex(new THREE.CanvasTexture(lc), maxAniso);
 			const scr = new THREE.Mesh(
-				new THREE.PlaneGeometry(0.33, 0.20),
-				new THREE.MeshStandardMaterial({
-					map: scrTex,
-					emissiveMap: scrTex,
-					emissive: 0xffffff,
-					emissiveIntensity: 1.1,
-				}),
+				laptops.plane,
+				new THREE.MeshStandardMaterial({ map: scrTex, emissiveMap: scrTex, emissive: 0xffffff, emissiveIntensity: 0.85, roughness: 0.32 }),
 			);
-			scr.position.set(0, 0.115, 0.008);
-			lidPivot.add(scr);
-			lg.add(lidPivot);
-			lg.userData = { scrTex };
+			scr.matrixAutoUpdate = false;
+			scr.matrix.copy(laptops.screen[state]);
+			lg.add(body, scr);
+			lg.userData = { fixture: { kind: "laptop", key } };
 			h.laptopGroup.add(lg);
 		}
 	};
