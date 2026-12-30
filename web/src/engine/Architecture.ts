@@ -18,6 +18,7 @@ import {
 } from "./FloorLayout.ts";
 import { COUNTER_TOP_Y } from "./props/PropPlan.ts";
 import { tableGlass } from "./props/Glassware.ts";
+import { SCREEN_H_M, SCREEN_W_M, createConferenceScreen, huddleBoard, type ConferenceScreen, type ScreenState } from "./ConferenceScreen.ts";
 import { lathe } from "./props/PropKit.ts";
 import {
 	SURFACE_ALBEDO,
@@ -87,7 +88,7 @@ export interface OfficeArchitecture {
 	updateBossFolders(folders: BossFolderItem[]): void;
 	setWeaponRackVisible(kind: WeaponKind, visible: boolean): void;
 	setCeilingsVisible(visible: boolean): void;
-	updateConferenceBoard(meeting: MeetingState | null, roomIndex?: number): void;
+	updateConferenceBoard(meeting: MeetingState | null, roomIndex?: number, people?: string[]): void;
 	updateConferenceHuddle(
 		leadName: string,
 		project: string,
@@ -1144,101 +1145,14 @@ export function buildArchitecture(
 	interface ConfHandle {
 		spec: (typeof layout.conferenceRooms)[number];
 		speakerRingMat: THREE.MeshStandardMaterial;
-		wbCtx: CanvasRenderingContext2D;
-		wbTex: THREE.CanvasTexture;
+		screen: ConferenceScreen;
 		laptopGroup: THREE.Group;
 		lastLaptopKey: string;
 		lastDoorKey: string;
 	}
-	const WB_W = 1280;
-	const WB_H = 640;
 	const confHandles: ConfHandle[] = [];
 
-	const drawHeaderOn = (
-		ctx: CanvasRenderingContext2D,
-		opts: {
-			bg: string;
-			border: string;
-			headerBg: string;
-			title: string;
-			titleFont: string;
-			titleColor: string;
-			rightText: string;
-			rightColor: string;
-		},
-	) => {
-		ctx.setTransform(SIGN_SCALE, 0, 0, SIGN_SCALE, 0, 0);
-		ctx.fillStyle = opts.bg;
-		ctx.fillRect(0, 0, WB_W, WB_H);
-		ctx.strokeStyle = opts.border;
-		ctx.lineWidth = 6;
-		ctx.strokeRect(10, 10, WB_W - 20, WB_H - 20);
-		ctx.fillStyle = opts.headerBg;
-		ctx.fillRect(14, 14, WB_W - 28, 92);
-		ctx.fillStyle = opts.titleColor;
-		ctx.font = opts.titleFont;
-		ctx.textAlign = "left";
-		ctx.textBaseline = "middle";
-		ctx.fillText(opts.title, 40, 58);
-		ctx.textAlign = "right";
-		ctx.font = '600 22px "SF Mono", Menlo, monospace';
-		ctx.fillStyle = opts.rightColor;
-		ctx.fillText(opts.rightText, WB_W - 40, 58);
-		ctx.textAlign = "left";
-	};
-
-	const renderConfBoard = (h: ConfHandle, meeting: MeetingState | null) => {
-		const accent = meeting?.interruptedByOperator ? "#ffbe5c" : meeting?.active ? "#5ef2c2" : undefined;
-		drawHeaderOn(h.wbCtx, {
-			bg: "#081713",
-			border: accent ?? "#2f7c66",
-			headerBg: "#0e2d26",
-			title: meeting?.active ? `MEETING · ${meeting.projectName.toUpperCase()}` : `${h.spec.label} · STANDBY`,
-			titleFont: '700 38px "Helvetica Neue", Helvetica, Arial, sans-serif',
-			titleColor: "#dffaf0",
-			rightText: meeting?.interruptedByOperator
-				? "OPERATOR INTERRUPTED"
-				: meeting?.active
-					? `ROUND ${meeting.round}/${meeting.maxAutoRounds}`
-					: "RESERVED",
-			rightColor: accent ?? "#7cb8a6",
-		});
-		if (!meeting?.active) {
-			h.wbCtx.fillStyle = "#8bc8b6";
-			h.wbCtx.font = '500 28px "SF Mono", Menlo, monospace';
-			h.wbCtx.fillText("This room is reserved for a meeting.", 44, 190);
-			h.wbCtx.fillText("You will be told when it is yours.", 44, 240);
-			h.wbCtx.fillText("Please leave each chair as you found it.", 44, 290);
-		} else {
-			h.wbCtx.fillStyle = "#f2dca2";
-			h.wbCtx.font = '600 22px "SF Mono", Menlo, monospace';
-			h.wbCtx.fillText(`AGENDA: ${meeting.agenda.slice(0, 74)}`, 40, 144);
-			let y = 205;
-			for (const msg of meeting.messages.slice(-6)) {
-				const isOp = msg.speakerId === "operator";
-				h.wbCtx.fillStyle = isOp ? "#ffbe5c" : "#5ef2c2";
-				h.wbCtx.font = '700 22px "SF Mono", Menlo, monospace';
-				h.wbCtx.fillText(`${msg.speakerName.toUpperCase()}${msg.interrupted ? " (INTERRUPT)" : ""}:`, 40, y);
-				h.wbCtx.fillStyle = "#e6faf2";
-				h.wbCtx.font = '500 22px "Helvetica Neue", Arial, sans-serif';
-				const maxLineW = 1024 - 285;
-				let line = msg.body;
-				if (h.wbCtx.measureText(line).width > maxLineW) {
-					const words = msg.body.split(/\s+/);
-					let fit = "";
-					for (const word of words) {
-						const cand = fit ? `${fit} ${word}` : word;
-						if (h.wbCtx.measureText(`${cand}…`).width <= maxLineW) fit = cand;
-						else break;
-					}
-					line = fit ? `${fit}…` : `${msg.body.slice(0, 58)}…`;
-				}
-				h.wbCtx.fillText(line, 265, y);
-				y += 66;
-			}
-		}
-		h.wbTex.needsUpdate = true;
-	};
+	const standby = (spec: ConfHandle["spec"]): ScreenState => ({ kind: "standby", room: spec.label, seats: spec.seatSlots.length });
 
 	for (const cRoom of layout.conferenceRooms) {
 		addFloor(cRoom.maxX - cRoom.minX, cRoom.maxZ - cRoom.minZ, cRoom.center.x, cRoom.center.z, bossCarpetMat, [
@@ -1307,9 +1221,8 @@ export function buildArchitecture(
 			}
 		}
 
-		const { canvas: wbCanvas, ctx: wbCtx } = createHiDpiCanvas(WB_W, WB_H);
-		const wbTex = configureCanvasTex(new THREE.CanvasTexture(wbCanvas), maxAniso);
-		disposables.push(wbTex);
+		const screen = createConferenceScreen(cRoom.id, maxAniso);
+		disposables.push(screen.texture);
 
 		const laptopGroup = new THREE.Group();
 		laptopGroup.name = `ConferenceLaptops_${cRoom.id}`;
@@ -1318,32 +1231,26 @@ export function buildArchitecture(
 		const handle: ConfHandle = {
 			spec: cRoom,
 			speakerRingMat,
-			wbCtx,
-			wbTex,
+			screen,
 			laptopGroup,
 			lastLaptopKey: "",
 			lastDoorKey: "",
 		};
-		renderConfBoard(handle, null);
-		const wbFrame = new THREE.Mesh(pictureFrame(5.0, 2.42, 0.03), brassFrameMat);
+		screen.show(standby(cRoom));
+		const wbFrame = new THREE.Mesh(pictureFrame(SCREEN_W_M, SCREEN_H_M, 0.03), brassFrameMat);
 		wbFrame.position.set(cRoom.whiteboardPos.x, cRoom.whiteboardPos.y, cRoom.whiteboardPos.z);
 		wbFrame.rotation.y = cRoom.side === "west" ? Math.PI / 2 : cRoom.side === "east" ? -Math.PI / 2 : 0;
 		group.add(wbFrame);
-		const wbScreen = new THREE.Mesh(
-			new THREE.PlaneGeometry(5.0, 2.42),
-			createEmissiveCanvasMat(wbTex, 0.9, 0.88),
-		);
-		wbScreen.position.z = 0.03;
-		wbFrame.add(wbScreen);
+		screen.mesh.position.z = 0.03;
+		wbFrame.add(screen.mesh);
 		confHandles.push(handle);
 	}
 
 	const getConfHandle = (roomIndex = 0) => confHandles[roomIndex] ?? confHandles[0]!;
 
-	const drawConferenceBoard = (meeting: MeetingState | null, roomIndex = 0) => {
+	const drawConferenceBoard = (meeting: MeetingState | null, roomIndex = 0, people: string[] = []) => {
 		const h = confHandles[roomIndex];
-		if (!h) return;
-		renderConfBoard(h, meeting);
+		h?.screen.show(meeting?.active ? { kind: "meeting", room: h.spec.label, meeting, people } : standby(h.spec));
 	};
 
 	const setConferenceSpeakerState = (mode: "idle" | "agent" | "operator", roomIndex = 0) => {
@@ -1355,132 +1262,9 @@ export function buildArchitecture(
 		glow(h.speakerRingMat, mode === "idle" ? 0.6 : 2.8);
 	};
 
-	const renderDashboardOnBoard = (
-		h: ConfHandle,
-		data: ConferenceScreenContent,
-		badgeOverride?: string,
-	) => {
-		const pct = typeof data.progressPct === "number" ? Math.max(0, Math.min(100, Math.round(data.progressPct))) : null;
-		const statusLabel = (badgeOverride ?? data.statusText ?? (pct !== null ? `${pct}% COMPLETE` : "ACTIVE")).toUpperCase();
-		drawHeaderOn(h.wbCtx, {
-			bg: "#051412",
-			border: "#5ef2c2",
-			headerBg: "#0c2d26",
-			title: data.title.toUpperCase().slice(0, 40),
-			titleFont: '700 32px "Helvetica Neue", Helvetica, Arial, sans-serif',
-			titleColor: "#e6fff5",
-			rightText: statusLabel.slice(0, 22),
-			rightColor: "#5ef2c2",
-		});
-
-		let yCursor = 128;
-		if (data.subtitle) {
-			h.wbCtx.fillStyle = "#9adcc5";
-			h.wbCtx.font = '500 20px "SF Mono", Menlo, monospace';
-			h.wbCtx.fillText(data.subtitle.slice(0, 72), 42, yCursor);
-			yCursor += 30;
-		}
-
-		// Progress bar
-		if (pct !== null) {
-			const barX = 42;
-			const barW = WB_W - 84;
-			const barH = 26;
-			h.wbCtx.fillStyle = "rgba(18, 56, 46, 0.85)";
-			h.wbCtx.fillRect(barX, yCursor, barW, barH);
-			h.wbCtx.strokeStyle = "rgba(94, 242, 194, 0.45)";
-			h.wbCtx.lineWidth = 2;
-			h.wbCtx.strokeRect(barX, yCursor, barW, barH);
-			h.wbCtx.fillStyle = pct >= 90 ? "#4ade80" : pct >= 45 ? "#5ef2c2" : "#ffbe5c";
-			h.wbCtx.fillRect(barX + 2, yCursor + 2, Math.max(4, (barW - 4) * (pct / 100)), barH - 4);
-			h.wbCtx.fillStyle = "#041410";
-			h.wbCtx.font = '700 15px "SF Mono", Menlo, monospace';
-			h.wbCtx.textAlign = "right";
-			h.wbCtx.fillText(`${pct}%`, barX + Math.max(54, barW * (pct / 100) - 8), yCursor + 18);
-			h.wbCtx.textAlign = "left";
-			yCursor += 44;
-		}
-
-		// Left column: task checklist
-		const hasMetrics = Boolean(data.metrics && data.metrics.length > 0);
-		const listW = hasMetrics ? 790 : WB_W - 84;
-		const tasks = data.tasks ?? [];
-		tasks.slice(0, 6).forEach((t) => {
-			const col =
-				t.status === "done"
-					? "#4ade80"
-					: t.status === "blocked"
-						? "#ff5c6a"
-						: t.status === "active"
-							? "#5ef2c2"
-							: "#8ab8a8";
-			const badge =
-				t.status === "done" ? "DONE" : t.status === "blocked" ? "BLKD" : t.status === "active" ? "WORK" : "TODO";
-			h.wbCtx.fillStyle = "rgba(10, 34, 28, 0.85)";
-			h.wbCtx.fillRect(42, yCursor, listW, 50);
-			h.wbCtx.fillStyle = col;
-			h.wbCtx.fillRect(42, yCursor, 8, 50);
-			h.wbCtx.font = '700 16px "SF Mono", Menlo, monospace';
-			h.wbCtx.fillText(badge, 62, yCursor + 31);
-			h.wbCtx.fillStyle = "#e8fff6";
-			h.wbCtx.font = '500 20px "Helvetica Neue", Arial, sans-serif';
-			h.wbCtx.fillText(t.title.slice(0, hasMetrics ? 42 : 66), 132, yCursor + 31);
-			if (t.owner) {
-				h.wbCtx.textAlign = "right";
-				h.wbCtx.fillStyle = "#8bc8b6";
-				h.wbCtx.font = '500 15px "SF Mono", Menlo, monospace';
-				h.wbCtx.fillText(t.owner.slice(0, 14), 42 + listW - 14, yCursor + 31);
-				h.wbCtx.textAlign = "left";
-			}
-			yCursor += 58;
-		});
-
-		// Right column: KPI metric cards
-		if (hasMetrics && data.metrics) {
-			let my = 160 + (pct !== null ? 44 : 0);
-			const mx = 864;
-			const mw = WB_W - mx - 42;
-			for (const m of data.metrics.slice(0, 4)) {
-				const borderCol = m.status === "bad" ? "#ff5c6a" : m.status === "warn" ? "#ffbe5c" : "#3dc49c";
-				h.wbCtx.fillStyle = "rgba(12, 42, 34, 0.88)";
-				h.wbCtx.fillRect(mx, my, mw, 76);
-				h.wbCtx.strokeStyle = borderCol;
-				h.wbCtx.lineWidth = 2;
-				h.wbCtx.strokeRect(mx, my, mw, 76);
-				h.wbCtx.fillStyle = "#8fd4be";
-				h.wbCtx.font = '600 15px "SF Mono", Menlo, monospace';
-				h.wbCtx.fillText(m.label.toUpperCase().slice(0, 16), mx + 14, my + 24);
-				h.wbCtx.fillStyle = "#eafff7";
-				h.wbCtx.font = '700 28px "SF Mono", Menlo, monospace';
-				h.wbCtx.fillText(m.value.slice(0, 12), mx + 14, my + 58);
-				if (m.delta) {
-					h.wbCtx.textAlign = "right";
-					h.wbCtx.fillStyle = m.delta.startsWith("+") ? "#4ade80" : "#5ef2c2";
-					h.wbCtx.font = '700 16px "SF Mono", Menlo, monospace';
-					h.wbCtx.fillText(m.delta.slice(0, 8), mx + mw - 14, my + 56);
-					h.wbCtx.textAlign = "left";
-				}
-				my += 90;
-			}
-		}
-
-		// Footer notes
-		h.wbCtx.fillStyle = "rgba(18, 44, 38, 0.9)";
-		h.wbCtx.fillRect(14, WB_H - 64, WB_W - 28, 50);
-		h.wbCtx.fillStyle = data.notes ? "#f2dca2" : "#7cb8a6";
-		h.wbCtx.font = '500 18px "SF Mono", Menlo, monospace';
-		h.wbCtx.fillText(
-			(data.notes ?? `LEAD BOARD · UPDATED BY ${(data.updatedBy ?? "SYSTEM").toUpperCase()}`).slice(0, 86),
-			42,
-			WB_H - 33,
-		);
-		h.wbTex.needsUpdate = true;
-	};
-
 	const updateConferenceScreen = (content: ConferenceScreenContent, roomIndex = 0) => {
 		const h = confHandles[roomIndex];
-		if (!h) return;
-		renderDashboardOnBoard(h, content);
+		h?.screen.show({ kind: "board", room: h.spec.label, content });
 	};
 
 	const updateConferenceHuddle = (
@@ -1491,27 +1275,11 @@ export function buildArchitecture(
 		custom?: ConferenceScreenContent | null,
 	) => {
 		const h = confHandles[roomIndex];
-		if (!h) return;
-		if (custom) {
-			renderDashboardOnBoard(h, custom, `${subagents.length + 1} IN ROOM`);
-			return;
-		}
-		const synthesized: ConferenceScreenContent = {
-			roomKey: h.spec.id,
-			title: `${leadName} · ${project}`,
-			subtitle: `${subagents.length} active subagent${subagents.length === 1 ? "" : "s"} collaborating`,
-			progressPct: Math.min(88, 28 + subagents.length * 16),
-			statusText: `${subagents.length + 1} IN ROOM`,
-			tasks: subagents.slice(0, 6).map((s, idx) => ({
-				id: `sub-${idx}`,
-				title: s.label,
-				status: idx === 0 ? "active" : "active",
-				owner: s.role,
-			})),
-			updatedBy: leadName,
-			updatedAt: Date.now(),
-		};
-		renderDashboardOnBoard(h, synthesized, `${subagents.length + 1} IN ROOM`);
+		h?.screen.show(
+			custom
+				? { kind: "board", room: h.spec.label, content: custom, lead: leadName, team: subagents.length + 1 }
+				: huddleBoard(h.spec.label, { leadName, project, subagents }),
+		);
 	};
 
 	const updateConferenceLaptops = (
@@ -2774,7 +2542,7 @@ export function buildArchitecture(
 			safeDispose(dc.bladeMat);
 			safeDispose(dc.beaconBulb);
 		}
-		for (const h of confHandles) safeDispose(h.wbTex);
+		for (const h of confHandles) safeDispose(h.screen.texture);
 		safeDispose(mgrTex);
 		safeDispose(fbTex);
 		safeDispose(archTex);

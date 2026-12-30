@@ -439,9 +439,10 @@ export class DemoSimulator {
 				{ id: "t4", title: "Verify CSP worker-src policy", status: "blocked", owner: "Clara-M" },
 			],
 			metrics: [
-				{ label: "THROUGHPUT", value: "48k/s", delta: "+38%", status: "good" },
-				{ label: "P99 LAT", value: "0.84ms", delta: "-42%", status: "good" },
+				{ label: "THROUGHPUT", value: "48k/s", delta: "+38%", status: "good", trend: [35, 34, 36, 39, 38, 43, 45, 48] },
+				{ label: "P99 LAT", value: "0.84ms", delta: "-42%", status: "good", trend: [1.45, 1.42, 1.3, 1.31, 1.1, 0.96, 0.9, 0.84] },
 			],
+			decision: "Merge feat/plugin-sdk now, or hold it for the CSP sign-off",
 			notes: "Waiting on Clara-M CSP sign-off before merging feat/plugin-sdk.",
 			updatedBy: "Arthur-V",
 			updatedAt: now,
@@ -458,7 +459,7 @@ export class DemoSimulator {
 				{ id: "c3", title: "Run 10k concurrent fetch check", status: "active", owner: "Devon-K" },
 			],
 			metrics: [
-				{ label: "HIT RATE", value: "99.4%", status: "good" },
+				{ label: "HIT RATE", value: "99.4%", status: "good", trend: [96.1, 97.0, 96.8, 98.2, 98.9, 99.1, 99.4] },
 				{ label: "RAM", value: "18MB", status: "good" },
 			],
 			notes: "p99 latency dropped from 1.92ms to 0.84ms across 512 entries.",
