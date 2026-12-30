@@ -61,7 +61,7 @@ export function ManagerWebUiModal({
 						)}
 						<button type="button" className="lumon-btn is-ghost" onClick={onClose}>
 							<X size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
-							ESC CLOSE
+							Close
 						</button>
 					</div>
 				</div>

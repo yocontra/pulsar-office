@@ -4,7 +4,6 @@ import {
 	EdgeDetectionMode,
 	EffectComposer,
 	EffectPass,
-	FXAAEffect,
 	RenderPass,
 	SMAAEffect,
 	SMAAPreset,
@@ -44,9 +43,10 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 import { buildGiScene, type LightLens } from "./gi/GiScene.ts";
-import { GlobalIllumination, installGiMaterials } from "./gi/GlobalIllumination.ts";
+import { GlobalIllumination, installGiMaterials, type OccluderBox } from "./gi/GlobalIllumination.ts";
 import { type PropImpact, type PropPhysics, buildPropPhysics } from "./props/PropPhysics.ts";
 import { type SetDressing, buildSetDressing } from "./props/SetDressing.ts";
+import { LOBBY_BENCH } from "./props/PropPlan.ts";
 import { RoomCulling } from "./RoomCulling.ts";
 import { PowerGrid, type PowerEvent } from "./gi/PowerGrid.ts";
 import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
@@ -120,6 +120,7 @@ export class OfficeEngine {
 	/** Path-traced lighting. Null on GPUs without float render targets, which keep the simple light rig. */
 	private gi: GlobalIllumination | null = null;
 	private giWarmup = 0;
+	private readyBy: number | null = null;
 	private readonly look = { exposure: BASE_EXPOSURE };
 	private contrastEffect: BrightnessContrastEffect | null = null;
 	private power: PowerGrid | null = null;
@@ -237,6 +238,9 @@ export class OfficeEngine {
 			this.props?.spawnCasing(pos, vel);
 			return this.props !== null;
 		});
+		// Each surface answers a bullet or a bat with its own sound.
+		const struck = { carpet: "paper", stone: "ceramic", tile: "ceramic", plaster: "wood", ceiling: "paper", wood: "wood", metal: "metal" } as const;
+		this.weapons.onSurfaceHit = (p, _n, surface) => this.audio.playImpact({ x: p.x, y: p.y, z: p.z }, 5, struck[surface]);
 		this.weapons.setShellBounceHandler((pos) => {
 			this.audio.playShellCasing({ x: pos.x, y: pos.y, z: pos.z });
 		});
@@ -247,12 +251,13 @@ export class OfficeEngine {
 			(locked) => callbacks.onPointerLockChange(locked),
 		);
 
-		// Post-processing pipeline: multisampling: 0 prevents N8AO MSAA depth-buffer stalls.
+		// Only the buffer that the scene is drawn into is multisampled (setMsaa); the later full-screen passes have no edges.
 		this.composer = new EffectComposer(this.renderer, {
 			frameBufferType: THREE.HalfFloatType,
 			multisampling: 0,
 		});
 		this.composer.addPass(new RenderPass(this.scene, this.camera));
+		this.setMsaa(4);
 
 		try {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
@@ -279,7 +284,7 @@ export class OfficeEngine {
 		this.contrastEffect = contrast;
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
-		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
+		// then SMAA smooths what multisampling cannot: the borders of lamps and patterns inside a surface.
 		this.composer.addPass(new EffectPass(this.camera, bloom, tone, contrast, vignette));
 		this.composer.addPass(
 			new EffectPass(
@@ -290,7 +295,6 @@ export class OfficeEngine {
 				}),
 			),
 		);
-		this.composer.addPass(new EffectPass(this.camera, new FXAAEffect()));
 
 		if (!this.gi) this.addFallbackLights();
 
@@ -374,7 +378,8 @@ export class OfficeEngine {
 	private ensureStarted(): void {
 		if (this.started || this.disposed) return;
 		this.started = true;
-		this.callbacks.onReady();
+		// The loading screen stays until the rooms have light, but never longer than this.
+		this.readyBy = performance.now() + 8000;
 		this.timer.connect(document);
 		this.loop();
 	}
@@ -1326,6 +1331,12 @@ export class OfficeEngine {
 			}
 		}
 
+		// Walls stop bullets, bats and saws. A stroke starts at the shoulder, so give it a little room.
+		if (bestHitPos && this.distanceToWall(origin, fwd, maxDist) < bestDist - 0.45) {
+			bestId = null;
+			bestHitPos = null;
+		}
+
 		// Impulse in N s: an 8 g bullet at 350 m/s, a 0.9 kg bat at 12 m/s, a saw stroke.
 		const reach = bestHitPos ? bestDist : eq === "gun" ? 40 : eq === "bat" ? 1.7 : 1.3;
 		this.props?.applyImpulseRay(origin, fwd, reach, eq === "gun" ? 2.8 : eq === "bat" ? (heavy ? 11 : 7) : 2, eq === "gun" ? 0.02 : 0.2);
@@ -1432,23 +1443,38 @@ export class OfficeEngine {
 	}
 
 	/** Spheres for the soft contact shadows of everybody near the camera. */
-	private collectOccluders(): Array<[number, number, number, number]> {
-		const out: Array<[number, number, number, number]> = [];
+	/** People, chairs and loose things near the player, as boxes that take light away from what they stand on. */
+	private collectOccluders(): OccluderBox[] {
+		const out: OccluderBox[] = [];
 		const px = this.player.pos.x;
 		const pz = this.player.pos.z;
-		const people = this.getAgentPositions()
-			.map((a) => ({ a, d: Math.hypot(a.x - px, a.z - pz) }))
-			.filter((e) => e.d < 14)
-			.sort((l, r) => l.d - r.d)
-			.slice(0, 8);
-		for (const { a } of people) {
+		const near = <T>(list: Iterable<T>, at: (t: T) => { x: number; z: number }, reach: number, max: number): T[] => {
+			const found: Array<{ t: T; d: number }> = [];
+			for (const t of list) {
+				const p = at(t);
+				const d = Math.hypot(p.x - px, p.z - pz);
+				if (d < reach) found.push({ t, d });
+			}
+			return found.sort((l, r) => l.d - r.d).slice(0, max).map((e) => e.t);
+		};
+		for (const a of near(this.getAgentPositions(), (p) => p, 14, 5)) {
 			const head = this.getAgentHeadPos(a.agentId);
 			if (!head) continue;
-			const { x: hx, y: hy, z: hz } = head;
-			const mid = (k: number): [number, number, number] => [a.x + (hx - a.x) * k, hy * k, a.z + (hz - a.z) * k];
-			out.push([hx, hy, hz, 0.12], [...mid(0.76), 0.2], [...mid(0.55), 0.19], [...mid(0.3), 0.14], [...mid(0.1), 0.12]);
+			const part = (k: number, r: number) => out.push([a.x + (head.x - a.x) * k, head.y * k, a.z + (head.z - a.z) * k, r, r, r]);
+			part(1, 0.105);
+			part(0.76, 0.175);
+			part(0.55, 0.17);
+			part(0.3, 0.125);
+			part(0.1, 0.105);
 		}
-		return out.slice(0, 48);
+		// Office chair: seat, and the five-star base close to the carpet.
+		for (const d of near(this.layout?.desksByKey.values() ?? [], (s) => s.seatPos, 9, 5)) {
+			const { x, z } = d.seatPos;
+			out.push([x, 0.46, z, 0.23, 0.04, 0.23], [x, 0.07, z, 0.2, 0.03, 0.2]);
+		}
+		out.push([LOBBY_BENCH.x, LOBBY_BENCH.seatY - 0.06, LOBBY_BENCH.z, LOBBY_BENCH.halfX, 0.06, LOBBY_BENCH.halfZ]);
+		for (const b of near(this.props?.occluders() ?? [], (p) => ({ x: p[0], z: p[2] }), 6, 64 - out.length)) out.push(b);
+		return out;
 	}
 
 	/** Cuts or restores the power of the whole floor. Returns the new state, or null without traced lighting. */
@@ -1465,11 +1491,24 @@ export class OfficeEngine {
 		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
 	}
 
-	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
+	private setMsaa(samples: number): void {
+		const target = this.composer.inputBuffer;
+		const n = Math.min(samples, this.renderer.capabilities.maxSamples);
+		if (target.samples === n) return;
+		target.samples = n;
+		target.dispose();
+	}
+
+	/** Test hook: 512 no multisampling, 1024 full-resolution ambient occlusion, 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
 	setDisabled(bits: number): void {
 		this.gi?.setDisabled(bits);
 		this.cullingOff = Boolean(bits & 256);
-		for (const p of this.composer.passes) if (p instanceof N8AOPostPass) p.enabled = !(bits & 8);
+		this.setMsaa(bits & 512 ? 0 : 4);
+		for (const p of this.composer.passes) {
+			if (!(p instanceof N8AOPostPass)) continue;
+			p.enabled = !(bits & 8);
+			p.configuration.halfRes = !(bits & 1024);
+		}
 		if (this.dressing) this.dressing.group.visible = !(bits & 16);
 		if (this.characters) this.characters.group.visible = !(bits & 32);
 		if (this.arch) this.arch.group.visible = !(bits & 64);
@@ -1879,6 +1918,10 @@ export class OfficeEngine {
 			this.gi.setOccluders(this.collectOccluders());
 			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
+		}
+		if (this.readyBy !== null && (!this.gi || this.gi.lit || performance.now() > this.readyBy)) {
+			this.readyBy = null;
+			this.callbacks.onReady();
 		}
 		this.composer.render(dt);
 		if (!this.overviewActive) {

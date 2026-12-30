@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const TEX_DIR = join(import.meta.dir, "../../web/public/textures");
@@ -110,11 +111,8 @@ async function fetchHdri(preferred: string[]): Promise<void> {
 }
 
 const sets: Array<[string, string, string[]]> = [
-	["carpet", "fabric", ["felt", "grey_carton", "book_pattern", "rough_linen", "denim_fabric"]],
-	["plaster", "plaster", ["white_plaster_02", "plaster_grey_04", "painted_plaster_wall", "rough_plaster_03"]],
 	["walnut", "wood", ["walnut_veneer", "dark_wood", "american_walnut", "wood_cabinet_worn_long"]],
 	["metal", "metal", ["brushed_metal", "metal_plate_02", "clean_metal", "blue_metal_plate"]],
-	["fabric", "fabric", ["fabric_pattern_07", "hessian_230", "coarse_linen", "cotton_jersey"]],
 ];
 
 for (const [slug, cat, prefs] of sets) {
@@ -132,3 +130,17 @@ await fetchHdri([
 	"small_empty_room_3",
 ]);
 console.log("\nAll Poly Haven CC0 PBR textures & HDRI fetched.");
+
+// Packed maps of the large planes: CC0 scans from ambientCG plus procedural height fields, built by build_surface_maps.py.
+const scanDir = await mkdtemp(join(tmpdir(), "surface-scans-"));
+for (const id of ["Carpet012", "Terrazzo013"]) {
+	const dir = join(scanDir, id);
+	await mkdir(dir, { recursive: true });
+	const zip = join(dir, `${id}.zip`);
+	const res = await fetch(`https://ambientcg.com/get?file=${id}_2K-JPG.zip`, { headers: { "User-Agent": "asset-builder/1.0" } });
+	if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${id}`);
+	await writeFile(zip, new Uint8Array(await res.arrayBuffer()));
+	await Bun.$`unzip -qo ${zip} -d ${dir}`;
+}
+await Bun.$`uv run --with pillow --with numpy --with scipy python ${join(import.meta.dir, "build_surface_maps.py")} ${scanDir} ${join(TEX_DIR, "surfaces")}`;
+await rm(scanDir, { recursive: true, force: true });

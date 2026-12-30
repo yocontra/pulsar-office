@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { GiScene, Rgb } from "./GiScene.ts";
+import type { GiBox, GiScene, Rgb } from "./GiScene.ts";
 import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;
@@ -27,7 +27,8 @@ const shared = {
 	uGiOrigin: { value: new THREE.Vector3() },
 	uGiVoxel: { value: new THREE.Vector3(1, 1, 1) },
 	uGiDim: { value: new THREE.Vector3(1, 1, 1) },
-	uGiOcc: { value: Array.from({ length: 48 }, () => new THREE.Vector4()) },
+	uGiOcc: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
+	uGiOccHalf: { value: Array.from({ length: 64 }, () => new THREE.Vector4()) },
 	uGiOccCount: { value: 0 },
 	/** Brightness of unlit materials (labels, papers, glow sprites) against the current exposure. */
 	uGiUnlit: { value: 1 },
@@ -59,6 +60,9 @@ function dataTexture(data: Float32Array, w: number, h: number, format: THREE.Pix
  * Light is traced on the GPU into an irradiance volume, off the frame budget, and re-traced
  * around any light that changes. Reading it back costs a few texture fetches per pixel.
  */
+/** Centre and half extents of something that stands or lies near other surfaces. */
+export type OccluderBox = readonly [x: number, y: number, z: number, hx: number, hy: number, hz: number];
+
 export class GlobalIllumination {
 	private readonly renderer: THREE.WebGLRenderer;
 	private accum: THREE.WebGLRenderTarget | null = null;
@@ -256,9 +260,14 @@ export class GlobalIllumination {
 	}
 
 	/** Bodies that block light this frame: x, y, z, radius per sphere. */
-	setOccluders(spheres: ReadonlyArray<readonly [number, number, number, number]>): void {
-		const n = Math.min(spheres.length, shared.uGiOcc.value.length);
-		for (let i = 0; i < n; i++) shared.uGiOcc.value[i]!.set(...(spheres[i] as [number, number, number, number]));
+	setOccluders(boxes: readonly OccluderBox[]): void {
+		const n = Math.min(boxes.length, shared.uGiOcc.value.length);
+		for (let i = 0; i < n; i++) {
+			const [x, y, z, hx, hy, hz] = boxes[i]!;
+			const size = 4 * Math.max(hx * hy, hy * hz, hx * hz);
+			shared.uGiOcc.value[i]!.set(x, y, z, size * 14);
+			shared.uGiOccHalf.value[i]!.set(hx, hy, hz, 0);
+		}
 		shared.uGiOccCount.value = n;
 	}
 
@@ -276,6 +285,11 @@ export class GlobalIllumination {
 		const ms = performance.now() - t;
 		this.renderer.setRenderTarget(prev);
 		return { ms, mrays: done / 1e6, texels: this.accum!.width * this.accum!.height };
+	}
+
+	/** True once every room has its first full light. The smooth pass may still run. */
+	get lit(): boolean {
+		return this.dirty === null && (!this.jobs[0] || Boolean(this.jobs[0].fine));
 	}
 
 	get busy(): boolean {

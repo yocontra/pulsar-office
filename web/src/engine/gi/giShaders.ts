@@ -224,20 +224,25 @@ void main() {
  * the ceiling light has a closed form, so there is no shadow map, no noise and no hard edge.
  */
 export const GI_OCCLUDER_GLSL = /* glsl */ `
-#define GI_MAX_OCC 48
-uniform vec4 uGiOcc[GI_MAX_OCC];
+#define GI_MAX_OCC 64
+uniform vec4 uGiOcc[GI_MAX_OCC];  // centre of a box, squared reach
+uniform vec4 uGiOccHalf[GI_MAX_OCC];  // half extents
 uniform int uGiOccCount;
-uniform int uGiOff; // diagnostics: 1 contact occlusion, 2 traced reflections, 4 volume light
+// Share of the light that near boxes take away: the size that each box shows in this direction, over the distance.
 float giOcclusion(vec3 p, vec3 n) {
 	float v = 1.0;
 	if ((uGiOff & 1) != 0) return v;
 	for (int i = 0; i < uGiOccCount; i++) {
 		vec4 s = uGiOcc[i];
-		vec3 d = s.xyz - p;
-		float d2 = dot(d, d), r2 = s.w * s.w;
-		if (d2 > r2 * 60.0 || d2 < r2 * 1.35) continue;
-		float c = dot(n, d) * inversesqrt(d2);
-		v *= 1.0 - clamp(c * 0.9 + 0.1, 0.0, 1.0) * (r2 / d2) * (1.0 - d2 / (r2 * 60.0));
+		vec3 d = s.xyz - p, h = uGiOccHalf[i].xyz;
+		float d2 = dot(d, d);
+		if (d2 > s.w) continue;
+		// Points on the box itself keep their light.
+		if (all(lessThan(abs(d), h * 1.08 + 0.006))) continue;
+		vec3 w = abs(d) * inversesqrt(d2);
+		float area = 4.0 * (h.y * h.z * w.x + h.x * h.z * w.y + h.x * h.y * w.z);
+		float c = clamp(dot(n, d) * inversesqrt(d2) * 0.9 + 0.1, 0.0, 1.0);
+		v *= 1.0 - c * area / (3.1416 * d2 + area) * (1.0 - d2 / s.w);
 	}
 	return v;
 }

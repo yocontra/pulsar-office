@@ -104,6 +104,7 @@ export async function openOffice(browser: any, origin: string, w: number, h: num
 		else if (/THREE|\[office\]/.test(m.text())) console.log("browser:", m.text().slice(0, 300));
 	});
 	await page.addInitScript(VIRTUAL_CLOCK);
+	if (!process.argv.includes("--first-run")) await page.addInitScript(() => localStorage.setItem("pulsar-office.controls-seen", "1"));
 	await page.goto(`${origin}/p/office/?demo=1`, { waitUntil: "domcontentloaded" });
 	// Virtual time stands still until the world exists, so load speed cannot change the simulation.
 	const deadline = Date.now() + 60_000;
