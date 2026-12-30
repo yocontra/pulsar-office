@@ -237,6 +237,17 @@ export class PropSolver {
 		return b;
 	}
 
+	/** Bring a body back at a new place; ring buffers of casings and shards reuse their oldest entry. */
+	reset(b: Body, x: number, y: number, z: number): void {
+		if (!b.awake) { b.awake = true; this.awakeCount++; }
+		b.alive = true;
+		b.x = x; b.y = y; b.z = z;
+		b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0;
+		b.still = b.awakeFor = b.impactCooldown = 0;
+		b.refresh();
+		b.savePrevious();
+	}
+
 	remove(b: Body): void {
 		if (!b.alive) return;
 		this.wake(b);
