@@ -498,7 +498,8 @@ export class PropSolver {
 			} else {
 				const dx = Math.abs(ux) - box.hx, dz = Math.abs(uz) - box.hz;
 				if (dx > 0.02 || dz > 0.02) continue;
-				if (dy >= dx && dy >= dz) { sep = dy; my = uy > 0 ? 1 : -1; if (dx > 0.012 || dz > 0.012) continue; } // small ledge: equal boxes meet edge to edge
+				// A small ledge around the top face: boxes of equal size meet edge to edge.
+				if (dy >= dx - 0.012 && dy >= dz - 0.012) { sep = dy; my = uy > 0 ? 1 : -1; if (dx > 0.012 || dz > 0.012) continue; }
 				else if (dx >= dz) { sep = dx; mx = ux > 0 ? 1 : -1; if (dy > 0 || dz > 0) continue; }
 				else { sep = dz; mz = uz > 0 ? 1 : -1; if (dy > 0 || dx > 0) continue; }
 			}
@@ -544,7 +545,7 @@ export class PropSolver {
 		c.friction = Math.sqrt(a.friction * (other ? other.friction : FLOOR_FRICTION[mat]));
 		const hitsNow = sep + vn * h <= 0;
 		if (hitsNow && vn < -0.35) c.target = -a.restitution * SOFTNESS[mat] * vn;
-		else c.target = sep > 0 ? -sep / h : Math.min(1.2, (0.18 * Math.max(0, -sep - SLOP)) / h);
+		else c.target = sep > 0 ? -sep / h : Math.min(1.2, (0.22 * Math.max(0, -sep - SLOP)) / h);
 		if (hitsNow || sep < 0.003) {
 			a.touching = true;
 			if (b) b.touching = true;
