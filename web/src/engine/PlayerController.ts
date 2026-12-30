@@ -7,6 +7,11 @@ import {
 	resolvePlayerCollision,
 } from "./FloorLayout.ts";
 import type { SpatialAudio } from "./SpatialAudio.ts";
+import { HeadMotion, type StepEvent } from "./player/HeadMotion.ts";
+import { canSprint, type MoveIntent, stepLocomotion } from "./player/Locomotion.ts";
+import { clamp, Spring } from "./player/math.ts";
+import { motionComfort, playerMotion } from "./player/motion.ts";
+import { raycastLayout } from "./player/raycast.ts";
 
 import type { BossFolderItem } from "../../../src/shared/types.ts";
 import type { WeaponKind } from "../../../src/shared/firing.ts";
@@ -20,6 +25,18 @@ export interface FocusTarget {
 	distance: number;
 }
 
+export interface PlayerStepEvent extends StepEvent {
+	surface: "carpet" | "stone" | "tile";
+	x: number;
+	z: number;
+}
+
+const GRAVITY = 14.5;
+const JUMP_SPEED = 4.6;
+/** Head height above the eye line that still clears the corridor ceiling. */
+const MAX_JUMP = 0.82;
+const CROUCH_DROP = 0.62;
+
 export class PlayerController {
 	readonly pos = new THREE.Vector3(0, PLAYER_EYE_HEIGHT, 3.4);
 	yaw = 0; // 0 faces -Z
@@ -30,14 +47,18 @@ export class PlayerController {
 	private lastDragX = 0;
 	private lastDragY = 0;
 	private pointerLocked = false;
-	private headBobPhase = 0;
-	private bobOffsetY = 0;
-	private bobOffsetX = 0;
+	private readonly head = new HeadMotion();
+	private readonly crouchSpring = new Spring(13, 1);
+	private readonly recoilPitch = new Spring(24, 0.85);
+	private readonly recoilYaw = new Spring(24, 0.85);
+	private readonly intent: MoveIntent = { forward: 0, right: 0, yaw: 0, sprint: false, crouch: false, grounded: true };
+	private readonly body = { x: 0, z: 0, vx: 0, vz: 0 };
 	private sprintingNow = false;
-	private strafeRoll = 0;
-	private landDip = 0;
-	private landDipVel = 0;
-	private takeoffDip = 0;
+	private lastYaw = 0;
+	private lastPitch = 0;
+	private groundTime = 1;
+	/** Every footfall with foot, speed and surface. Audio may replace the built-in footstep by returning true. */
+	onStep?: (e: PlayerStepEvent) => boolean | void;
 	private leanState: {
 		fromPos: THREE.Vector3;
 		fromYaw: number;
@@ -54,8 +75,6 @@ export class PlayerController {
 	private exitLeanTimer: ReturnType<typeof setTimeout> | null = null;
 	private enabled = true;
 	private touchMoveVec = new THREE.Vector2(0, 0);
-	private recoilPitch = 0;
-	private recoilYaw = 0;
 	private verticalOffset = 0;
 	private verticalVel = 0;
 	private grounded = true;
@@ -65,14 +84,28 @@ export class PlayerController {
 	}
 
 	get bobPhase(): number {
-		return this.headBobPhase;
+		return this.head.step * Math.PI * 2;
+	}
+
+	get isCrouching(): boolean {
+		return this.intent.crouch;
+	}
+
+	getStrafeInput(): number {
+		return this.intent.right;
+	}
+
+	getVerticalVel(): number {
+		return this.verticalVel;
 	}
 
 	get isLeaningIn(): boolean {
 		return this.leanState !== null && !this.leanState.returning;
 	}
 
-	private stepCooldown = 0;
+	private readonly euler = new THREE.Euler(0, 0, 0, "YXZ");
+	private readonly fwd = new THREE.Vector3();
+	private readonly upVec = new THREE.Vector3();
 	private readonly camera: THREE.PerspectiveCamera;
 	private readonly domElement: HTMLElement;
 	private readonly audio: SpatialAudio;
@@ -88,6 +121,7 @@ export class PlayerController {
 		this.domElement = domElement;
 		this.audio = audio;
 		this.onPointerLockChange = onPointerLockChange;
+		this.head.onStep = (e) => this.footfall(e);
 		this.bind();
 	}
 
@@ -104,6 +138,7 @@ export class PlayerController {
 
 	setTouchMove(x: number, y: number): void {
 		this.touchMoveVec.set(x, y);
+		if (x !== 0 || y !== 0) this.head.wake();
 	}
 
 	get isPointerLocked(): boolean {
@@ -111,8 +146,8 @@ export class PlayerController {
 	}
 
 	addCameraKick(pitchKick: number, yawKick: number): void {
-		this.recoilPitch += pitchKick;
-		this.recoilYaw += yawKick;
+		this.recoilPitch.kick(pitchKick * motionComfort());
+		this.recoilYaw.kick(yawKick * motionComfort());
 	}
 
 	getSpeed(): number {
@@ -126,26 +161,42 @@ export class PlayerController {
 		}
 	}
 
+	/** Stand still at a new place: no leftover momentum, bob or recoil. */
+	private settleBody(): void {
+		this.velocity.set(0, 0, 0);
+		this.verticalVel = 0;
+		this.verticalOffset = 0;
+		this.grounded = true;
+		this.head.rest();
+		this.crouchSpring.reset();
+		this.recoilPitch.reset();
+		this.recoilYaw.reset();
+	}
+
 	teleport(x: number, z: number, yaw: number, pitch = -0.02): void {
 		this.clearExitLeanTimer();
+		this.settleBody();
 		this.leanState = null;
 		this.savedPose = null;
 		this.pos.set(x, PLAYER_EYE_HEIGHT, z);
 		this.yaw = yaw;
 		this.pitch = pitch;
+		this.lastYaw = yaw;
+		this.lastPitch = pitch;
 		this.applyCamera();
 	}
 
 	setExactCamera(pos: THREE.Vector3, lookAt: THREE.Vector3): void {
 		this.clearExitLeanTimer();
+		this.settleBody();
 		this.leanState = null;
 		this.savedPose = null;
 		this.pos.copy(pos);
 		this.camera.position.copy(pos);
 		this.camera.lookAt(lookAt);
 		const euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, "YXZ");
-		this.yaw = euler.y;
-		this.pitch = euler.x;
+		this.yaw = this.lastYaw = euler.y;
+		this.pitch = this.lastPitch = euler.x;
 	}
 
 	leanToTerminal(termPos: THREE.Vector3, facingYaw: number): void {
@@ -153,7 +204,7 @@ export class PlayerController {
 		if (!this.savedPose) {
 			this.savedPose = { pos: this.pos.clone(), yaw: this.yaw, pitch: this.pitch };
 		}
-		this.bobOffsetX = 0; this.bobOffsetY = 0; this.landDip = 0; this.landDipVel = 0; this.takeoffDip = 0; this.strafeRoll = 0;
+		this.crouchSpring.reset();
 		this.velocity.set(0, 0, 0);
 		const dist = 0.62;
 		const dx = -Math.sin(facingYaw) * dist;
@@ -182,7 +233,7 @@ export class PlayerController {
 		if (!this.savedPose) {
 			this.savedPose = { pos: this.pos.clone(), yaw: this.yaw, pitch: this.pitch };
 		}
-		this.bobOffsetX = 0; this.bobOffsetY = 0; this.landDip = 0; this.landDipVel = 0; this.takeoffDip = 0; this.strafeRoll = 0;
+		this.crouchSpring.reset();
 		this.velocity.set(0, 0, 0);
 		const targetPos = new THREE.Vector3(chairPos.x - 0.08, 1.24, chairPos.z + 0.05);
 		const m = new THREE.Matrix4().lookAt(targetPos, lookAtTarget, new THREE.Vector3(0, 1, 0));
@@ -251,6 +302,7 @@ export class PlayerController {
 			e.preventDefault();
 		}
 		this.keys.add(e.code);
+		this.head.wake();
 	};
 
 	private onKeyUp = (e: KeyboardEvent) => {
@@ -259,6 +311,7 @@ export class PlayerController {
 
 	private onMouseMove = (e: MouseEvent) => {
 		if (!this.enabled || this.leanState) return;
+		if (this.pointerLocked || this.dragging) this.head.wake();
 		const sens = 0.0022;
 		if (this.pointerLocked) {
 			this.yaw -= e.movementX * sens;
@@ -331,7 +384,11 @@ export class PlayerController {
 			while (dy < -Math.PI) dy += Math.PI * 2;
 			this.yaw = ls.fromYaw + dy * s;
 			this.pitch = ls.fromPitch + (ls.toPitch - ls.fromPitch) * s;
-			this.strafeRoll *= Math.exp(-dt * 12);
+			this.head.settle(dt);
+			this.sprintingNow = false;
+			this.lastYaw = this.yaw;
+			this.lastPitch = this.pitch;
+			Object.assign(playerMotion, { yawRate: 0, pitchRate: 0, velRight: 0, velForward: 0, velUp: 0, speed: 0, gait: this.head.gait, strike: 0, dip: 0, sprinting: false, crouch: 0, layout });
 			this.applyCamera();
 			if (ls.t >= 1 && ls.returning) {
 				this.leanState = null;
@@ -339,6 +396,7 @@ export class PlayerController {
 			return;
 		}
 
+		const i = this.intent;
 		let moveF = 0;
 		let moveR = 0;
 		if (this.enabled) {
@@ -349,110 +407,79 @@ export class PlayerController {
 			moveF += this.touchMoveVec.y;
 			moveR += this.touchMoveVec.x;
 		}
+		const mag = Math.max(1, Math.hypot(moveF, moveR));
+		i.forward = moveF / mag;
+		i.right = moveR / mag;
+		i.yaw = this.yaw;
+		i.sprint = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+		i.crouch = this.enabled && this.grounded && this.keys.has("KeyZ");
+		i.grounded = this.grounded;
 
-		const mag = Math.hypot(moveF, moveR);
-		if (mag > 1) {
-			moveF /= mag;
-			moveR /= mag;
-		}
+		const b = this.body;
+		b.x = this.pos.x; b.z = this.pos.z; b.vx = this.velocity.x; b.vz = this.velocity.z;
+		const travelled = stepLocomotion(b, i, dt, PLAYER_RADIUS, layout.colliders);
+		this.pos.x = b.x;
+		this.pos.z = b.z;
+		this.velocity.set(b.vx, 0, b.vz);
+		const speed = Math.hypot(b.vx, b.vz);
+		this.sprintingNow = canSprint(i) && speed > 1;
 
-		const sprinting = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
-		this.sprintingNow = sprinting;
-		const speed = sprinting ? 7.2 : 3.4;
-		const forwardX = -Math.sin(this.yaw);
-		const forwardZ = -Math.cos(this.yaw);
-		const rightX = Math.cos(this.yaw);
-		const rightZ = -Math.sin(this.yaw);
+		this.recoilPitch.step(0, dt);
+		this.recoilYaw.step(0, dt);
 
-		const targetVx = (forwardX * moveF + rightX * moveR) * speed;
-		const targetVz = (forwardZ * moveF + rightZ * moveR) * speed;
-		const accel = Math.min(1, dt * 12);
-		this.velocity.x += (targetVx - this.velocity.x) * accel;
-		this.velocity.z += (targetVz - this.velocity.z) * accel;
-
-		const nextPos = {
-			x: this.pos.x + this.velocity.x * dt,
-			y: PLAYER_EYE_HEIGHT,
-			z: this.pos.z + this.velocity.z * dt,
-		};
-		const resolved = resolvePlayerCollision(nextPos, PLAYER_RADIUS, layout.colliders);
-		this.pos.x = resolved.x;
-		this.pos.z = resolved.z;
-
-		// Smoothly decay transient weapon camera recoil kick
-		if (Math.abs(this.recoilPitch) > 1e-4 || Math.abs(this.recoilYaw) > 1e-4) {
-			const damp = Math.exp(-dt * 12);
-			this.recoilPitch *= damp;
-			this.recoilYaw *= damp;
-		} else {
-			this.recoilPitch = 0;
-			this.recoilYaw = 0;
-		}
-
-		// Jump physics (Spacebar; clamped below corridor ceiling) with spring landing dip & distinct foley
-		if (this.enabled && this.grounded && this.keys.has("Space")) {
-			this.verticalVel = 4.6;
+		// Jump and fall: exact ballistic arc, then the knees take the rest of the speed.
+		this.groundTime += dt;
+		if (this.enabled && this.grounded && this.groundTime > 0.09 && this.keys.has("Space")) {
+			this.verticalVel = JUMP_SPEED;
 			this.grounded = false;
-			this.takeoffDip = -0.025;
-			this.audio.playJump(floorSurfaceAt(layout, this.pos.x, this.pos.z));
+			this.head.takeOff();
+			this.audio.playJump(floorSurfaceAt(layout, b.x, b.z));
 		}
 		if (!this.grounded) {
-			const prevVy = this.verticalVel;
-			this.verticalVel -= 14.5 * dt;
-			this.verticalOffset += this.verticalVel * dt;
-			if (this.verticalOffset > 0.82) {
-				this.verticalOffset = 0.82;
+			this.verticalOffset += this.verticalVel * dt - 0.5 * GRAVITY * dt * dt;
+			this.verticalVel -= GRAVITY * dt;
+			if (this.verticalOffset > MAX_JUMP) {
+				this.verticalOffset = MAX_JUMP;
 				if (this.verticalVel > 0) this.verticalVel = 0;
 			}
 			if (this.verticalOffset <= 0) {
+				// Speed at the floor from the energy balance, so it does not depend on where in the frame contact was.
+				const impact = Math.sqrt(Math.max(0, this.verticalVel * this.verticalVel + 2 * GRAVITY * this.verticalOffset));
 				this.verticalOffset = 0;
-				const impact = Math.abs(prevVy);
 				this.verticalVel = 0;
 				this.grounded = true;
-				this.landDipVel -= THREE.MathUtils.clamp(impact * 0.24, 0.35, 1.15);
-				this.audio.playLand(floorSurfaceAt(layout, this.pos.x, this.pos.z), impact);
+				this.groundTime = 0;
+				this.velocity.multiplyScalar(0.86);
+				this.head.land(impact);
+				this.audio.playLand(floorSurfaceAt(layout, b.x, b.z), impact);
 			}
 		}
+		const crouch = this.crouchSpring.step(i.crouch ? 1 : 0, dt);
+		this.pos.y = PLAYER_EYE_HEIGHT + this.verticalOffset - crouch * CROUCH_DROP;
 
-		// Critically-damped landing dip spring
-		this.landDipVel += (-135 * this.landDip - 18.5 * this.landDipVel) * dt;
-		this.landDip = THREE.MathUtils.clamp(this.landDip + this.landDipVel * dt, -0.14, 0.03);
-		this.takeoffDip *= Math.exp(-dt * 10);
-
-		// Sinusoidal figure-8 head-bob + gentle strafe roll + surface-aware footsteps
-		const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-		const speedNorm = Math.min(1, hSpeed / 3.4);
-		if (this.grounded && hSpeed > 0.35) {
-			const rate = sprinting ? 12.2 : 8.4;
-			this.headBobPhase += dt * rate;
-			const targetY = Math.sin(this.headBobPhase) * (sprinting ? 0.036 : 0.024) * speedNorm;
-			const targetX = Math.cos(this.headBobPhase * 0.5) * (sprinting ? 0.017 : 0.011) * speedNorm;
-			const kBob = 1 - Math.exp(-dt * 14);
-			this.bobOffsetY += (targetY - this.bobOffsetY) * kBob;
-			this.bobOffsetX += (targetX - this.bobOffsetX) * kBob;
-			this.stepCooldown -= dt;
-			if (this.stepCooldown <= 0) {
-				this.audio.playFootstep(floorSurfaceAt(layout, this.pos.x, this.pos.z), sprinting);
-				this.stepCooldown = sprinting ? 0.28 : 0.45;
-			}
-		} else {
-			const kDecay = Math.exp(-dt * 12);
-			this.bobOffsetY *= kDecay;
-			this.bobOffsetX *= kDecay;
-			if (this.grounded) this.stepCooldown = 0.1;
-		}
-		this.pos.y = PLAYER_EYE_HEIGHT + this.verticalOffset;
-
-		const localRightVel = this.velocity.x * rightX + this.velocity.z * rightZ;
-		const rollTarget = -THREE.MathUtils.clamp(localRightVel / (sprinting ? 7.2 : 3.4), -1, 1) * 0.011
-			+ (sprinting && this.grounded ? Math.cos(this.headBobPhase * 0.5) * 0.0022 * speedNorm : 0);
-		this.strafeRoll += (rollTarget - this.strafeRoll) * (1 - Math.exp(-dt * 10));
-
+		const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+		const velRight = b.vx * cos - b.vz * sin;
+		const yawRate = clamp((this.yaw - this.lastYaw) / dt, -14, 14);
+		const pitchRate = clamp((this.pitch - this.lastPitch) / dt, -14, 14);
+		this.lastYaw = this.yaw;
+		this.lastPitch = this.pitch;
+		const comfort = motionComfort();
+		this.head.update({
+			dt, travelled, speed, velRight, yawRate, sprinting: this.sprintingNow, crouching: i.crouch, grounded: this.grounded, comfort,
+		});
 		this.applyCamera();
 
+		const m = playerMotion, h = this.head;
+		m.yawRate = yawRate; m.pitchRate = pitchRate;
+		m.velRight = velRight; m.velForward = -b.vx * sin - b.vz * cos; m.velUp = this.verticalVel;
+		m.speed = speed; m.step = h.step; m.gait = h.gait; m.strike = h.strike.x; m.dip = h.knees.x;
+		m.breath = h.breath; m.exertion = h.exertion; m.sprinting = this.sprintingNow; m.crouch = crouch;
+		m.comfort = comfort; m.layout = layout;
+		m.wallDistance = this.handClearance(layout, sin, cos);
+
 		// Sync spatial audio listener to camera
-		const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+		const fwd = this.fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+		const up = this.upVec.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
 		this.audio.updateListener(
 			{ x: this.pos.x, y: this.pos.y, z: this.pos.z },
 			{ x: fwd.x, y: fwd.y, z: fwd.z },
@@ -460,21 +487,41 @@ export class PlayerController {
 		);
 	}
 
+	private footfall(e: StepEvent): void {
+		const l = playerMotion.layout;
+		if (!l) return;
+		const surface = floorSurfaceAt(l, this.pos.x, this.pos.z);
+		if (this.onStep?.({ ...e, surface, x: this.pos.x, z: this.pos.z })) return;
+		if (!e.crouching) this.audio.playFootstep(surface, e.sprinting);
+	}
+
+	/** Free space ahead of the hands: straight on and towards the weapon side. */
+	private handClearance(layout: FloorLayout, sin: number, cos: number): number {
+		const y = this.pos.y - 0.22;
+		let near = 9;
+		for (const a of [0, 0.32]) {
+			const s = Math.sin(a), c = Math.cos(a);
+			const hit = raycastLayout(layout, this.pos.x, y, this.pos.z, -sin * c + cos * s, 0, -cos * c - sin * s, 2);
+			if (hit && hit.t < near) near = hit.t;
+		}
+		return near;
+	}
+
 	private applyCamera(): void {
-		const rightX = Math.cos(this.yaw);
-		const rightZ = -Math.sin(this.yaw);
+		const h = this.head;
 		this.camera.position.set(
-			this.pos.x + rightX * this.bobOffsetX,
-			this.pos.y + this.bobOffsetY + this.landDip + this.takeoffDip,
-			this.pos.z + rightZ * this.bobOffsetX,
+			this.pos.x + Math.cos(this.yaw) * h.right,
+			this.pos.y + h.up,
+			this.pos.z - Math.sin(this.yaw) * h.right,
 		);
-		const euler = new THREE.Euler(
-			Math.max(-1.3, Math.min(1.2, this.pitch + this.recoilPitch)),
-			this.yaw + this.recoilYaw,
-			this.strafeRoll,
+		// Look input is used as it is; everything else is a small offset on top.
+		this.euler.set(
+			clamp(this.pitch + this.recoilPitch.x + h.pitch, -1.3, 1.2),
+			this.yaw + this.recoilYaw.x + h.yaw,
+			h.roll,
 			"YXZ",
 		);
-		this.camera.quaternion.setFromEuler(euler);
+		this.camera.quaternion.setFromEuler(this.euler);
 	}
 
 	/** Determine the closest desk/agent/folder/weapon pickup/manager PC in front of player's gaze. */
