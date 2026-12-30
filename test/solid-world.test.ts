@@ -107,3 +107,19 @@ describe("hits", () => {
 		expect(rms(0, 0.01)).toBeGreaterThan(rms(0.1, 0.14) * 20);
 	});
 });
+
+describe("a broken thing", () => {
+	it("does not stay behind as an invisible wall, and its neighbour stays", async () => {
+		const THREE = await import("three");
+		const { buildSolidWorld } = await import("../web/src/engine/SolidMap.ts");
+		const g = new THREE.Group();
+		for (const x of [2, 4]) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.4, 0.4), new THREE.MeshBasicMaterial()); m.position.set(x, 0.7, 2); g.add(m); }
+		const w = buildSolidWorld([g], { minX: 0, maxX: 6, minZ: 0, maxZ: 4 }, [], []);
+		expect(w.boxes.some((b) => b.maxX < 3)).toBe(true);
+		expect(w.support(2, 2, 2)).toBeGreaterThan(1.3);
+		w.remove(1.8, 2.2, 1.8, 2.2, 0);
+		expect(w.boxes.some((b) => b.maxX < 3)).toBe(false);
+		expect(w.boxes.some((b) => b.minX > 3)).toBe(true);
+		expect(w.support(2, 2, 2)).toBe(0);
+	});
+});

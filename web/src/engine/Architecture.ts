@@ -33,6 +33,8 @@ import { cabinet, doorFrame, leafTexture, pedestal, pictureFrame, plantStand, ro
 import { roomCeilingGrid } from "./materials/ceilingGrid.ts";
 import { coveBase, returnGrille, trofferFrame } from "./materials/fixtures.ts";
 import { buildFurniture } from "./props/Furniture.ts";
+import type { Fixture } from "./props/Wrecks.ts";
+import { buildLaptopKit, drawLaptopScreen, LAPTOP_SCREEN } from "./props/Laptop.ts";
 import { LOBBY_BENCH, LOBBY_TABLE, planFurniture } from "./props/PropPlan.ts";
 import { createWeaponMesh } from "./Weapons.ts";
 
@@ -331,6 +333,9 @@ export function buildArchitecture(
 	maxAniso = 8,
 ): OfficeArchitecture {
 	const group = new THREE.Group();
+	/** Things that break in a way of their own. props/Wrecks.ts reads the list. */
+	const fixtures: Fixture[] = (group.userData.fixtures = []);
+	const terminalFixture = (term: THREE.Object3D, key: string): Fixture => ({ kind: "crt", key, material: "glass", colors: [0x1b211f, 0xaebcb8, 0xbcb5a4, 0x23272b], objects: [term], sparks: true });
 	group.name = "LumonArchitecture";
 	const disposables: Array<{ dispose: () => void }> = [];
 
@@ -641,18 +646,21 @@ export function buildArchitecture(
 		const swInst = new THREE.InstancedMesh(boxGeo, switchMat, switchMats.length);
 		switchMats.forEach((m, i) => swInst.setMatrixAt(i, m));
 		swInst.instanceMatrix.needsUpdate = true;
+		swInst.userData.fixture = { kind: "bits", material: "plastic" };
 		group.add(swInst);
 	}
 	if (intercomMats.length > 0) {
 		const icInst = new THREE.InstancedMesh(boxGeo, alumTrimMat, intercomMats.length);
 		intercomMats.forEach((m, i) => icInst.setMatrixAt(i, m));
 		icInst.instanceMatrix.needsUpdate = true;
+		icInst.userData.fixture = { kind: "bits", material: "metal" };
 		group.add(icInst);
 	}
 	if (pullMats.length > 0) {
 		const plInst = new THREE.InstancedMesh(boxGeo, pullRedMat, pullMats.length);
 		pullMats.forEach((m, i) => plInst.setMatrixAt(i, m));
 		plInst.instanceMatrix.needsUpdate = true;
+		plInst.userData.fixture = { kind: "bits", material: "plastic" };
 		group.add(plInst);
 	}
 
@@ -692,6 +700,9 @@ export function buildArchitecture(
 	const clockBaseQ = new THREE.Quaternion();
 	const clockSpinQ = new THREE.Quaternion();
 	const zAxis = new THREE.Vector3(0, 0, 1);
+	/** A clock that was shot off the wall has stopped: its hands move with it. */
+	const stopped = new Map<number, THREE.Matrix4[]>();
+	const clockParts: Array<[THREE.InstancedMesh, number[]]> = [];
 	const updateClockHands = () => {
 		const nowDate = new Date();
 		const sec = nowDate.getSeconds();
@@ -708,6 +719,7 @@ export function buildArchitecture(
 			[0.45, 1.12, 1.0],
 		];
 		clockPlacements.forEach((cp, ci) => {
+			if (stopped.has(ci)) return;
 			clockBaseQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), cp.yaw);
 			const nX = Math.sin(cp.yaw) * 0.028;
 			const nZ = Math.cos(cp.yaw) * 0.028;
@@ -724,6 +736,20 @@ export function buildArchitecture(
 	};
 	updateClockHands();
 	let lastClockSec = -1;
+	clockPlacements.forEach((cp, ci) => {
+		clockParts.push([clockFrameInst, [ci]], [clockDialInst, [ci]], [clockHandInst, [ci * 3, ci * 3 + 1, ci * 3 + 2]]);
+		const mine = clockParts.slice(-3);
+		fixtures.push({
+			kind: "fall", key: `clock:${ci}`, material: "glass", colors: [0xf4f4ec, 0xcbaf76, 0x1a2020, 0xdfeae8], on: [[clockFrameInst, ci], [clockDialInst, ci], [clockHandInst, ci * 3], [clockHandInst, ci * 3 + 1], [clockHandInst, ci * 3 + 2]],
+			box: new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(cp.x, cp.y, cp.z), new THREE.Vector3(0.39, 0.39, 0.39)), depth: 0.05, facing: cp.yaw, roll: 1.1 + ci,
+			pose(m) {
+				let rest = stopped.get(ci);
+				if (!rest) { rest = mine.flatMap(([mesh, ids]) => ids.map((id) => { const q = new THREE.Matrix4(); mesh.getMatrixAt(id, q); return q; })); stopped.set(ci, rest); }
+				let k = 0;
+				for (const [mesh, ids] of mine) { for (const id of ids) mesh.setMatrixAt(id, new THREE.Matrix4().multiplyMatrices(m, rest[k++]!)); mesh.instanceMatrix.needsUpdate = true; }
+			},
+		});
+	});
 
 	// --- Instanced soft ground contact-shadow AO decals (1 draw call for the whole floor) ---
 	const contactPlacements: Array<{ x: number; z: number; sx: number; sz: number }> = [];
@@ -801,6 +827,7 @@ export function buildArchitecture(
 	});
 	const coffeeWalnutMat = new THREE.MeshStandardMaterial({
 		color: 0xbca68e,
+		userData: { surface: "wood" },
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
 		normalScale: new THREE.Vector2(0.2, 0.2),
@@ -970,6 +997,7 @@ export function buildArchitecture(
 	const platterRim = new THREE.Mesh(platterRimGeo, coffeeChromeMat);
 	platterRim.position.set(coffee.counterPos.x - 0.04, 0.992, coffee.counterPos.z + 1.15);
 	group.add(platterRim);
+	fixtures.push({ kind: "shatter", key: "platter", material: "wood", colors: [0x6b4a30, 0xc98a47, 0xd8dde0], objects: [platterBase, platterRim], hideInstances: () => [melonInst] });
 	const melonInst = new THREE.InstancedMesh(cubeGeo, melonMat, 9);
 	const mDummy = new THREE.Object3D();
 	for (let i = 0; i < 9; i++) {
@@ -1021,6 +1049,7 @@ export function buildArchitecture(
 	crSign.position.set(coffee.maxX - 0.03, 2.28, coffee.counterPos.z);
 	crSign.rotation.y = -Math.PI / 2;
 	group.add(crSign);
+	fixtures.push({ kind: "board", key: "board:coffee", material: "plastic", colors: [0x0a221d, 0xb89448], objects: [crSign] });
 
 	// Two mid-century round walnut bistro tables with chrome pedestals, handled mugs, and 4 stools
 	const bTopGeo = roundTop(0.52, 0.042);
@@ -1069,6 +1098,7 @@ export function buildArchitecture(
 	const jugDome = new THREE.Mesh(jugDomeGeo, jugMat);
 	jugDome.position.set(coffee.coolerPos.x, 1.36, coffee.coolerPos.z);
 	group.add(jug, jugDome);
+	fixtures.push({ kind: "shatter", key: "cooler", material: "glass", colors: [0x9fd3ee, 0x5eb8e8, 0xd6eef8], objects: [jug, jugDome], spill: 5 });
 
 	// Rubber plants: all of them share two instanced draw calls, added when every room has placed its own.
 	const plantMatrices: THREE.Matrix4[] = [];
@@ -1083,6 +1113,7 @@ export function buildArchitecture(
 	addPottedPlant(coffee.maxX - 0.55, coffee.maxZ - 0.65, 0.96);
 	const confWalnutMat = new THREE.MeshStandardMaterial({
 		color: 0xa8917a, // oil and age: darker and less pink than the fresh veneer of the scan
+		userData: { surface: "wood" },
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 3, 2),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 3, 2),
 		normalScale: new THREE.Vector2(0.12, 0.12),
@@ -1090,9 +1121,13 @@ export function buildArchitecture(
 		roughness: 0.4, // satin lacquer, about 0.23 with the map: the ceiling lamps show in it
 		metalness: 0,
 	});
-	const laptopAlumMat = new THREE.MeshStandardMaterial({ color: 0xbac2c4, roughness: 0.28, metalness: 0.88 });
-	const laptopKeyMat = new THREE.MeshStandardMaterial({ color: 0x1e2426, roughness: 0.72 });
-	disposables.push(confWalnutMat, laptopAlumMat, laptopKeyMat);
+	const laptops = buildLaptopKit(surf, maxAniso);
+	/** Seats whose laptop was hit. It stays a wreck when the people change. */
+	const brokenLaptops: Set<string> = (group.userData.brokenLaptops = new Set<string>());
+	group.userData.liveFixtures = () => [...confHandles.flatMap((h) => h.laptopGroup.children), ...folderGroup.children].map((o) => o.userData.fixture as Fixture | undefined).filter((f) => f !== undefined);
+	const laptopKey = (roomId: string, seat: number) => `laptop:${roomId}:${seat}`;
+	const shared = new Set<unknown>([laptops.material, laptops.whole, laptops.wreck, laptops.plane]);
+	disposables.push(confWalnutMat, laptops);
 
 	const createEmissiveCanvasMat = (
 		tex: THREE.CanvasTexture,
@@ -1115,13 +1150,13 @@ export function buildArchitecture(
 		obj.traverse((child) => {
 			if ((child as THREE.Mesh).isMesh) {
 				const m = child as THREE.Mesh;
-				if (m.geometry && !seen.has(m.geometry)) {
+				if (m.geometry && !shared.has(m.geometry) && !seen.has(m.geometry)) {
 					seen.add(m.geometry);
 					m.geometry.dispose();
 				}
 				const mats = Array.isArray(m.material) ? m.material : [m.material];
 				for (const mat of mats) {
-					if (!mat || mat === laptopAlumMat || mat === laptopKeyMat || seen.has(mat)) continue;
+					if (!mat || shared.has(mat) || seen.has(mat)) continue;
 					const map = (mat as THREE.MeshStandardMaterial).map;
 					if (map && !seen.has(map)) {
 						seen.add(map);
@@ -1195,6 +1230,7 @@ export function buildArchitecture(
 		puckRing.rotation.x = Math.PI / 2;
 		puckRing.position.y = 0.822;
 		confTableGroup.add(puckRing);
+		fixtures.push({ kind: "shatter", key: `puck:${cRoom.id}`, material: "plastic", colors: [0x333535, 0x1c1e1e, 0x5ef2c2], objects: [puckBase, puckRing], sparks: true });
 		// Carafes and tumblers on coasters along the centreline
 		const coasterGeo = lathe([[0, -0.004], [0.047, -0.004], [0.048, -0.003], [0.048, 0.003], [0.047, 0.004], [0, 0.004]], 32);
 		const coasterMat = new THREE.MeshStandardMaterial({ color: 0x223630, roughness: 0.58, metalness: 0.12 });
@@ -1243,6 +1279,7 @@ export function buildArchitecture(
 		group.add(wbFrame);
 		screen.mesh.position.z = 0.03;
 		wbFrame.add(screen.mesh);
+		fixtures.push({ kind: "board", key: `board:${cRoom.id}`, material: "glass", colors: [0x081713, 0x2a3a36, 0xaebcb8], objects: [screen.mesh], sparks: true });
 		confHandles.push(handle);
 	}
 
@@ -1302,49 +1339,34 @@ export function buildArchitecture(
 			lg.position.set(slot.pos.x + fx * distTowardTable, 0.788, slot.pos.z + fz * distTowardTable);
 			lg.rotation.y = slot.facingYaw + Math.PI;
 
-			const base = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.024, 0.25), laptopAlumMat);
-			base.castShadow = true;
-			lg.add(base);
-			const kb = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.004, 0.12), laptopKeyMat);
-			kb.position.set(0, 0.014, 0.03);
-			lg.add(kb);
-			const lidPivot = new THREE.Group();
-			lidPivot.position.set(0, 0.012, -0.115);
-			lidPivot.rotation.x = -0.34;
-			const lid = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.23, 0.012), laptopAlumMat);
-			lid.position.set(0, 0.115, 0);
-			lid.castShadow = true;
-			lidPivot.add(lid);
-
-			const { canvas: lc, ctx: lctx } = createHiDpiCanvas(256, 160);
-			lctx.fillStyle = "#04161a";
-			lctx.fillRect(0, 0, 256, 160);
-			const accent = `#${(item.colorHex ?? 0x5ce1e6).toString(16).padStart(6, "0")}`;
-			lctx.fillStyle = accent;
-			lctx.fillRect(0, 0, 256, 26);
-			lctx.fillStyle = "#04161a";
-			lctx.font = '700 13px "SF Mono", Menlo, monospace';
-			lctx.fillText(item.label.toUpperCase().slice(0, 24), 8, 17);
-			lctx.fillStyle = accent;
-			lctx.font = '500 12px "SF Mono", Menlo, monospace';
-			lctx.fillText("> running subtask...", 10, 52);
-			lctx.fillText("+ analyzing module", 10, 76);
-			lctx.fillText("✓ assertions green", 10, 100);
-			lctx.fillText("▮ syncing to lead", 10, 128);
+			const key = laptopKey(h.spec.id, item.seatIndex);
+			const state = brokenLaptops.has(key) ? "wreck" : "whole";
+			const body = new THREE.Mesh(laptops[state], laptops.material);
+			body.castShadow = body.receiveShadow = true;
+			const lc = document.createElement("canvas");
+			lc.width = LAPTOP_SCREEN.pxW; lc.height = LAPTOP_SCREEN.pxH;
+			drawLaptopScreen(lc.getContext("2d")!, item.label, `#${(item.colorHex ?? 0x5ce1e6).toString(16).padStart(6, "0")}`, state === "wreck");
 			const scrTex = configureCanvasTex(new THREE.CanvasTexture(lc), maxAniso);
 			const scr = new THREE.Mesh(
-				new THREE.PlaneGeometry(0.33, 0.20),
-				new THREE.MeshStandardMaterial({
-					map: scrTex,
-					emissiveMap: scrTex,
-					emissive: 0xffffff,
-					emissiveIntensity: 1.1,
-				}),
+				laptops.plane,
+				new THREE.MeshStandardMaterial({ map: scrTex, emissiveMap: scrTex, emissive: 0xffffff, emissiveIntensity: 0.85, roughness: 0.32 }),
 			);
-			scr.position.set(0, 0.115, 0.008);
-			lidPivot.add(scr);
-			lg.add(lidPivot);
-			lg.userData = { scrTex };
+			scr.matrixAutoUpdate = false;
+			scr.matrix.copy(laptops.screen[state]);
+			lg.add(body, scr);
+			lg.userData = {
+				fixture: {
+					kind: "custom", key, material: "plastic", colors: [0xaaa89c, 0x4b4d4c, 0x3a3c3c, 0x101111], objects: [body, scr], sparks: true,
+					onBreak() {
+						brokenLaptops.add(key);
+						body.geometry = laptops.wreck;
+						drawLaptopScreen(lc.getContext("2d")!, item.label, "#000", true);
+						scrTex.needsUpdate = true;
+						scr.matrix.copy(laptops.screen.wreck);
+						scr.matrixWorldNeedsUpdate = true;
+					},
+				} satisfies Fixture,
+			};
 			h.laptopGroup.add(lg);
 		}
 	};
@@ -1372,6 +1394,7 @@ export function buildArchitecture(
 	const elevDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.38, 0.06), elevatorSteelMat);
 	elevDoorR.position.set(0.505, 1.19, -0.065);
 	elevGroup.add(elevDoorL, elevDoorR);
+	elevDoorL.userData.moves = elevDoorR.userData.moves = true;
 	// Elevator door state machine (slides open smoothly on arrive/depart)
 	let elevOpenAmount = 0;
 	let elevTargetOpen = 0;
@@ -1405,6 +1428,7 @@ export function buildArchitecture(
 	if (assets.models.receptionDesk) {
 		const rd = assets.models.receptionDesk.scene.clone(true);
 		const walnutMat = new THREE.MeshStandardMaterial({
+			userData: { surface: "wood" },
 			map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 			normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
 			roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
@@ -1484,7 +1508,9 @@ export function buildArchitecture(
 				}
 			});
 			group.add(term);
+			fixtures.push(terminalFixture(term, "crt:reception"));
 		}
+		const lampAt = fixtures.length;
 		const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.03, 24), brassFrameMat);
 		lampBase.position.set(layout.lobby.receptionDeskPos.x + 1.05, 1.10, layout.lobby.receptionDeskPos.z);
 		group.add(lampBase);
@@ -1494,6 +1520,7 @@ export function buildArchitecture(
 		const lampShade = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.11, 24, 1, false), brassFrameMat);
 		lampShade.position.set(layout.lobby.receptionDeskPos.x + 1.05, 1.44, layout.lobby.receptionDeskPos.z);
 		group.add(lampShade);
+		fixtures.splice(lampAt, 0, { kind: "topple", key: "lamp:reception", material: "metal", colors: [0xfff0cf, 0xcbaf76, 0xe8e2cf], objects: [lampBase, lampStem, lampShade], sparks: true, axis: [-1, 0, 0] });
 	}
 
 	// Overhead lobby wall lettering sign above corridor arch (2× HiDPI supersampled, anti-bloom emissive)
@@ -1527,6 +1554,7 @@ export function buildArchitecture(
 	// Mount cleanly on the lobby soffit bulkhead strictly above corridor ceiling (2.95m)
 	archSign.position.set(0, 3.17, layout.lobby.minZ + 0.05);
 	group.add(archSign);
+	fixtures.push({ kind: "board", key: "board:arch", material: "plastic", colors: [0x0a221d, 0xcbcdcd], objects: [archSign], face: 4, sparks: true });
 
 	// Reception Live Fleet Board (mounted on west lobby wall, 2× HiDPI supersampled)
 	const FB_W = 1280;
@@ -1548,6 +1576,7 @@ export function buildArchitecture(
 	);
 	fbScreen.position.set(0, 0, 0.03);
 	fbFrame.add(fbScreen);
+	fixtures.push({ kind: "board", key: "board:fleet", material: "glass", colors: [0x081713, 0x2a3a36, 0xaebcb8], objects: [fbScreen], sparks: true });
 
 	// Framed gallery art in rooms + lobby (project rooms swap in real workspace assets dynamically)
 	interface RoomArtSlot {
@@ -1595,6 +1624,7 @@ export function buildArchitecture(
 		art.position.z = 0.028;
 		pGroup.add(art);
 		group.add(pGroup);
+		fixtures.push({ kind: "hang", key: `art:${pos.x.toFixed(1)},${pos.z.toFixed(1)}`, material: "glass", colors: [0xdfeae8, 0xc8d6d4, 0xcbaf76], objects: [pGroup], facing: yaw });
 		const px = Math.sin(yaw), pz = Math.cos(yaw);
 		pictureLamps.push({ x: pos.x + px * 0.17, y: pos.y + h / 2 + 0.12, z: pos.z + pz * 0.17, halfX: Math.abs(pz) * w * 0.28 + 0.015, halfZ: Math.abs(px) * w * 0.28 + 0.015 });
 		if (roomId) {
@@ -1732,6 +1762,7 @@ export function buildArchitecture(
 
 	// --- Executive Boss's Office furnishings (Walnut Desk, Chair, Brass Lamp, Painting, Work Folders) ---
 	const bossWalnutMat = new THREE.MeshStandardMaterial({
+		userData: { surface: "wood" },
 		map: cloneTextureRepeat(assets.textures.walnut.albedo, 2, 1),
 		normalMap: cloneTextureRepeat(assets.textures.walnut.normal, 2, 1),
 		roughnessMap: cloneTextureRepeat(assets.textures.walnut.roughness, 2, 1),
@@ -1752,6 +1783,9 @@ export function buildArchitecture(
 			}
 		});
 		bossDeskGroup.add(deskModel);
+		const lampGlass: THREE.Object3D[] = [];
+		deskModel.traverse((o) => { if (o.name.startsWith("LampShade") || o.name.startsWith("LampGlow")) lampGlass.push(o); });
+		if (lampGlass.length) fixtures.push({ kind: "shatter", key: "lamp:boss", material: "glass", colors: [0x0a5c38, 0x147a4c, 0xffefce], objects: lampGlass, sparks: true });
 		// The bulb under the green shade of the desk lamp.
 		pictureLamps.push({ x: boss.deskPos.x + 0.42, y: 1.09, z: boss.deskPos.z - 1.02, halfX: 0.03, halfZ: 0.1 });
 	} else {
@@ -1826,6 +1860,7 @@ export function buildArchitecture(
 	npFace.position.set(-0.501, 0.806, -0.02);
 	npFace.rotation.y = -Math.PI / 2 + 0.04;
 	bossDeskGroup.add(npFace);
+	fixtures.push({ kind: "shatter", key: "nameplate", material: "wood", colors: [0x7a553a, 0x5a3b26, 0xd9b766], objects: [npBlock, npFace] });
 
 	group.add(bossDeskGroup);
 
@@ -1898,6 +1933,7 @@ export function buildArchitecture(
 			}
 		});
 		group.add(mgrTerm);
+		fixtures.push(terminalFixture(mgrTerm, "crt:boss"));
 	}
 
 	// --- Severance Armory / Weapons Room (Steel pegboard, workbench, gallery track light & 3 pickable weapons) ---
@@ -1956,6 +1992,7 @@ export function buildArchitecture(
 	armSign.position.set(weapons.minX + 0.19, 2.82, 0);
 	armSign.rotation.y = Math.PI / 2;
 	weaponsGroup.add(armSign);
+	fixtures.push({ kind: "board", key: "board:arms", material: "plastic", colors: [0x0a221d, 0xb89448], objects: [armSign], sparks: true });
 
 	// Build rack cradles & crisp 3D pickable weapon props
 	const weaponRackMeshes = new Map<WeaponKind, THREE.Group>();
@@ -2071,6 +2108,7 @@ export function buildArchitecture(
 	folderGroup.name = "BossDeskFolders";
 	group.add(folderGroup);
 
+	const tornFolders = new Set<string>();
 	const makeFolderMesh = (f: BossFolderItem, slotPos: { x: number; y: number; z: number }) => {
 		const fg = new THREE.Group();
 		fg.position.set(slotPos.x, slotPos.y, slotPos.z);
@@ -2130,14 +2168,14 @@ export function buildArchitecture(
 		label.rotation.x = -Math.PI / 2;
 		label.position.set(0.015, 0.014, 0);
 		fg.add(label);
-		fg.userData = { folderAgentId: f.agentId, fTex };
+		fg.userData = { folderAgentId: f.agentId, fTex, fixture: { kind: "shatter", key: `folder:${f.agentId}:${f.slotIndex}`, material: "paper", colors: [0xe6d4ab, 0xf7f7f2, tabColor], objects: [fg], pages: 5, onBreak: () => { tornFolders.add(`${f.agentId}:${f.slotIndex}`); } } satisfies Fixture };
 		return fg;
 	};
 
 	const updateBossFolders = (folders: BossFolderItem[]) => {
 		clearDisposedChildren(folderGroup);
 		folders.forEach((f) => {
-			if (f.pickedUp) return;
+			if (f.pickedUp || tornFolders.has(`${f.agentId}:${f.slotIndex}`)) return;
 			const slot = boss.folderSlots[f.slotIndex % boss.folderSlots.length]!;
 			folderGroup.add(makeFolderMesh(f, slot));
 		});
@@ -2164,6 +2202,8 @@ export function buildArchitecture(
 		{ spec: coffee.door, special: "coffee" },
 	];
 
+	const darkSigns = new Set<string>();
+	const signFixture = (blade: THREE.Mesh, beacon: THREE.Mesh, id: string, across: boolean): Fixture => ({ kind: "fall", onBreak: () => { darkSigns.add(id); }, key: `sign:${id}`, material: "plastic", colors: [0xcbcdcd, 0x0a221d, 0xe8ecea], objects: [blade, beacon], sparks: true, dead: [blade, beacon], flat: true, depth: across ? 0.05 : 0.05 });
 	for (const { spec: d, special } of allDoors) {
 		const room = special ? undefined : layout.rooms.find((r) => r.id === d.roomId);
 		const hasAlert = special ? false : Boolean(room?.hasAlert);
@@ -2279,6 +2319,7 @@ export function buildArchitecture(
 			const beacon = new THREE.Mesh(beaconGeo, beaconBulb);
 			beacon.position.set(0, 2.83, 0.34);
 			doorGroup.add(beacon);
+			fixtures.push(signFixture(blade, beacon, d.roomId, isNorthEndDoor));
 		} else {
 			// Side corridor/lobby doors: perpendicular blade mounted cleanly below overhead pneumatic tubes (TUBE_Y=2.83)
 			const bracketGeo = new THREE.BoxGeometry(0.09, 0.44, 0.06);
@@ -2305,6 +2346,7 @@ export function buildArchitecture(
 			const beacon = new THREE.Mesh(beaconGeo, beaconBulb);
 			beacon.position.set(d.width * 0.5 + 0.14, 2.66, 0.88);
 			doorGroup.add(beacon);
+			fixtures.push(signFixture(blade, beacon, d.roomId, isNorthEndDoor));
 		}
 
 		group.add(doorGroup);
@@ -2331,13 +2373,24 @@ export function buildArchitecture(
 		disposables.push(standGeo);
 		const stands = addInstances(standGeo, coffeeWalnutMat, plantMatrices);
 		if (stands) stands.castShadow = stands.receiveShadow = true;
+		const grown: THREE.InstancedMesh[] = [];
 		scanned.updateMatrixWorld(true);
 		scanned.traverse((o) => {
 			const m = o as THREE.Mesh;
 			if (!m.isMesh) return;
 			const grow = new THREE.Matrix4().makeScale(1.22, 1.22, 1.22).setPosition(0, STAND_H, 0).multiply(m.matrixWorld);
 			const inst = addInstances(m.geometry, m.material as THREE.Material, plantMatrices.map((p) => p.clone().multiply(grow)));
-			if (inst) inst.castShadow = inst.receiveShadow = true;
+			if (inst) { inst.castShadow = inst.receiveShadow = true; grown.push(inst); }
+		});
+		// The clay pot breaks; the plant falls out of its stand and lies on the floor.
+		plantMatrices.forEach((at, i) => {
+			const rest = grown.map((g) => { const m = new THREE.Matrix4(); g.getMatrixAt(i, m); return m; }), base = new THREE.Vector3().setFromMatrixPosition(at);
+			fixtures.push({
+				kind: "topple", key: `plant:${base.x.toFixed(1)},${base.z.toFixed(1)}`, material: "ceramic", colors: [0x9a5a3c, 0x8a4f35, 0x2c2018, 0x3a2a1f, 0x3f6a3a], on: grown.map((g) => [g, i]), many: true,
+				box: grown.reduce((b, g) => { g.geometry.computeBoundingBox(); const m = new THREE.Matrix4(); g.getMatrixAt(i, m); return b.union(g.geometry.boundingBox!.clone().applyMatrix4(m)); }, new THREE.Box3()),
+				ground: 0,
+				pose(m) { grown.forEach((g, k) => { g.setMatrixAt(i, new THREE.Matrix4().multiplyMatrices(m, rest[k]!)); g.instanceMatrix.needsUpdate = true; }); },
+			});
 		});
 	} else {
 		const plant = rubberPlant();
@@ -2441,7 +2494,8 @@ export function buildArchitecture(
 				dc.beaconBulb.emissive.setHex(0xff1e32);
 				glow(dc.beaconBulb, 1.8 + pulse * 3.6);
 				glow(dc.bladeMat, 0.92 + pulse * 0.28);
-				alerting.push({
+				// A sign that is down lights nothing.
+				if (!darkSigns.has(dc.spec.roomId)) alerting.push({
 					dc,
 					dist: Math.hypot(playerPos.x - dc.spec.pos.x, playerPos.z - dc.spec.pos.z),
 				});

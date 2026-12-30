@@ -11,7 +11,10 @@ export class Batch {
 	private col: number[] = [];
 	private idx: number[] = [];
 	/** Vertices and indices of each added part, so that one object can be taken out of the merged mesh later. */
-	readonly ranges: Array<{ from: number; to: number; start: number; end: number; color: number }> = [];
+	readonly ranges: Array<{ from: number; to: number; start: number; end: number; color: number; unit: string | null }> = [];
+	/** Name of the thing that is being built now. All parts added under one name break or fall together. */
+	static unit: string | null = null;
+	static as(name: string, build: () => void): void { Batch.unit = name; try { build(); } finally { Batch.unit = null; } }
 	private readonly v = new THREE.Vector3();
 	private readonly n3 = new THREE.Matrix3();
 	private readonly c = new THREE.Color();
@@ -35,7 +38,7 @@ export class Batch {
 		const ix = g.index;
 		if (ix) for (let i = 0; i < ix.count; i++) this.idx.push(base + ix.getX(i));
 		else for (let i = 0; i < p.count; i++) this.idx.push(base + i);
-		this.ranges.push({ from: base, to: base + p.count, start, end: this.idx.length, color });
+		this.ranges.push({ from: base, to: base + p.count, start, end: this.idx.length, color, unit: Batch.unit });
 		return this;
 	}
 
@@ -351,9 +354,30 @@ export function buildGrimeAtlas(aniso: number) {
 	return { texture: a.texture, rings, spills, scuffs, dents, wear, dust, leak };
 }
 
+/** Glass broken at one point: rays that fork, and rings between them. */
+export function cracks(c: CanvasRenderingContext2D, x: number, y: number, reach: number, r: () => number, rays: number, light = "rgba(214,226,228,"): void {
+	const ends: Array<Array<[number, number]>> = [];
+	c.lineCap = "round"; c.lineJoin = "round";
+	for (let i = 0; i < rays; i++) {
+		let a = ((i + r() * 0.7) / rays) * Math.PI * 2, d = 0;
+		const pts: Array<[number, number]> = [[x, y]], len = reach * (0.35 + 0.65 * r());
+		while (d < len) { d += reach * (0.05 + 0.08 * r()); a += (r() - 0.5) * 0.16; pts.push([x + Math.cos(a) * d, y + Math.sin(a) * d]); }
+		ends.push(pts);
+		for (let k = 0; k + 1 < pts.length; k++) { c.strokeStyle = `${light}${(0.85 * (1 - k / pts.length)).toFixed(2)})`; c.lineWidth = 0.6 + 2.2 * (1 - k / pts.length) * (reach / 400); c.beginPath(); c.moveTo(...pts[k]!); c.lineTo(...pts[k + 1]!); c.stroke(); }
+	}
+	for (let ring = 1; ring < 5; ring++) for (let i = 0; i < rays; i++) {
+		const p = ends[i]![ring], q = ends[(i + 1) % rays]![ring];
+		if (!p || !q || r() < 0.25 + ring * 0.09) continue;
+		c.strokeStyle = `${light}${(0.6 - ring * 0.1).toFixed(2)})`; c.lineWidth = 1.2; c.beginPath(); c.moveTo(...p); c.lineTo(...q); c.stroke();
+	}
+	const g = c.createRadialGradient(x, y, 0, x, y, reach * 0.07);
+	g.addColorStop(0, `${light}0.95)`); g.addColorStop(1, `${light}0)`); c.fillStyle = g; c.beginPath(); c.arc(x, y, reach * 0.07, 0, 7); c.fill();
+}
+
+export type DecalKind = "bullet" | "dent" | "coffee" | "punch" | "splinter" | "crack" | "water";
 /** Single-image texture for one kind of dynamic decal. */
-export function decalTexture(kind: "bullet" | "dent" | "coffee"): THREE.CanvasTexture {
-	const size = kind === "coffee" ? 256 : 128;
+export function decalTexture(kind: DecalKind): THREE.CanvasTexture {
+	const size = kind === "coffee" || kind === "crack" || kind === "water" ? 256 : 128;
 	const cv = document.createElement("canvas");
 	cv.width = cv.height = size;
 	const c = cv.getContext("2d")!;
@@ -369,8 +393,21 @@ export function decalTexture(kind: "bullet" | "dent" | "coffee"): THREE.CanvasTe
 	} else if (kind === "dent") {
 		const g = c.createRadialGradient(m - 5, m - 6, 4, m, m, 52); g.addColorStop(0, "rgba(20,20,19,0.55)"); g.addColorStop(0.55, "rgba(40,39,36,0.3)"); g.addColorStop(0.8, "rgba(230,228,220,0.28)"); g.addColorStop(1, "rgba(230,228,220,0)"); c.fillStyle = g; c.fillRect(0, 0, size, size);
 		for (let i = 0; i < 7; i++) { const t = rnd() * 6.28; c.strokeStyle = "rgba(24,24,22,0.5)"; c.lineWidth = 1.5; c.beginPath(); c.moveTo(m + Math.cos(t) * 12, m + Math.sin(t) * 12); c.lineTo(m + Math.cos(t + 0.3) * 46, m + Math.sin(t + 0.3) * 46); c.stroke(); }
+	} else if (kind === "punch") {
+		// Sheet metal and plastic: a clean hole, a bright torn lip, and paint that has let go round it. The decal takes the colour of the skin.
+		const g = c.createRadialGradient(m, m, 14, m, m, 46); g.addColorStop(0, "rgba(60,60,60,0.75)"); g.addColorStop(0.5, "rgba(120,120,120,0.35)"); g.addColorStop(1, "rgba(255,255,255,0)"); c.fillStyle = g; c.fillRect(0, 0, size, size);
+		c.beginPath(); for (let i = 0; i < 26; i++) { const t = (i / 26) * 6.283, r = 21 + rnd() * 6; c.lineTo(m + Math.cos(t) * r, m + Math.sin(t) * r); } c.closePath(); c.fillStyle = "rgba(255,255,255,0.95)"; c.fill();
+		c.beginPath(); for (let i = 0; i < 20; i++) { const t = (i / 20) * 6.283, r = 15 + rnd() * 3.5; c.lineTo(m + Math.cos(t) * r, m + Math.sin(t) * r); } c.closePath(); c.fillStyle = "rgba(5,5,6,1)"; c.fill();
+	} else if (kind === "splinter") {
+		// Wood tears along the grain: raw pale fibres round the hole.
+		for (let i = 0; i < 46; i++) { const y = m + (rnd() - 0.5) * 34, l = (14 + rnd() * 42) * (1 - Math.abs(y - m) / 26), x = m + (rnd() - 0.5) * 8, v = 150 + Math.floor(rnd() * 70); c.strokeStyle = `rgba(${v},${Math.floor(v * 0.78)},${Math.floor(v * 0.52)},0.9)`; c.lineWidth = 1 + rnd() * 2.6; c.beginPath(); c.moveTo(x - l, y + (rnd() - 0.5) * 3); c.lineTo(x + l, y + (rnd() - 0.5) * 3); c.stroke(); }
+		for (let i = 0; i < 9; i++) { const y = m + (rnd() - 0.5) * 22, l = 12 + rnd() * 34; c.strokeStyle = "rgba(38,22,12,0.75)"; c.lineWidth = 1.2; c.beginPath(); c.moveTo(m - l, y); c.lineTo(m + l, y + (rnd() - 0.5) * 3); c.stroke(); }
+		c.beginPath(); c.ellipse(m, m, 15, 11, 0, 0, 7); c.fillStyle = "rgba(12,7,4,1)"; c.fill();
+	} else if (kind === "crack") {
+		cracks(c, m, m, size * 0.48, rnd, 13, "rgba(226,236,238,");
+		c.beginPath(); for (let i = 0; i < 14; i++) { const t = (i / 14) * 6.283, r = 6 + rnd() * 5; c.lineTo(m + Math.cos(t) * r, m + Math.sin(t) * r); } c.closePath(); c.fillStyle = "rgba(6,8,9,1)"; c.fill();
 	} else {
-		const drop = (x: number, y: number, r: number) => { c.beginPath(); for (let i = 0; i <= 40; i++) { const t = (i / 40) * 6.283; const q = r * (1 + 0.13 * Math.sin(t * 3 + 1) + 0.09 * Math.sin(t * 7 + 2)); c.lineTo(x + Math.cos(t) * q, y + Math.sin(t) * q); } c.closePath(); c.fillStyle = "rgba(70,30,6,0.84)"; c.fill(); c.strokeStyle = "rgba(44,17,3,0.7)"; c.lineWidth = 2; c.stroke(); };
+		const drop = (x: number, y: number, r: number) => { c.beginPath(); for (let i = 0; i <= 40; i++) { const t = (i / 40) * 6.283; const q = r * (1 + 0.13 * Math.sin(t * 3 + 1) + 0.09 * Math.sin(t * 7 + 2)); c.lineTo(x + Math.cos(t) * q, y + Math.sin(t) * q); } c.closePath(); c.fillStyle = kind === "water" ? "rgba(52,60,62,0.26)" : "rgba(70,30,6,0.84)"; c.fill(); c.strokeStyle = kind === "water" ? "rgba(40,48,50,0.2)" : "rgba(44,17,3,0.7)"; c.lineWidth = 2; c.stroke(); };
 		drop(m, m, 62);
 		for (let i = 0; i < 24; i++) { const t = rnd() * 6.28, d = 62 + rnd() * 54; drop(m + Math.cos(t) * d, m + Math.sin(t) * d, 1.5 + rnd() * 6); }
 	}

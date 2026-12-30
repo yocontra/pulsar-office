@@ -46,6 +46,17 @@ export class SolidGrid {
 		}
 	}
 
+	/** Lower what stands in this box to a height. */
+	lower(b: AABB, to: number): void {
+		for (let j = Math.max(0, Math.floor((b.minZ - this.minZ) / CELL)); j < this.nz && this.minZ + j * CELL < b.maxZ; j++) {
+			for (let i = Math.max(0, Math.floor((b.minX - this.minX) / CELL)); i < this.nx && this.minX + i * CELL < b.maxX; i++) {
+				const k = j * this.nx + i;
+				if (to < LOW) this.cells[k] = 0;
+				this.tops[k] = Math.min(this.tops[k]!, to);
+			}
+		}
+	}
+
 	/** Free the cells of a door opening or any other place that must stay open. */
 	clear(b: AABB): void {
 		for (let j = 0; j < this.nz; j++) {
@@ -151,6 +162,19 @@ export class SolidWorld {
 	private readonly near: AABB[] = [];
 	/** `onTop` stands on something of the plan (a terminal on a desk): it matters only to who climbed up there. */
 	constructor(readonly grid: SolidGrid, readonly boxes: AABB[], readonly onTop: AABB[]) {}
+
+	/** A thing broke: nobody walks into it or stands on it any more. What is wider than the thing stays. */
+	remove(minX: number, maxX: number, minZ: number, maxZ: number, minY: number): void {
+		const floor = minY < 0.3, w = maxX - minX + 0.4, d = maxZ - minZ + 0.4;
+		const gone = (b: AABB) => {
+			const x = (b.minX + b.maxX) / 2, z = (b.minZ + b.maxZ) / 2;
+			return x > minX - 0.05 && x < maxX + 0.05 && z > minZ - 0.05 && z < maxZ + 0.05 && b.maxX - b.minX < w && b.maxZ - b.minZ < d;
+		};
+		for (const list of floor ? [this.boxes, this.onTop] : [this.onTop]) {
+			for (let i = list.length - 1; i >= 0; i--) if (gone(list[i]!)) list.splice(i, 1);
+		}
+		this.grid.lower({ minX, maxX, minZ, maxZ }, floor ? 0 : minY);
+	}
 
 	support(x: number, z: number, reach: number): number { return this.grid.support(x, z, reach); }
 
