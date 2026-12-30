@@ -12,6 +12,7 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 import { BodyRig, withSteadyFingers, type BodyInput } from "./characters/BodyRig.ts";
+import { growStrands, strandMap } from "./characters/HairStrands.ts";
 import { buildMotions, loadMotion, type MotionLibrary, type MotionName, type Pace } from "./characters/MotionClips.ts";
 import { FaceRig } from "./characters/FaceRig.ts";
 import { classifyMaterial, enhanceCharacterMaterial, measureFaceFrame } from "./characters/CharacterMaterials.ts";
@@ -619,6 +620,20 @@ function applyUniqueAppearance(
 	const lanyardHex = isSubagent ? 0x5ce1e6 : LANYARD_COLORS[projectSeed % LANYARD_COLORS.length]!;
 
 	const face = measureFaceFrame(modelRoot);
+	// Before the materials are replaced: the strands read the maps of the model.
+	const headParts: THREE.SkinnedMesh[] = [];
+	modelRoot.traverse((o) => {
+		const name = (o as THREE.SkinnedMesh).isSkinnedMesh && !Array.isArray((o as THREE.Mesh).material) ? ((o as THREE.Mesh).material as THREE.Material).name : "";
+		if (/head|scalp|opacity/i.test(name)) headParts.push(o as THREE.SkinnedMesh);
+	});
+	const headMesh = headParts.find((m) => /head/i.test((m.material as THREE.Material).name));
+	const strands = face && headMesh ? growStrands(headMesh, headParts.filter((m) => m !== headMesh), face) : null;
+	if (face && strands) {
+		face.hairColor.copy(strands.color);
+		const lum = 0.2126 * strands.color.r + 0.7152 * strands.color.g + 0.0722 * strands.color.b;
+		face.hairGain = Math.max(1.15, Math.min(3, 0.06 / Math.max(lum, 0.005)));
+	}
+	const hairSource = headParts.find((m) => /opacity/i.test((m.material as THREE.Material).name))?.material as THREE.MeshStandardMaterial | undefined;
 
 	modelRoot.traverse((obj) => {
 		if (!(obj as THREE.Mesh).isMesh) return;
@@ -633,6 +648,7 @@ function applyUniqueAppearance(
 			if (ml.includes("opacity")) {
 				// Alpha-cutout hair cards export cleanly with depthWrite so stacked strands never show translucent seams
 				std.alphaTest = 0.45;
+				std.alphaToCoverage = true;
 				std.transparent = false;
 				std.depthWrite = true;
 				std.side = THREE.DoubleSide;
@@ -647,6 +663,32 @@ function applyUniqueAppearance(
 		});
 		m.material = isArray ? clonedMats : clonedMats[0]!;
 	});
+
+	const skull = headMesh?.skeleton.bones.findIndex((b) => normBone(b.name) === "bip01_head") ?? -1;
+	if (strands && face && headMesh && hairSource && skull >= 0) {
+		const mat = hairSource.clone();
+		disposables.push(mat);
+		mat.name = "hair_strands";
+		mat.map = strandMap();
+		mat.normalMap = mat.roughnessMap = mat.metalnessMap = mat.alphaMap = null;
+		mat.color.copy(strands.color);
+		mat.vertexColors = true;
+		mat.transparent = false;
+		mat.depthWrite = true;
+		// Real coverage per sample; the shader drops empty texels for targets without multisampling.
+		mat.alphaTest = 0;
+		mat.alphaToCoverage = true;
+		mat.side = THREE.DoubleSide;
+		enhanceCharacterMaterial(mat, "hair", { ...face, hairColor: new THREE.Color(0, 0, 0) }, suitTint, 0);
+		const mesh = new THREE.Mesh(strands.geometry, mat);
+		mesh.name = "HairStrands";
+		mesh.castShadow = false;
+		mesh.receiveShadow = true;
+		// Rigid with the skull: from the bind space of the head mesh to the bone.
+		mesh.matrixAutoUpdate = false;
+		mesh.matrix.copy(headMesh.skeleton.boneInverses[skull]!).multiply(headMesh.bindMatrix);
+		headMesh.skeleton.bones[skull]!.add(mesh);
+	}
 
 	// Color-coded Lumon ID badge & lanyard attached to Bip01 Spine2 in upright model-space meters.
 	// Note: Rocketbox Bip01 Spine2 carries a 0.01 centimeter scale and rotated local axes
