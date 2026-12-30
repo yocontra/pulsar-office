@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { GiScene, Rgb } from "./GiScene.ts";
+import type { GiBox, GiScene, Rgb } from "./GiScene.ts";
 import { BAKE_FRAG, GI_CEILING_GLSL, GI_OCCLUDER_GLSL, GI_TRACE_GLSL, GI_VOLUME_GLSL, RESOLVE_FRAG } from "./giShaders.ts";
 
 const DIRS = 6;

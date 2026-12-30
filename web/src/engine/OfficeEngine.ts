@@ -4,7 +4,6 @@ import {
 	EdgeDetectionMode,
 	EffectComposer,
 	EffectPass,
-	FXAAEffect,
 	RenderPass,
 	SMAAEffect,
 	SMAAPreset,
@@ -238,6 +237,9 @@ export class OfficeEngine {
 			this.props?.spawnCasing(pos, vel);
 			return this.props !== null;
 		});
+		// Each surface answers a bullet or a bat with its own sound.
+		const struck = { carpet: "paper", stone: "ceramic", tile: "ceramic", plaster: "wood", ceiling: "paper", wood: "wood", metal: "metal" } as const;
+		this.weapons.onSurfaceHit = (p, _n, surface) => this.audio.playImpact({ x: p.x, y: p.y, z: p.z }, 5, struck[surface]);
 		this.weapons.setShellBounceHandler((pos) => {
 			this.audio.playShellCasing({ x: pos.x, y: pos.y, z: pos.z });
 		});
@@ -248,12 +250,13 @@ export class OfficeEngine {
 			(locked) => callbacks.onPointerLockChange(locked),
 		);
 
-		// Post-processing pipeline: multisampling: 0 prevents N8AO MSAA depth-buffer stalls.
+		// Only the buffer that the scene is drawn into is multisampled (setMsaa); the later full-screen passes have no edges.
 		this.composer = new EffectComposer(this.renderer, {
 			frameBufferType: THREE.HalfFloatType,
 			multisampling: 0,
 		});
 		this.composer.addPass(new RenderPass(this.scene, this.camera));
+		this.setMsaa(4);
 
 		try {
 			const n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
@@ -280,7 +283,7 @@ export class OfficeEngine {
 		this.contrastEffect = contrast;
 		const vignette = new VignetteEffect({ offset: 0.28, darkness: this.gi ? 0.16 : 0.32 });
 		// Tone-map first so edge detection operates on final display-range contrast,
-		// then run SMAA (HIGH, COLOR) followed by FXAA to catch 1px thin-bar shimmer.
+		// then SMAA smooths what multisampling cannot: the borders of lamps and patterns inside a surface.
 		this.composer.addPass(new EffectPass(this.camera, bloom, tone, contrast, vignette));
 		this.composer.addPass(
 			new EffectPass(
@@ -291,7 +294,6 @@ export class OfficeEngine {
 				}),
 			),
 		);
-		this.composer.addPass(new EffectPass(this.camera, new FXAAEffect()));
 
 		if (!this.gi) this.addFallbackLights();
 
@@ -1473,11 +1475,24 @@ export class OfficeEngine {
 		if (this.contrastEffect) this.contrastEffect.contrast = contrast;
 	}
 
-	/** Test hook: 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
+	private setMsaa(samples: number): void {
+		const target = this.composer.inputBuffer;
+		const n = Math.min(samples, this.renderer.capabilities.maxSamples);
+		if (target.samples === n) return;
+		target.samples = n;
+		target.dispose();
+	}
+
+	/** Test hook: 512 no multisampling, 1024 full-resolution ambient occlusion, 1 contact occlusion, 2 reflections, 8 ambient occlusion pass, 16 set dressing, 32 people, 64 architecture, 128 workstations, 256 room culling. */
 	setDisabled(bits: number): void {
 		this.gi?.setDisabled(bits);
 		this.cullingOff = Boolean(bits & 256);
-		for (const p of this.composer.passes) if (p instanceof N8AOPostPass) p.enabled = !(bits & 8);
+		this.setMsaa(bits & 512 ? 0 : 4);
+		for (const p of this.composer.passes) {
+			if (!(p instanceof N8AOPostPass)) continue;
+			p.enabled = !(bits & 8);
+			p.configuration.halfRes = !(bits & 1024);
+		}
 		if (this.dressing) this.dressing.group.visible = !(bits & 16);
 		if (this.characters) this.characters.group.visible = !(bits & 32);
 		if (this.arch) this.arch.group.visible = !(bits & 64);
