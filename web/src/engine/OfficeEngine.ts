@@ -836,11 +836,11 @@ export class OfficeEngine {
 		if (this.gi) (this.characters.group.userData.paintedShadow as THREE.Material).visible = false;
 		this.characters.syncAgents(agents, layout.desksByAgent, layout, snapSeated || !this.hasLoadedWorld);
 		this.scene.add(this.characters.group);
-		for (const key of this.heavies.seatsGone) this.characters.loseSeat(key);
 
 		if (prevSnapshots.length > 0) {
 			this.characters.restoreSnapshots(prevSnapshots, layout);
 		}
+		for (const key of this.heavies.seatsGone) this.characters.loseSeat(key, true);
 
 		// Populate initial subagent laptop huddle if any agent has active subagents
 		this.refreshSubagentHuddles(layout, agents, !this.hasLoadedWorld);

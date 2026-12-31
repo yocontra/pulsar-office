@@ -290,7 +290,7 @@ export interface AgentCharacterSystem {
 	/** The lamps of one circuit changed: people stop typing and look up at the lamps, each after their own delay. */
 	startle(dark: boolean, x: number, z: number): void;
 	/** The desk or the chair of this place is a wreck: who works there stands beside it from now on. */
-	loseSeat(deskKey: string): void;
+	loseSeat(deskKey: string, atOnce?: boolean): void;
 	syncSubagentHuddles(
 		assignments: Array<{ roomIndex: number; lead: OfficeAgent }>,
 		layout: FloorLayout,
@@ -3432,7 +3432,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		}
 	};
 
-	const loseSeat = (deskKey: string) => { lostSeats.add(deskKey); };
+	const loseSeat = (deskKey: string, atOnce = false) => {
+		lostSeats.add(deskKey);
+		// After a new build of the floor they stand there already.
+		if (atOnce) for (const a of actors.values()) if (a.deskKey === deskKey && a.locomotion === "seated") { a.root.position.x = a.slot.seatPos.x - Math.sin(a.slot.facingYaw) * SEATLESS_STEP; a.root.position.z = a.slot.seatPos.z - Math.cos(a.slot.facingYaw) * SEATLESS_STEP; }
+	};
 
 	const startle = (dark: boolean, x: number, z: number) => {
 		for (const a of actors.values()) {
