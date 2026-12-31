@@ -3,6 +3,7 @@
  * A thing goes to pieces, stays as a wreck, falls from its wall, or keeps a mark that suits its material.
  * Nothing here runs per frame: a hit starts a short fall in PropPhysics.animate, which ends by itself.
  */
+import { prepareRays, raycastMesh } from "./RayChunks.ts";
 import * as THREE from "three";
 import type { PropMaterial } from "../audio/synth.ts";
 import type { WorkstationSystem } from "../Workstation.ts";
@@ -152,6 +153,7 @@ export class Wrecks {
 			for (let i = 0; i < inst.count; i++) if (smashed.has(bitKey(this.instanceBox(inst, i)))) hideInstance(inst, i);
 		}
 		for (const o of breakables.objects) if (o.broken && falls(o)) this.dropUnit(o, true);
+		for (const t of this.targets) prepareRays(t.mesh);
 	}
 
 	dispose(): void { for (const d of [this.deadTex, this.deadMat, this.tubeGeo, this.tubeMat, this.warm]) d.dispose(); }
@@ -182,7 +184,7 @@ export class Wrecks {
 			if (best && enter > best.distance) break;
 			if (!shown(mesh) || (skip && this.owner.get(mesh) === skip)) continue;
 			found.length = 0;
-			((mesh as THREE.InstancedMesh).isInstancedMesh ? THREE.InstancedMesh : THREE.Mesh).prototype.raycast.call(mesh, caster, found);
+			raycastMesh(mesh, caster, found);
 			for (const h of found) if (!(skip && h.instanceId !== undefined && this.instances.get(mesh as THREE.InstancedMesh)?.get(h.instanceId) === skip) && (!best || h.distance < best.distance)) best = h;
 			if (best) caster.far = best.distance;
 		}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { WallSegment } from "../web/src/engine/FloorLayout.ts";
 import { buildFloorLayout } from "../web/src/engine/FloorLayout.ts";
-import { WallDamage } from "../web/src/engine/WallDamage.ts";
+import { roomsOf, serviceGaps, WallDamage } from "../web/src/engine/WallDamage.ts";
 
 // Two rooms with one wall between them (x = 0), a door in it, and an outer wall at z = 0.
 const rooms = [{ id: "a", ceilingY: 3, minX: -6, maxX: -0.11, minZ: 0, maxZ: 8 }, { id: "b", ceilingY: 3, minX: 0.11, maxX: 6, minZ: 0, maxZ: 8 }];
@@ -92,5 +92,11 @@ describe("WallDamage", () => {
 		expect(solid(next)).toBe(true);
 		d.adopt(next);
 		expect(solid(next)).toBe(false);
+	});
+
+	it("the ends of the service gaps never show in a room that is whole", () => {
+		const layout = buildFloorLayout([], ["alpha", "beta", "gamma"]), rooms = roomsOf(layout), caps = serviceGaps(layout).flatMap((g) => g.caps);
+		expect(caps.length).toBeGreaterThan(0);
+		for (const c of caps) for (const r of rooms) expect(c.maxX > r.minX - 0.01 && c.minX < r.maxX + 0.01 && c.maxZ > r.minZ - 0.01 && c.minZ < r.maxZ + 0.01).toBe(false);
 	});
 });

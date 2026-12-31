@@ -60,6 +60,7 @@ export interface ServiceGap extends Room { caps: Array<{ minX: number; maxX: num
  */
 export function serviceGaps(l: FloorLayout, walls: readonly WallSegment[] = l.walls): ServiceGap[] {
 	const rooms = roomsOf(l), out: ServiceGap[] = [], W = WALL_THICKNESS;
+	// The caps stay between the two walls. Where a wall goes on past the end, a deeper cap would show in the room.
 	/** Height of the wall that closes an end. */
 	const wallAt = (x: number, z: number) => Math.max(0, ...walls.filter((w) => (w.baseY ?? 0) === 0 && Math.abs(x - w.cx) < w.width / 2 + 0.01 && Math.abs(z - w.cz) < w.depth / 2 + 0.01).map((w) => w.height));
 	for (const a of rooms) for (const b of rooms) for (const alongX of [true, false]) {
@@ -69,7 +70,7 @@ export function serviceGaps(l: FloorLayout, walls: readonly WallSegment[] = l.wa
 		const r = alongX ? { minX: from, maxX: to, minZ: near + W, maxZ: far - W } : { minX: near + W, maxX: far - W, minZ: from, maxZ: to };
 		if (rooms.some((q) => q.minX < r.maxX && q.maxX > r.minX && q.minZ < r.maxZ && q.maxZ > r.minZ)) continue;
 		const mid = (near + far) / 2, top = Math.min(a.ceilingY, b.ceilingY), caps = ([[from, -1], [to, 1]] as const).map(([e, s]) => [e, s, alongX ? wallAt(e + s * 0.11, mid) : wallAt(mid, e + s * 0.11)] as const).filter(([, , y]) => y < top - 0.01)
-			.map(([e, s, minY]) => { const p = Math.min(e, e + s * 0.2), q = Math.max(e, e + s * 0.2); return alongX ? { minX: p, maxX: q, minZ: near, maxZ: far, minY } : { minX: near, maxX: far, minZ: p, maxZ: q, minY }; });
+			.map(([e, s, minY]) => { const p = Math.min(e, e + s * 0.2), q = Math.max(e, e + s * 0.2); const n = near + W - 0.02, f = far - W + 0.02; return alongX ? { minX: p, maxX: q, minZ: n, maxZ: f, minY } : { minX: n, maxX: f, minZ: p, maxZ: q, minY }; });
 		out.push({ id: `gap-${out.length}`, ...r, ceilingY: Math.min(a.ceilingY, b.ceilingY), caps });
 	}
 	return out;

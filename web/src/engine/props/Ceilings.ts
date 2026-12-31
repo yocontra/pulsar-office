@@ -148,7 +148,8 @@ export class Ceilings {
 		if (down.has(k)) return false;
 		down.add(k);
 		const c = new THREE.Vector3(p.minX + (i + 0.5) * p.sx, p.cy + 0.012, p.minZ + (j + 0.5) * p.sz), box = new THREE.Box3().setFromCenterAndSize(c, new THREE.Vector3(p.sx, 0.3, p.sz));
-		this.props.clearDecals(box);
+		// Marks on the bars around it go too.
+		this.props.clearDecals(box.clone().expandByVector(new THREE.Vector3(0.05, 0, 0.05)));
 		this.redraw(z);
 		const turn = Math.floor(Math.random() * 4) * (Math.PI / 2), q = new THREE.Quaternion().setFromAxisAngle(UP, turn), r = (s: number) => (Math.random() - 0.5) * s;
 		for (const s of how === 0 ? [0] : how === 1 ? [1, 2] : [3, 4, 5, 6]) {
