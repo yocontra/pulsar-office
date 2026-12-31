@@ -11,6 +11,8 @@ const TALL = 99;
 /** What a foot climbs without a jump, and what the arms add at the end of a jump. */
 export const STEP_UP = 0.14;
 export const MANTLE = 0.26;
+/** What is left of a broken wall stops nobody below this height. */
+const STUMP = 0.3;
 
 /** Marks on a floor grid every place where a triangle passes through the height of a body. */
 export class SolidGrid {
@@ -203,6 +205,8 @@ export class SolidWorld {
 		const add = (b: AABB) => {
 			if (b.minX > x + 1.6 || b.maxX < x - 1.6 || b.minZ > z + 1.6 || b.maxZ < z - 1.6) return;
 			if ((b.maxY ?? TALL) <= feet + step || (b.minY ?? 0) > feet + 1.7) return;
+			// One steps over the stump of a broken wall.
+			if ((b.maxY ?? TALL) <= STUMP && b.label?.startsWith("wall-")) return;
 			// A jump goes over a chair; a chair on the way to a table is no wall.
 			if (feet > 0.35 && (b.maxY ?? TALL) < 1.12 && b.maxX - b.minX < 0.8 && b.maxZ - b.minZ < 0.8) return;
 			list.push(b);

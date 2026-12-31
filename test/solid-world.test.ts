@@ -122,4 +122,10 @@ describe("a broken thing", () => {
 		expect(w.boxes.some((b) => b.minX > 3)).toBe(true);
 		expect(w.support(2, 2, 2)).toBe(0);
 	});
+	it("one steps over the stump of a broken wall, but not over a whole wall or a low table", () => {
+		const w = buildSolidWorld([], { minX: 0, maxX: 6, minZ: 0, maxZ: 4 }, [], []), at = (label: string, maxY: number) => { w.boxes.length = 0; w.boxes.push({ minX: 1, maxX: 3, minZ: 1.9, maxZ: 2.1, minY: 0, maxY, label }); return w.around(2, 1.5, 0, 0.14, []).length; };
+		expect(at("wall-room", 0.25)).toBe(0);
+		expect(at("wall-room", 0.5)).toBe(1);
+		expect(at("coffee-table", 0.25)).toBe(1);
+	});
 });

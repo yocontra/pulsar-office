@@ -21,12 +21,14 @@ try {
 	const page = await openOffice(withInit(browser), `http://127.0.0.1:${side.port}`, W, H, 1, errors);
 	if (process.argv.includes("--broken")) { await attachEngine(page); console.log("openings", await breakOffice(page)); }
 	await settleLight(page); // the light meter changes the exposure once when it is ready
-	const spots: Array<{ id: string; x: number; z: number }> = await page.evaluate(() => {
+	const spots: Array<{ id: string; x: number; z: number }> = await page.evaluate((broken: boolean) => {
 		const l = (window as any).__PULSAR_OFFICE_DEBUG__.getLayout();
 		const rooms: Array<[string, any]> = [["lobby", l.lobby], ["corridor", l.corridor], ["boss", l.bossOffice], ["weapons", l.weaponsRoom], ["coffee", l.coffeeRoom],
-			...l.conferenceRooms.map((r: any, i: number) => [`conf-${i}`, r]), ...l.rooms.map((r: any) => [r.id, r])];
+			...l.conferenceRooms.map((r: any, i: number) => [`conf-${i}`, r]), ...l.rooms.map((r: any) => [r.id, r]),
+			// Inside the service gaps, once one can get in.
+			...(broken ? (window as any).__ENGINE.culling.graph.zones.filter((g: any) => g.id.startsWith("gap-")).map((g: any) => [g.id, g]) : [])];
 		return rooms.flatMap(([id, r]) => [0.3, 0.75].map((k) => ({ id, x: r.minX + (r.maxX - r.minX) * k, z: r.minZ + (r.maxZ - r.minZ) * (1 - k) })));
-	});
+	}, process.argv.includes("--broken"));
 	for (const s of spots) {
 		const got: Array<{ yaw: number; share: number; a: string; b: string }> = await page.evaluate(async ({ s, keep }: any) => {
 			const D = (window as any).__PULSAR_OFFICE_DEBUG__, clock = (window as any).__H, gl = document.querySelector("canvas")!;
