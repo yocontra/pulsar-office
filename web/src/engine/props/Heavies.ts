@@ -605,8 +605,12 @@ export class Heavies {
 			if (f.kind === "crt") { const p = this.rider(c, f.objects!); if (p) riders.push(p); }
 		}
 		for (const k of c.desks) if (c.kind === "desk") wrecks.fellTerminal(k, dir, quiet);
-		let loud = quiet ? 0 : 7;
-		for (const o of breakables.objects) { if (o.broken) continue; o.box.getCenter(mid); if (!zone.containsPoint(mid)) continue; if (loud-- > 0) wrecks.breakObject(o, dir); else breakables.smash(o); }
+		let loud = quiet ? 0 : 1;
+		for (const o of breakables.objects) { if (o.broken) continue; o.box.getCenter(mid); if (!zone.containsPoint(mid)) continue; if (loud-- > 0) { wrecks.breakObject(o, dir); continue; }
+			breakables.smash(o);
+			// Bodies for all of these would stop the picture, so the rest is only seen.
+			if (!quiet) { props.clearDecals(o.box); this.w.crumbs.scatter(o.box.getCenter(mid), UP, [...new Set(o.parts.map((p) => p.color))], 12, 1.3, 0.12); }
+		}
 		for (const a of this.things) for (const q of a.cells) {
 			if (q === c || a.chair || this.w.ledger.stage(q.key) === 3 || Math.abs(q.box.min.y - top) > 0.07) continue;
 			q.box.getCenter(mid);
