@@ -369,6 +369,8 @@ export class Heavies {
 			p.fromBufferAttribute(pos, ix ? ix.getX(i) : i).applyMatrix4(m);
 			for (const { a, b } of near(p.x, p.z) ?? []) {
 				if (!b.containsPoint(p.fromBufferAttribute(pos, ix ? ix.getX(i) : i).applyMatrix4(m)) || !b.containsPoint(p.fromBufferAttribute(pos, ix ? ix.getX(i + 1) : i + 1).applyMatrix4(m)) || !b.containsPoint(p.fromBufferAttribute(pos, ix ? ix.getX(i + 2) : i + 2).applyMatrix4(m)) || !this.belongs(a, mesh)) continue;
+				// The sill of a doorway closes the floor. It stays.
+				if (a.cells[0]!.kind === "frame" && p.y < 0.05 && pos.getY(ix ? ix.getX(i) : i) < 0.05 && pos.getY(ix ? ix.getX(i + 1) : i + 1) < 0.05) continue;
 				let l = this.tris.get(a); if (!l) this.tris.set(a, (l = new Map()));
 				const q = l.get(mesh); if (q) q.push(i); else l.set(mesh, [i]);
 			}
@@ -515,7 +517,8 @@ export class Heavies {
 				// The back folds over the seat; the halves of the seat drop apart.
 				if (i === 0) { w.addScaledVector(new THREE.Vector3().crossVectors(UP, lean), 3.2); v.addScaledVector(lean, 1.3).setY(1.1); }
 				else { w.addScaledVector(new THREE.Vector3().crossVectors(UP, out), 1.8 + rng()); v.y += 0.9; }
-			} else if (c.kind === "counter") w.addScaledVector(new THREE.Vector3().crossVectors(UP, push), 1.3 + rng() * 1.2);
+			} else if (c.kind === "table" && c.asm.cells.length === 1) { const turn = 2.6 + rng(); w.addScaledVector(new THREE.Vector3().crossVectors(UP, push), turn); v.addScaledVector(push, turn * pivot(p).y * 0.8); }
+			else if (c.kind === "counter") w.addScaledVector(new THREE.Vector3().crossVectors(UP, push), 1.3 + rng() * 1.2);
 			else if (c.kind === "chair") { v.addScaledVector(push, 0.9 * k); v.y += 0.8 * k; w.multiplyScalar(2.4); }
 			this.free(c, p, v, w);
 		});
