@@ -225,24 +225,15 @@ export class PropSolver {
 
 	/** Walls that changed. Loose things then fly and roll through the holes. */
 	setWalls(walls: StaticShape[]): void {
-		this.statics = [...this.statics.filter((s) => !s.wall), ...walls];
+		this.statics = [...this.statics.filter((s) => !s.wall && s.minX < 1e5), ...walls];
 		this.index();
 	}
 
 	private index(): void {
-		this.stamp = new Int32Array(this.statics.length);
+		this.stamp = new Int32Array(this.statics.length + 32);
 		this.stampId = 0;
 		this.grid.clear();
-		this.statics.forEach((s, i) => {
-			for (let cx = Math.floor(s.minX - 0.05); cx <= Math.floor(s.maxX + 0.05); cx++) {
-				for (let cz = Math.floor(s.minZ - 0.05); cz <= Math.floor(s.maxZ + 0.05); cz++) {
-					const k = cx * 8192 + cz;
-					const list = this.grid.get(k);
-					if (list) list.push(i);
-					else this.grid.set(k, [i]);
-				}
-			}
-		});
+		this.statics.forEach((s, i) => this.enter(s, i));
 	}
 
 	add(def: BodyDef): Body {
@@ -251,6 +242,36 @@ export class PropSolver {
 		this.bodies.push(b);
 		if (b.awake) this.awakeCount++;
 		return b;
+	}
+
+	/** Takes a box out of the fixed shapes. Of a larger shape only the part outside the box stays. */
+	freeStatics(minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number): void {
+		const E = 0.06, left: StaticShape[] = [];
+		for (const s of this.statics) {
+			if (s.minY < minY - 0.05 || s.maxY > maxY + 0.25 || s.minY > maxY + 0.02 || s.material === "plaster") continue;
+			if (s.maxX < minX + E || s.minX > maxX - E || s.maxZ < minZ + E || s.minZ > maxZ - E) {
+				if (!(s.minX > minX - E && s.maxX < maxX + E && s.minZ > minZ - E && s.maxZ < maxZ + E)) continue;
+			}
+			const { minX: x0, maxX: x1, minZ: z0, maxZ: z1 } = s, part = (a: number, b: number, c: number, d: number) => { if (b - a > E && d - c > 0.01 || d - c > E && b - a > 0.01) left.push({ ...s, minX: a, maxX: b, minZ: c, maxZ: d, round: false }); };
+			if (x0 < minX - E) part(x0, minX, z0, z1);
+			if (x1 > maxX + E) part(maxX, x1, z0, z1);
+			if (z0 < minZ - E) part(Math.max(x0, minX), Math.min(x1, maxX), z0, minZ);
+			if (z1 > maxZ + E) part(Math.max(x0, minX), Math.min(x1, maxX), maxZ, z1);
+			// It keeps its place in the list, but nothing can touch it.
+			s.minX = s.maxX = s.minZ = s.maxZ = 1e6; s.minY = s.maxY = -1e6;
+		}
+		for (const s of left) { this.statics.push(s); this.enter(s, this.statics.length - 1); }
+		if (this.stamp.length < this.statics.length) this.stamp = new Int32Array(this.statics.length + 32);
+	}
+
+	private enter(s: StaticShape, i: number): void {
+		for (let cx = Math.floor(s.minX - 0.05); cx <= Math.floor(s.maxX + 0.05); cx++) {
+			for (let cz = Math.floor(s.minZ - 0.05); cz <= Math.floor(s.maxZ + 0.05); cz++) {
+				const k = cx * 8192 + cz, list = this.grid.get(k);
+				if (list) list.push(i);
+				else this.grid.set(k, [i]);
+			}
+		}
 	}
 
 	/** Bring a body back at a new place; ring buffers of casings and shards reuse their oldest entry. */

@@ -59,6 +59,9 @@ import { MultiplayerPeerSystem } from "./MultiplayerPeers.ts";
 import { PlayerController, type FocusTarget } from "./PlayerController.ts";
 import { Breakables, type BreakPart, instanceParts } from "./props/Breakables.ts";
 import { buildSolidWorld, type SolidWorld } from "./SolidMap.ts";
+import { Ceilings } from "./props/Ceilings.ts";
+import { Heavies } from "./props/Heavies.ts";
+import { HeavyLedger } from "./props/HeavyRules.ts";
 import { Wrecks } from "./props/Wrecks.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
@@ -182,6 +185,10 @@ export class OfficeEngine {
 	/** Places where the light must be traced again, and the time since the last time that was done. */
 	private wallLight: Array<{ x: number; z: number }> = [];
 	private wallLightWait = 0;
+	/** Furniture and ceiling tiles that are damaged. Like `smashed` it outlives each build of the floor. */
+	private readonly ledger = new HeavyLedger();
+	private heavies: Heavies | null = null;
+	private ceilings: Ceilings | null = null;
 	private props: PropPhysics | null = null;
 	private readonly lastPropPlayerPos = new THREE.Vector3();
 	private hemiLight: THREE.HemisphereLight | null = null;
@@ -711,6 +718,14 @@ export class OfficeEngine {
 		this.weapons.setAiming(on);
 	}
 
+	private dropHeavies(): void {
+		if (!this.heavies) return;
+		this.scene.remove(this.heavies.group);
+		// The ceiling goes first: it reads the poses of its pieces from the rubble.
+		this.ceilings?.dispose(); this.heavies.dispose();
+		this.ceilings = this.heavies = null;
+	}
+
 	private rebuildWorld(agents: OfficeAgent[], snapSeated = false): void {
 		if (!this.assets) return;
 		const prevLayout = this.layout;
@@ -719,6 +734,7 @@ export class OfficeEngine {
 		const prevRoomDesks = prevLayout ? new Map(prevLayout.rooms.map((r) => [r.id, r.desks.length])) : null;
 		const prevRoomNames = prevLayout ? new Map(prevLayout.rooms.map((r) => [r.id, r.displayName])) : null;
 		const prevSnapshots = this.hasLoadedWorld && !snapSeated ? (this.characters?.exportSnapshots() ?? []) : [];
+		this.dropHeavies();
 		if (this.arch) {
 			this.scene.remove(this.arch.group);
 			this.breaker?.dispose();
@@ -829,6 +845,16 @@ export class OfficeEngine {
 		if (this.dressing) this.props?.drive(this.dressing);
 		this.wrecks?.dispose();
 		this.wrecks = new Wrecks(this.arch.group, this.dressing.group, this.workstations, this.breakables, this.props, this.smashed, this.weapons.debrisFx);
+		this.heavies = new Heavies({
+			arch: this.arch.group, dressing: this.dressing.group, ceiling: this.dressing.ceiling, work: this.workstations, layout, wrecks: this.wrecks, breakables: this.breakables, props: this.props, ledger: this.ledger, fx: this.weapons.debrisFx,
+			crumbs: this.rubble, onSolids: () => { if (this.solids) this.rubble.setSolids(this.solids.boxes); },
+			people: () => this.characters?.getAllPositions() ?? [],
+			onSeatGone: (key) => this.characters?.loseSeat(key),
+			startle: (x, z) => this.characters?.startle(false, x, z),
+		});
+		this.scene.add(this.rubble.group, this.heavies.group);
+		this.ceilings = new Ceilings(this.arch.group.getObjectByName("LumonCeilings")!, this.dressing.ceiling, this.heavies.group, this.wrecks, this.props, this.heavies.rubble, this.rubble, this.ledger, this.weapons.debrisFx);
+		this.wrecks.heavy.push(this.ceilings, this.heavies);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
 		// The painted disc below each person is only for the fallback without traced light.
@@ -839,6 +865,7 @@ export class OfficeEngine {
 		if (prevSnapshots.length > 0) {
 			this.characters.restoreSnapshots(prevSnapshots, layout);
 		}
+		for (const key of this.heavies.seatsGone) this.characters.loseSeat(key, true);
 
 		// Populate initial subagent laptop huddle if any agent has active subagents
 		this.refreshSubagentHuddles(layout, agents, !this.hasLoadedWorld);
@@ -879,6 +906,7 @@ export class OfficeEngine {
 			for (const box of this.breakables.cleared) gone({ box });
 			this.breakables.onGone = (o) => { gone(o); if (this.solids) this.rubble.setSolids(this.solids.boxes); };
 		}
+		this.heavies.attach(this.solids);
 		this.rubble.setSolids(this.solids.boxes);
 		this.rubble.support = (x, z, y) => this.solids?.support(x, z, y) ?? 0;
 		this.scene.add(this.tubes.group);
@@ -1697,6 +1725,7 @@ export class OfficeEngine {
 		this.solids.setWalls(colliders, WallBreaker.sills(walls));
 		this.rubble.setSolids(this.solids.boxes);
 		this.props?.setWalls(this.layout.walls);
+		this.heavies?.wallsChanged(this.layout.walls);
 		this.culling?.graph.setBreaches(openings);
 		if (!this.gi) { this.renderer.shadowMap.needsUpdate = true; return; }
 		for (const w of walls) {
@@ -1957,6 +1986,8 @@ export class OfficeEngine {
 				// A jump of the camera (teleport) is not a push.
 				if (v.lengthSq() > 100) v.set(0, 0, 0);
 				this.props.update(dt, p, v);
+				if (this.heavies) { this.heavies.player = p; this.heavies.update(dt, this.readyBy === null); this.ceilings?.update(this.readyBy === null); }
+				this.rubble.update(dt, { x: p.x, y: p.y - PLAYER_EYE_HEIGHT, z: p.z });
 				this.lastPropPlayerPos.copy(p);
 			}
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
@@ -2321,6 +2352,7 @@ export class OfficeEngine {
 		this.player.dispose();
 		this.audio.dispose();
 		this.walls.dispose();
+		this.dropHeavies();
 		this.rubble.dispose();
 		this.arch?.dispose();
 		this.workstations?.dispose();

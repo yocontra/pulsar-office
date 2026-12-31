@@ -45,6 +45,8 @@ export interface WorkstationSystem {
 	/** Chairs that are not in their home pose. */
 	syncChairs(poses: Map<string, { x: number; z: number; yaw: number }>): void;
 	chairAt(deskKey: string): { x: number; z: number } | null;
+	/** The chair is a wreck now, which props/Heavies.ts draws. */
+	breakChair(deskKey: string): void;
 	/** Move the terminal of a desk (props/PropPhysics.ts drives this after a hit). */
 	setTerminalPose(deskKey: string, pose: THREE.Matrix4): void;
 	update(
@@ -908,10 +910,18 @@ export function buildWorkstations(
 		hoveredDeskKey = deskKey;
 	};
 
-	const chairAt = (key: string) => desks.get(key)?.chairGroup.position ?? null;
+	const brokenChairs = new Set<string>();
+	const chairAt = (key: string) => (brokenChairs.has(key) ? null : desks.get(key)?.chairGroup.position ?? null);
+	const breakChair = (key: string) => {
+		const di = desks.get(key);
+		if (!di) return;
+		brokenChairs.add(key);
+		for (const p of chairInstParts) { p.mesh.setMatrixAt(di.chairIndex, tmpMat.makeScale(0, 0, 0)); p.mesh.instanceMatrix.needsUpdate = true; }
+	};
 	const syncChairs = (poses: Map<string, { x: number; z: number; yaw: number }>) => {
 		let dirty = false;
 		for (const di of desks.values()) {
+			if (brokenChairs.has(di.slot.key)) continue;
 			const pose = poses.get(di.slot.key), target = pose?.yaw ?? di.slot.facingYaw;
 			const x = pose?.x ?? di.slot.seatPos.x, z = pose?.z ?? di.slot.seatPos.z, at = di.chairGroup.position;
 			if (Math.abs(target - di.lastChairYaw) <= 1e-4 && Math.abs(x - at.x) + Math.abs(z - at.z) <= 1e-4) continue;
@@ -1055,6 +1065,6 @@ export function buildWorkstations(
 		for (const d of disposables) d.dispose();
 	};
 
-	return { group, desks, setTranscriptLines, setHoveredDesk, syncChairs, chairAt,
+	return { group, desks, setTranscriptLines, setHoveredDesk, syncChairs, chairAt, breakChair,
 		setTerminalPose, update, dispose };
 }
