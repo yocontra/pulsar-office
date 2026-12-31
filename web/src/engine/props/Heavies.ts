@@ -112,6 +112,7 @@ export class Heavies {
 		for (const a of this.things) if (a.cells.some((c) => w.ledger.stage(c.key) >= 2)) for (const c of a.cells) if (w.ledger.stage(c.key) >= 2) this.show(c, null, true);
 		for (const l of this.lift) for (const d of w.ledger.records.get(l.key)?.dents ?? []) this.bend(l.mesh, d);
 		this.quiet = false;
+		this.sorting = this.sort();
 	}
 
 	// ------------------------------------------------------------------------------------------------ the list
@@ -269,26 +270,23 @@ export class Heavies {
 		if (a.taken) return;
 		a.taken = true;
 		let whole = emptyChunk();
-		const box = a.box.clone().expandByScalar(0.012), at = new THREE.Vector3();
+		const box = this.reachOf(a);
 		const store = (mesh: THREE.Mesh, instance: number, moved: THREE.Matrix4 | null) => {
-			const g = mesh.geometry, ix = g.index, count = ix ? ix.count : g.attributes.position!.count, mats = Array.isArray(mesh.material) ? mesh.material : null, stay: number[] = [];
+			const g = mesh.geometry, ix = g.index, count = ix ? ix.count : g.attributes.position!.count, mats = Array.isArray(mesh.material) ? mesh.material : null, out: number[] = [], mine = instance < 0 ? this.trisOf(a, mesh) : null;
+			if (mine && !mine.length) return;
 			const groups = mats ? g.groups : [{ start: 0, count, materialIndex: 0 }];
 			let any = false;
 			for (const q of groups) {
 				const m = (mats ? mats[q.materialIndex!]! : mesh.material) as THREE.Material;
 				const src: Source = makeSource(mesh, instance, m, (i) => lookOf(mesh, { a: i, b: i, c: i, normal: UP, materialIndex: q.materialIndex ?? 0 }));
 				if (moved) src.world.premultiply(moved);
-				const list: number[] = [], all = instance >= 0 || box.containsBox(boundsOf(mesh));
-				for (let i = q.start; i + 2 < q.start + q.count; i += 3) {
-					const x = ix ? ix.getX(i) : i, y = ix ? ix.getX(i + 1) : i + 1, z = ix ? ix.getX(i + 2) : i + 2;
-					let inside = true;
-					if (!all) for (const v of [x, y, z]) { const o = worldOf(src, v); if (!box.containsPoint(at.set(src.pos[o]!, src.pos[o + 1]!, src.pos[o + 2]!))) { inside = false; break; } }
-					if (inside) list.push(x, y, z); else stay.push(x, y, z);
-				}
+				const list: number[] = [], add = (i: number) => { const x = ix ? ix.getX(i) : i, y = ix ? ix.getX(i + 1) : i + 1, z = ix ? ix.getX(i + 2) : i + 2; if (x !== y) { list.push(x, y, z); out.push(i); } };
+				if (instance >= 0) for (let i = q.start; i + 2 < q.start + q.count; i += 3) add(i);
+				else for (const i of mine!) if (i >= q.start && i < q.start + q.count) add(i);
 				if (list.length && !(m.transparent && !m.depthWrite)) whole.refs.set(src, list);
 				any ||= list.length > 0;
 			}
-			if (any && instance < 0) this.keep(mesh, stay);
+			if (any && instance < 0) this.cutOut(mesh, out);
 		};
 		if (a.chair) {
 			const di = this.w.work.desks.get(a.chair)!, r = this.w.ledger.records.get(a.key);
@@ -302,7 +300,7 @@ export class Heavies {
 			});
 			this.w.work.breakChair(a.chair);
 		} else for (const { mesh, box: b } of this.meshes) {
-			if (a.from instanceof RegExp ? !a.from.test(mesh.name) : a.from && !this.within(mesh, a.from)) continue;
+			if (!this.belongs(a, mesh)) continue;
 			if (!b.intersectsBox(box) || !shown(mesh)) continue;
 			const surface = (([mesh.material].flat()[0] as THREE.Material).userData?.surface ?? "") as string;
 			if (surface === "plaster" || surface === "carpet" || surface === "lamp") continue;
@@ -330,17 +328,68 @@ export class Heavies {
 		for (const c of a.cells) if (c.chunk && this.w.ledger.stage(c.key) < 2) c.whole = this.part(c, c.chunk, false);
 	}
 
-	/** The mesh goes on with the triangles that stay. The vertex buffers are the same. */
-	private keep(mesh: THREE.Mesh, stay: number[]): void {
-		const from = mesh.geometry, g = new THREE.BufferGeometry();
+	/** The mesh goes on without these triangles (places in its index). They become points, so all other places stay valid. */
+	private cutOut(mesh: THREE.Mesh, at: readonly number[]): void {
+		const from = mesh.geometry, n = from.index ? from.index.count : from.attributes.position!.count, g = new THREE.BufferGeometry();
 		if (!this.swapped.has(mesh)) this.swapped.set(mesh, from); else this.own.push(from);
 		for (const [k, a] of Object.entries(from.attributes)) g.setAttribute(k, a);
-		g.setIndex(from.attributes.position!.count > 65535 ? new THREE.Uint32BufferAttribute(stay, 1) : new THREE.Uint16BufferAttribute(stay, 1));
+		const list = from.index ? (from.index.array.slice() as Uint32Array) : Uint32Array.from({ length: n }, (_, i) => i);
+		for (const i of at) list[i + 1] = list[i + 2] = list[i]!;
+		g.setIndex(new THREE.BufferAttribute(list, 1));
+		for (const q of from.groups) g.addGroup(q.start, q.count, q.materialIndex);
 		g.boundingBox = (from.boundingBox ?? new THREE.Box3()).clone(); g.boundingSphere = from.boundingSphere?.clone() ?? g.boundingBox.getBoundingSphere(new THREE.Sphere());
-		if (Array.isArray(mesh.material)) { mesh.visible = false; }
 		mesh.geometry = g;
-		if (!stay.length) mesh.visible = false;
+		const gone = (this.lost.get(mesh) ?? 0) + at.length;
+		this.lost.set(mesh, gone);
+		if (gone * 3 >= n) mesh.visible = false;
 	}
+
+	private reachOf(a: Assembly): THREE.Box3 { return a.box.clone().expandByScalar(0.012); }
+	private belongs(a: Assembly, mesh: THREE.Mesh): boolean { return a.from instanceof RegExp ? a.from.test(mesh.name) : !a.from || this.within(mesh, a.from); }
+
+	/**
+	 * Which triangles of the merged meshes belong to which thing. This list is made in small steps after the floor is
+	 * built, so that the blow which splits a thing does not search through all furniture of the room.
+	 */
+	private *sort(): Generator<void> {
+		const grid = new Map<number, Array<{ a: Assembly; b: THREE.Box3 }>>(), key = (x: number, z: number) => (Math.floor(x) + 512) * 4096 + Math.floor(z) + 2048;
+		for (const a of this.things) if (!a.chair) { const b = this.reachOf(a), q = { a, b }; for (let x = Math.floor(b.min.x); x <= b.max.x; x++) for (let z = Math.floor(b.min.z); z <= b.max.z; z++) { const k = key(x, z), l = grid.get(k); if (l) l.push(q); else grid.set(k, [q]); } }
+		let work = 0;
+		for (const { mesh } of this.meshes) {
+			if ((mesh as THREE.InstancedMesh).isInstancedMesh || this.sorted.has(mesh)) continue;
+			for (const _ of this.scan(mesh, (x, z) => grid.get(key(x, z)))) { if (++work % 4 === 0) yield; }
+			this.sorted.add(mesh);
+			if (++work % 4 === 0) yield;
+		}
+	}
+	private *scan(mesh: THREE.Mesh, near: (x: number, z: number) => ReadonlyArray<{ a: Assembly; b: THREE.Box3 }> | undefined): Generator<void> {
+		const g = mesh.geometry, pos = g.attributes.position!, ix = g.index, n = ix ? ix.count : pos.count, m = mesh.matrixWorld, p = new THREE.Vector3();
+		for (let i = 0; i + 2 < n; i += 3) {
+			if (i && i % 3000 === 0) yield;
+			p.fromBufferAttribute(pos, ix ? ix.getX(i) : i).applyMatrix4(m);
+			for (const { a, b } of near(p.x, p.z) ?? []) {
+				if (!b.containsPoint(p.fromBufferAttribute(pos, ix ? ix.getX(i) : i).applyMatrix4(m)) || !b.containsPoint(p.fromBufferAttribute(pos, ix ? ix.getX(i + 1) : i + 1).applyMatrix4(m)) || !b.containsPoint(p.fromBufferAttribute(pos, ix ? ix.getX(i + 2) : i + 2).applyMatrix4(m)) || !this.belongs(a, mesh)) continue;
+				let l = this.tris.get(a); if (!l) this.tris.set(a, (l = new Map()));
+				const q = l.get(mesh); if (q) q.push(i); else l.set(mesh, [i]);
+			}
+		}
+	}
+	private trisOf(a: Assembly, mesh: THREE.Mesh): number[] {
+		if (!this.sorted.has(mesh)) {
+			// Hit before the list was ready: search this mesh for this thing only.
+			this.tris.get(a)?.delete(mesh);
+			const only = [{ a, b: this.reachOf(a) }];
+			for (const _ of this.scan(mesh, () => only)) { /* all at once */ }
+			const l = this.tris.get(a)?.get(mesh) ?? [];
+			this.tris.get(a)?.delete(mesh);
+			return l;
+		}
+		return this.tris.get(a)?.get(mesh) ?? [];
+	}
+	private readonly tris = new Map<Assembly, Map<THREE.Mesh, number[]>>();
+	private readonly sorted = new Set<THREE.Mesh>();
+	private readonly lost = new Map<THREE.Mesh, number>();
+	private sorting: Generator<void> | null = null;
 
 	private part(c: Cell, chunk: Chunk, loose: boolean): Part {
 		const group = new THREE.Group(), { box, hull } = shapeOf(chunk), meshes = meshesOf(chunk, this.core);
@@ -590,13 +639,13 @@ export class Heavies {
 			if (!m.isMesh || !which.test(o.name)) return;
 			const g = m.geometry, ix = g.index!, pos = g.attributes.position!;
 			if (!boundsOf(m).intersectsBox(box)) return;
-			const stay: number[] = [];
+			const out: number[] = [];
 			for (let i = 0; i < ix.count; i += 3) {
 				let inside = true;
 				for (let j = 0; j < 3 && inside; j++) inside = box.containsPoint(p.fromBufferAttribute(pos, ix.getX(i + j)));
-				if (!inside) stay.push(ix.getX(i), ix.getX(i + 1), ix.getX(i + 2));
+				if (inside && ix.getX(i) !== ix.getX(i + 1)) out.push(i);
 			}
-			if (stay.length < ix.count) this.keep(m, stay);
+			if (out.length) this.cutOut(m, out);
 		});
 	}
 
@@ -666,6 +715,7 @@ export class Heavies {
 	/** `drawn`: the loading screen is gone, so everything was drawn once. */
 	update(dt: number, drawn: boolean): void {
 		if (this.warm.parent && drawn && ++this.warmFrames > 12) this.warm.removeFromParent();
+		if (drawn && this.sorting) { const end = performance.now() + 1; do { if (this.sorting.next().done) this.sorting = null; } while (this.sorting && performance.now() < end); }
 		this.rubble.update(dt);
 	}
 
