@@ -303,6 +303,9 @@ export class WallView {
 			this.group.add(this.bits);
 		}
 		parts.group.add(this.group);
+		// The first run of new code is slow. It runs here on a wall that does not exist, not at the first blow.
+		const nu = 16, nv = 12, open = new Uint8Array(nu * nv).map((_, i) => (i % 7 === 3 ? 1 : 0));
+		for (let i = 0; i < 6; i++) { const r = wallRemains({ key: "", index: i, alongX: i % 2 === 0, u0: 0, y0: 0, mid: 0, length: 4, height: 3, thick: 0.22, nu, nv, su: 0.25, sv: 0.25, open, backed: new Uint8Array(nu * nv), worn: new Float32Array(0) }); r.paint.dispose(); r.core.dispose(); }
 	}
 
 	/** Plaster dust on the floor. The oldest patch gives way. */

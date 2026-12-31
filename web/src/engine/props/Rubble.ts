@@ -35,7 +35,7 @@ const vertsOf = (layers: number) => POINTS * 2 + POINTS * layers * 4, indexOf = 
 const STEP = 1 / 60;
 const RUBBLE = 0x0001_0007, SOLID = 0x0002_0001, PLAYER = 0x0004_0001;
 
-interface Body { kind: number; slot: number; geo: number; pos: THREE.Vector3; quat: THREE.Quaternion; vel: THREE.Vector3; spin: THREE.Vector3; half: number; flat: number; still: boolean; body: Rapier.RigidBody | null; piece: Piece; quiet: number; tips: number }
+interface Body { kind: number; slot: number; geo: number; pos: THREE.Vector3; quat: THREE.Quaternion; vel: THREE.Vector3; spin: THREE.Vector3; half: number; flat: number; still: boolean; body: Rapier.RigidBody | null; piece: Piece; quiet: number; tips: number; calm: number; age: number }
 
 const _s = new THREE.Vector3(), _m = new THREE.Matrix4(), _one = new THREE.Vector3(1, 1, 1), _q = new THREE.Quaternion(), _c = new THREE.Color(), _v = new THREE.Vector3();
 
@@ -219,12 +219,12 @@ export class Rubble {
 			this.R = R;
 			this.world = new R.World({ x: 0, y: -9.81, z: 0 });
 			this.world.timestep = STEP;
-			this.world.createCollider(R.ColliderDesc.cuboid(500, 0.5, 500).setTranslation(0, -0.5, 0).setFriction(0.8).setCollisionGroups(SOLID));
+			this.world.createCollider(R.ColliderDesc.cuboid(90, 5, 90).setTranslation(0, -5, -30).setFriction(0.8).setCollisionGroups(SOLID));
 			this.player = this.world.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -20, 0));
 			this.world.createCollider(R.ColliderDesc.capsule(0.55, 0.26).setCollisionGroups(PLAYER), this.player);
 			this.syncSolids();
 			// The first steps of the library are slow, so they are done now and not at the first blow.
-			const test = this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, -30, 0));
+			const test = this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 1.2, 0));
 			for (let i = 0; i < 4; i++) this.world.createCollider(R.ColliderDesc.convexHull(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]))!.setCollisionGroups(RUBBLE), test);
 			for (let i = 0; i < 30; i++) this.world.step();
 			this.world.removeRigidBody(test);
@@ -246,7 +246,7 @@ export class Rubble {
 			w.removeCollider(c, true);
 			this.statics.delete(b);
 			// The library does not wake what only lay on it.
-			for (const p of this.pieces) if (p.body && p.pos.x > b.minX - p.half && p.pos.x < b.maxX + p.half && p.pos.z > b.minZ - p.half && p.pos.z < b.maxZ + p.half) { p.body.wakeUp(); p.still = false; }
+			for (const p of this.pieces) if (p.body && p.pos.x > b.minX - p.half && p.pos.x < b.maxX + p.half && p.pos.z > b.minZ - p.half && p.pos.z < b.maxZ + p.half) this.wake(p);
 		}
 		let fresh = 0;
 		for (const b of now) {
@@ -272,7 +272,7 @@ export class Rubble {
 		const flat = piece.thick / 2;
 		const b: Body = {
 			kind, slot, geo, pos: new THREE.Vector3(piece.pos.x, piece.pos.y, piece.pos.z), quat: piece.quat.clone(), half: g.boundingSphere!.radius, flat,
-			vel: new THREE.Vector3(piece.vel?.x, piece.vel?.y, piece.vel?.z), spin: new THREE.Vector3(piece.spin?.x, piece.spin?.y, piece.spin?.z), still: false, body: null, piece, quiet: 0, tips: 0,
+			vel: new THREE.Vector3(piece.vel?.x, piece.vel?.y, piece.vel?.z), spin: new THREE.Vector3(piece.spin?.x, piece.spin?.y, piece.spin?.z), still: false, body: null, piece, quiet: 0, tips: 0, calm: 0, age: 0,
 		};
 		g.dispose();
 		this.pieces.push(b);
@@ -300,8 +300,8 @@ export class Rubble {
 			const d = b.pos.distanceTo(at as THREE.Vector3);
 			if (d > radius + b.half * 0.6 || !b.body) continue;
 			const s = speed * b.body.mass() * Math.max(0.2, 1 - d / (radius + b.half));
+			this.wake(b);
 			b.body.applyImpulse({ x: dir.x * s, y: (dir.y + 0.3) * s, z: dir.z * s }, true);
-			b.still = false;
 		}
 	}
 
@@ -321,6 +321,8 @@ export class Rubble {
 		const [b] = this.pieces.splice(i, 1);
 		if (!b) return;
 		if (b.body) this.world?.removeRigidBody(b.body);
+		// What lay on it falls.
+		if (b.still) for (const p of this.pieces) if (p.pos.y > b.pos.y && p.pos.distanceTo(b.pos) < p.half + b.half) this.wake(p);
 		this.mesh.setMatrixAt(b.slot, _m.makeTranslation(0, -50, 0));
 		this.used[b.kind]!--;
 		this.spare[b.kind]!.push({ slot: b.slot, geo: b.geo });
@@ -340,12 +342,10 @@ export class Rubble {
 			else if (at.y < -10) this.player.setTranslation({ x: player.x, y: player.y + 0.86, z: player.z }, false);
 			else if (Math.hypot(at.x - player.x, at.z - player.z) > 1e-4) {
 				this.player.setNextKinematicTranslation({ x: player.x, y: player.y + 0.86, z: player.z });
-				for (const b of this.pieces) if (b.still && b.body && Math.hypot(b.pos.x - player.x, b.pos.z - player.z) < b.half + 0.5) { b.body.wakeUp(); b.still = false; }
+				for (const b of this.pieces) if (b.still && b.body && Math.hypot(b.pos.x - player.x, b.pos.z - player.z) < b.half + 0.5) this.wake(b);
 			}
 		}
 		if (!this.pieces.some((b) => !b.still)) {
-			// Something under a sleeping piece may have gone.
-			if (w) for (const b of this.pieces) if (b.body && !b.body.isSleeping()) b.still = false;
 			return;
 		}
 		const split: Body[] = [];
@@ -355,17 +355,19 @@ export class Rubble {
 			if (w) w.step(); else this.simple();
 			for (const b of this.pieces) {
 				if (!b.body) continue;
-				if (b.body.isSleeping()) { if (!b.still) {
-					// A thin piece that stands on its edge looks wrong. Unless something holds it, a small push lays it down.
-					if (b.tips < 3 && Math.abs(_v.set(0, 0, 1).applyQuaternion(b.quat).y) < 0.45) { b.tips++; b.body.applyTorqueImpulse(this.across(b), true); continue; }
-					// What came down softly breaks now, if it is meant to.
-					if (b.piece.breaksInto) { split.push(b); continue; }
-					b.still = true; this.read(b); this.place(b); } continue; }
-				b.still = false;
+				if (b.still) continue;
+				if (b.body.isSleeping()) { this.rest(b, split); continue; }
 				const v = b.body.linvel(), before = b.vel.length(), after = Math.hypot(v.x, v.y, v.z);
 				b.quiet = Math.max(0, b.quiet - STEP);
 				if (before - after > 1.6 && b.quiet === 0) { b.quiet = 0.25; b.piece.onLand?.(b.pos, before - after); if (b.piece.breaksInto && !split.includes(b)) split.push(b); }
 				b.vel.set(v.x, v.y, v.z);
+				// In a pile one trembling piece keeps all others awake. What hardly moves for a while is fixed until something disturbs it.
+				const turn = b.body.angvel();
+				// The longer it trembles, the sooner that counts as lying.
+				b.age += STEP;
+				const slack = 1 + Math.min(4, b.age * 0.7);
+				b.calm = after < 0.11 * slack && Math.hypot(turn.x, turn.y, turn.z) < 0.4 * slack ? b.calm + STEP : 0;
+				if (b.calm > 0.5) this.rest(b, split);
 			}
 		}
 		for (const b of this.pieces) if (!b.still) { if (b.body) this.read(b); this.place(b); }
@@ -374,6 +376,27 @@ export class Rubble {
 			if (i >= 0) this.drop(i);
 			for (const p of parts) this.add(p);
 		}
+	}
+
+	/** The piece lies. It costs nothing from now on. */
+	private rest(b: Body, split: Body[]): void {
+		b.calm = 0;
+		// What came down softly breaks now, if it is meant to.
+		if (b.piece.breaksInto) { if (!split.includes(b)) split.push(b); return; }
+		this.read(b);
+		// A thin piece that stands on its edge looks wrong. Unless something holds it, a small push lays it down.
+		if (b.tips < 2 && Math.abs(_v.set(0, 0, 1).applyQuaternion(b.quat).y) < 0.45) { b.tips++; b.body!.applyTorqueImpulse(this.across(b), true); return; }
+		b.still = true;
+		b.vel.set(0, 0, 0);
+		this.place(b);
+		b.body!.setBodyType(this.R!.RigidBodyType.Fixed, false);
+	}
+
+	private wake(b: Body): void {
+		if (!b.body || !b.still) return;
+		b.body.setBodyType(this.R!.RigidBodyType.Dynamic, true);
+		b.still = false;
+		b.calm = b.age = 0;
 	}
 
 	/** A push around the edge on which the piece stands. */

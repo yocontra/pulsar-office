@@ -661,6 +661,8 @@ export class OfficeEngine {
 			return;
 		}
 		// Fast live update without tearing down the 3D scene
+		// The same boxes as after a full build, or light and falling people would lose the furniture.
+		if (this.dressing) nextLayout.colliders.push(...this.dressing.colliders);
 		this.walls.adopt(nextLayout);
 		this.layout = nextLayout;
 		this.workstations?.desks.forEach((di) => {

@@ -54,12 +54,12 @@ export class WallBreaker {
 		return h;
 	}
 
-	/** What a tool meets. A bat is wide: when the middle goes through a hole, it still catches the edge. */
+	/** What a tool meets. A bat is wide: when the middle goes through a hole, it still catches the edge, the lower one first, so that a hole grows into a way through. */
 	aim(origin: THREE.Vector3, dir: THREE.Vector3, reach: number, tool: WallTool): WallHit | null {
 		const h = this.damage.raycast(origin, dir, reach);
 		if ((h && !h.concrete) || tool === "gun") return h;
-		const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize(), d = new THREE.Vector3(), wide = tool === "saw" ? 0.12 : 0.3;
-		for (const [x, y] of [[-wide, 0], [wide, 0], [0, -wide], [0, wide], [-wide * 0.8, -wide * 0.8], [wide * 0.8, -wide * 0.8], [-wide * 0.8, wide * 0.8], [wide * 0.8, wide * 0.8]] as const) {
+		const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize(), d = new THREE.Vector3(), wide = tool === "saw" ? 0.14 : tool === "heavy" ? 0.55 : 0.34;
+		for (const [x, y] of [[0, -wide], [-wide * 0.7, -wide * 0.7], [wide * 0.7, -wide * 0.7], [-wide, 0], [wide, 0], [-wide * 0.7, wide * 0.7], [wide * 0.7, wide * 0.7], [0, wide]] as const) {
 			d.copy(dir).addScaledVector(right, x); d.y += y;
 			const near = this.damage.raycast(origin, d.normalize(), reach);
 			if (near && !near.concrete) return near;
