@@ -90,8 +90,8 @@ export async function run(cmd: string[]): Promise<string> {
 	return err;
 }
 
-/** Breaks a wide hole into every `every`-th wall and lets the pieces settle. Needs attachEngine. Returns the number of openings between rooms. */
-export async function breakWalls(page: { evaluate: (f: (every: number) => Promise<number>, every: number) => Promise<number> }, every = 2): Promise<number> {
+/** Breaks a wide hole into every `every`-th wall, every `every`-th piece of furniture and patches of the ceilings, and lets the pieces settle. Needs attachEngine. Returns the number of openings between rooms. */
+export async function breakOffice(page: { evaluate: (f: (every: number) => Promise<number>, every: number) => Promise<number> }, every = 2): Promise<number> {
 	return page.evaluate(async (every: number) => {
 		const e = (window as any).__ENGINE, walls = e.walls.damage.walls, dir = e.camera.position.clone();
 		for (const w of [...walls].filter((q: any, i: number) => q.y0 === 0 && i % every === 0)) {
@@ -100,6 +100,15 @@ export async function breakWalls(page: { evaluate: (f: (every: number) => Promis
 				const u = w.length * f, point = w.alongX ? { x: w.u0 + u, y: v, z: w.mid } : { x: w.mid, y: v, z: w.u0 + u };
 				e.walls.strike({ wall: walls[w.index], u, v, point, normal: { x: -dir.x, y: 0, z: -dir.z }, dist: 1, concrete: false }, dir, "heavy");
 			}
+		}
+		e.heavies.things.flatMap((a: any) => a.cells).forEach((c: any, i: number) => {
+			dir.set(i % 4 < 2 ? 1 : -1, 0, 0.2);
+			if (i % every === 0) e.heavies.show(c, dir.clone(), false, e.ledger.fell(c.key, e.heavies.home(c), [dir.x, 0, dir.z]), 0.5);
+		});
+		const l = e.layout, o = dir.clone(), up = dir.clone().set(0.02, 1, 0.03).normalize();
+		for (const r of [l.lobby, l.corridor, l.bossOffice, l.weaponsRoom, l.coffeeRoom, ...l.rooms, ...l.conferenceRooms]) for (const f of [0.3, 0.45, 0.7]) {
+			const h = e.wrecks.raycast(o.set(r.minX + (r.maxX - r.minX) * f, 2, r.minZ + (r.maxZ - r.minZ) * f), up, 3);
+			if (h) e.wrecks.heavyHit(h, up, "heavy");
 		}
 		for (let i = 0; i < 12; i++) await (window as any).__H.pump(60);
 		return e.walls.damage.openings().length;

@@ -94,7 +94,7 @@ export class Ceilings {
 		const bar = new Batch().add(new THREE.BoxGeometry(1, 0.003, 0.024), mat(0, 0.0005, 0)).add(new THREE.BoxGeometry(1, 0.036, 0.003), mat(0, 0.02, 0)).geometry();
 		const grid = root.children.find((o) => (o as THREE.InstancedMesh).isInstancedMesh && !o.name.startsWith("LightLenses")) as THREE.InstancedMesh | undefined;
 		const steel = (grid?.material ?? new THREE.MeshStandardMaterial({ color: 0xe2e3e1 })) as THREE.Material;
-		this.bars = new THREE.InstancedMesh(bar, steel, BARS); this.bars.count = 0; this.bars.frustumCulled = false; this.bars.name = "CeilingBars"; this.bars.raycast = () => {};
+		this.bars = new THREE.InstancedMesh(bar, steel, BARS); this.bars.count = 0; this.bars.frustumCulled = false; this.bars.name = "CeilingBars"; this.bars.userData.everyRoom = true; this.bars.raycast = () => {};
 		root.add(this.bars); this.own.push(bar, this.bars);
 		this.grilles = (root.children.find((o) => o.userData.grilles) as THREE.InstancedMesh | undefined) ?? null;
 		for (const o of [...root.children]) {

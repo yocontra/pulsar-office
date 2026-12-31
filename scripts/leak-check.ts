@@ -4,7 +4,7 @@
  */
 import { resolve } from "node:path";
 import { GPU_ARGS, chromium, gpuLock, openOffice, serveWeb } from "./lib-harness.ts";
-import { arg, attachEngine, breakWalls, withInit } from "./lib-evidence.ts";
+import { arg, attachEngine, breakOffice, withInit } from "./lib-evidence.ts";
 const server = serveWeb(resolve(arg("web", "dist/web")));
 await gpuLock();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
@@ -12,7 +12,7 @@ const errors: string[] = [], rows: number[][] = [];
 try {
 	const page = await openOffice(withInit(browser), `http://127.0.0.1:${server.port}`, 640, 360, 1, errors);
 	await attachEngine(page);
-	if (process.argv.includes("--broken")) console.log("openings", await breakWalls(page));
+	if (process.argv.includes("--broken")) console.log("openings", await breakOffice(page));
 	const rounds = Number(arg("rounds", "6"));
 	for (let i = 0; i < rounds; i++) {
 		rows.push(await page.evaluate(() => {

@@ -853,7 +853,7 @@ export class OfficeEngine {
 			onSeatGone: (key) => this.characters?.loseSeat(key),
 			startle: (x, z) => this.characters?.startle(false, x, z),
 		});
-		this.scene.add(this.rubble.group, this.heavies.group);
+		this.scene.add(this.heavies.group);
 		this.ceilings = new Ceilings(this.arch.group.getObjectByName("LumonCeilings")!, this.dressing.ceiling, this.heavies.group, this.wrecks, this.props, this.heavies.rubble, this.rubble, this.ledger, this.weapons.debrisFx);
 		this.wrecks.heavy.push(this.ceilings, this.heavies);
 
@@ -1988,7 +1988,6 @@ export class OfficeEngine {
 				if (v.lengthSq() > 100) v.set(0, 0, 0);
 				this.props.update(dt, p, v);
 				if (this.heavies) { this.heavies.player = p; this.heavies.update(dt, this.readyBy === null); this.ceilings?.update(this.readyBy === null); }
-				this.rubble.update(dt, { x: p.x, y: p.y - PLAYER_EYE_HEIGHT, z: p.z });
 				this.lastPropPlayerPos.copy(p);
 			}
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
