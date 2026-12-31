@@ -14,7 +14,7 @@ import { type Chunk, type Cut, cutChunk, dent, emptyChunk, isEmpty, makeCut, mak
 import { type HeavyKind, HeavyLedger, type HeavyRecord, type HeavyWeapon, type Stage } from "./HeavyRules.ts";
 import type { PropPhysics } from "./PropPhysics.ts";
 import { LOBBY_BENCH, LOBBY_TABLE, planFurniture, seeded } from "./PropPlan.ts";
-import { makePiece, type Piece, Rubble } from "./Rubble.ts";
+import { makePiece, type Piece, Wreckage } from "./Wreckage.ts";
 import { type Fixture, lookOf, type SurfaceHit, type Wrecks, type WreckFx } from "./Wrecks.ts";
 
 interface Part { chunk: Chunk; body: Piece; group: THREE.Group; meshes: THREE.Mesh[]; /** Small part that comes off first. */ loose: boolean; solid: AABB | null }
@@ -73,7 +73,7 @@ function chipTexture(): THREE.CanvasTexture {
 
 export class Heavies {
 	readonly group = new THREE.Group();
-	readonly rubble: Rubble;
+	readonly rubble: Wreckage;
 	readonly core: THREE.MeshStandardMaterial;
 	private readonly chips = chipTexture();
 	private readonly things: Assembly[] = [];
@@ -91,7 +91,7 @@ export class Heavies {
 		this.group.name = "Heavies";
 		this.core = new THREE.MeshStandardMaterial({ map: this.chips, vertexColors: true, roughness: 0.92 });
 		this.core.userData.surface = "wood";
-		this.rubble = new Rubble(() => [...(this.solids?.boxes ?? [])], stepShared);
+		this.rubble = new Wreckage(() => [...(this.solids?.boxes ?? [])], stepShared);
 		this.rubble.onImpact = (pos, speed, material, mass) => {
 			w.props.onImpact?.({ pos: { x: pos.x, y: pos.y, z: pos.z }, speed: Math.min(7, 2 + speed + mass * 0.03), material: "stone", kind: "mug", broke: true, sound: material });
 			if (speed > 1.6) w.fx.dust(new THREE.Vector3(pos.x, 0.05, pos.z), UP, 0xb8b4a8, mass > 12);

@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { cutChunk, emptyChunk, isEmpty, makeCut, makeSource, meshesOf, shapeOf } from "../web/src/engine/props/Fracture.ts";
 import { ceilingGrid } from "../web/src/engine/props/Ceilings.ts";
 import { type HeavyKind, HeavyLedger, type HeavyWeapon } from "../web/src/engine/props/HeavyRules.ts";
-import { makePiece, Rubble } from "../web/src/engine/props/Rubble.ts";
+import { makePiece, Wreckage } from "../web/src/engine/props/Wreckage.ts";
 import { seeded } from "../web/src/engine/props/PropPlan.ts";
 
 const blows = (kind: HeavyKind, weapon: HeavyWeapon) => { const l = new HeavyLedger(); let n = 0; while (n < 60) { n++; if (l.strike("a", kind, weapon, [0, 0], [0, 1, 0], [1, 0, 0]).stage === 3) return n; } return Infinity; };
@@ -53,7 +53,7 @@ describe("fracture", () => {
 
 describe("rubble", () => {
 	test("a piece falls, lies flat on the floor and then costs nothing", () => {
-		let clock = 0; const r = new Rubble(() => [], () => { clock++; }), { box, hull } = shapeOf(table());
+		let clock = 0; const r = new Wreckage(() => [], () => { clock++; }), { box, hull } = shapeOf(table());
 		let rest = 0; const p = makePiece(hull, box, "wood", 160, () => {}); p.onRest = () => { rest++; };
 		r.launch(p, new THREE.Vector3(0.4, 0, 0), new THREE.Vector3(0.5, 0, 0.8));
 		for (let i = 0; i < 900 && !p.lying; i++) r.update(1 / 60);

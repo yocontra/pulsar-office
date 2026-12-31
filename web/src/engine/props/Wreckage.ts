@@ -49,7 +49,7 @@ const ACTIVE = 64;
 const RESTING = 140;
 const M = new THREE.Matrix4(), T = new THREE.Matrix4(), ONE = new THREE.Vector3(1, 1, 1), P = new THREE.Vector3(), Q = new THREE.Quaternion();
 
-export class Rubble {
+export class Wreckage {
 	private readonly active: Piece[] = [];
 	private readonly resting: Piece[] = [];
 	private readonly walls = new Map<AABB, Rapier.Collider>();

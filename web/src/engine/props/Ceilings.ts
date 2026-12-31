@@ -7,7 +7,7 @@ import { Batch, mat } from "./PropKit.ts";
 import type { HeavyLedger, HeavyWeapon } from "./HeavyRules.ts";
 import type { PropPhysics } from "./PropPhysics.ts";
 import { seeded, span } from "./PropPlan.ts";
-import { makePiece, type Piece, type Rubble } from "./Rubble.ts";
+import { makePiece, type Piece, type Wreckage } from "./Wreckage.ts";
 import type { SurfaceHit, Wrecks, WreckFx } from "./Wrecks.ts";
 
 export interface CeilingPlan { zoneId: string; minX: number; minZ: number; sx: number; sz: number; nx: number; nz: number; cy: number; /** Modules that hold a lamp. */ lamps: string[]; grilles: string[] }
@@ -93,7 +93,7 @@ export class Ceilings {
 	private warmFrames = 0;
 	private barsDown = 0;
 	/** Shape 0 is a whole tile, 1-2 two halves, 3-6 four parts, 7-9 crumbs. */
-	constructor(private readonly root: THREE.Object3D, private readonly fittings: THREE.Object3D, private readonly debris: THREE.Group, private readonly wrecks: Wrecks, private readonly props: PropPhysics, private readonly rubble: Rubble, private readonly ledger: HeavyLedger, private readonly fx: WreckFx) {
+	constructor(private readonly root: THREE.Object3D, private readonly fittings: THREE.Object3D, private readonly debris: THREE.Group, private readonly wrecks: Wrecks, private readonly props: PropPhysics, private readonly rubble: Wreckage, private readonly ledger: HeavyLedger, private readonly fx: WreckFx) {
 		const rng = seeded("ceiling-tile"), h = 0.288, sq = [[-h, -h], [h, -h], [h, h], [-h, h]].map(([x, y]) => new THREE.Vector2(x, y));
 		const [a, b] = tear(sq, rng, 0.35, 0.04), [c, d] = tear(sq, rng, 1.2, -0.03), [c1, c2] = tear(c, rng, 2.7, 0.02), [d1, d2] = tear(d, rng, 2.6, -0.05);
 		const crumb = () => { const n = 6 + Math.floor(rng() * 3), q = 0.03 + rng() * 0.035; return Array.from({ length: n }, (_, i) => new THREE.Vector2(Math.cos((i / n) * 6.283), Math.sin((i / n) * 6.283)).multiplyScalar(q * (0.6 + rng() * 0.6))); };
