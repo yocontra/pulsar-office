@@ -48,6 +48,8 @@ export class PlayerController {
 	private velocity = new THREE.Vector3();
 	private keys = new Set<string>();
 	private dragging = false;
+	/** The finger that turns the view. The other thumb can hold the walk pad. */
+	private lookFinger: number | null = null;
 	private lastDragX = 0;
 	private lastDragY = 0;
 	private pointerLocked = false;
@@ -339,11 +341,28 @@ export class PlayerController {
 		}
 	};
 
+	/** A touch screen sends no mouse moves while a finger drags. A finger has less room than a mouse, so it turns further. */
+	private onTouchMove = (e: PointerEvent) => {
+		if (e.pointerId !== this.lookFinger || !this.enabled || this.leanState) return;
+		this.head.wake();
+		const sens = 0.0055;
+		this.yaw -= (e.clientX - this.lastDragX) * sens;
+		this.pitch = Math.max(-1.25, Math.min(1.15, this.pitch - (e.clientY - this.lastDragY) * sens));
+		this.lastDragX = e.clientX;
+		this.lastDragY = e.clientY;
+	};
 	private onPointerDown = (e: PointerEvent) => {
 		this.audio.unlock();
 		(document.activeElement as HTMLElement | null)?.blur?.();
 		this.domElement.focus({ preventScroll: true });
 		if (!this.enabled || e.button !== 0 || this.leanState) return;
+		if (e.pointerType === "touch") {
+			if (this.lookFinger !== null) return;
+			this.lookFinger = e.pointerId;
+			this.lastDragX = e.clientX;
+			this.lastDragY = e.clientY;
+			return;
+		}
 		if (!this.pointerLocked) {
 			this.requestPointerLock();
 			this.dragging = true;
@@ -352,8 +371,9 @@ export class PlayerController {
 		}
 	};
 
-	private onPointerUp = () => {
-		this.dragging = false;
+	private onPointerUp = (e: PointerEvent) => {
+		if (e.pointerId === this.lookFinger) this.lookFinger = null;
+		if (e.pointerType !== "touch") this.dragging = false;
 	};
 
 	private onPointerLock = () => {
@@ -369,6 +389,7 @@ export class PlayerController {
 	private onBlur = () => {
 		this.keys.clear();
 		this.dragging = false;
+		this.lookFinger = null;
 	};
 
 	private bind(): void {
@@ -378,6 +399,8 @@ export class PlayerController {
 		window.addEventListener("keyup", this.onKeyUp);
 		window.addEventListener("mousemove", this.onMouseMove);
 		window.addEventListener("pointerup", this.onPointerUp);
+		window.addEventListener("pointercancel", this.onPointerUp);
+		window.addEventListener("pointermove", this.onTouchMove);
 		window.addEventListener("blur", this.onBlur);
 		this.domElement.addEventListener("pointerdown", this.onPointerDown);
 		document.addEventListener("pointerlockchange", this.onPointerLock);
@@ -708,6 +731,8 @@ export class PlayerController {
 		window.removeEventListener("keyup", this.onKeyUp);
 		window.removeEventListener("mousemove", this.onMouseMove);
 		window.removeEventListener("pointerup", this.onPointerUp);
+		window.removeEventListener("pointercancel", this.onPointerUp);
+		window.removeEventListener("pointermove", this.onTouchMove);
 		window.removeEventListener("blur", this.onBlur);
 		this.domElement.removeEventListener("pointerdown", this.onPointerDown);
 		document.removeEventListener("pointerlockchange", this.onPointerLock);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — 2026-12-31
+
+### Fixed
+
+- On a phone or tablet, dragging a finger now turns the view. One thumb can walk while the other looks around.
+
 ## 0.5.0 — 2026-12-30
 
 ### Added
