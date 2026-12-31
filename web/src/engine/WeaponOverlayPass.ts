@@ -7,7 +7,9 @@ import type { WeaponSystem } from "./Weapons.ts";
  * multisampled buffer. They join the picture before the tone curve, so they share the exposure and the grade of the room.
  */
 export class WeaponOverlayPass extends Pass {
-	private readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+	private readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 0 });
+	private targetW = 1;
+	private targetH = 1;
 	private readonly clearColor = new THREE.Color();
 	private readonly weapons: WeaponSystem;
 
@@ -29,7 +31,16 @@ export class WeaponOverlayPass extends Pass {
 		});
 	}
 
+	setSamples(samples: number): void {
+		if (this.target.samples === samples) return;
+		this.target.samples = samples;
+		this.target.dispose();
+	}
+
 	override render(renderer: THREE.WebGLRenderer, inputBuffer: THREE.WebGLRenderTarget | null): void {
+		if (this.target.width !== this.targetW || this.target.height !== this.targetH) {
+			this.target.setSize(this.targetW, this.targetH);
+		}
 		renderer.getClearColor(this.clearColor);
 		const alpha = renderer.getClearAlpha();
 		renderer.setRenderTarget(this.target);
@@ -42,7 +53,11 @@ export class WeaponOverlayPass extends Pass {
 	}
 
 	override setSize(width: number, height: number): void {
-		this.target.setSize(width, height);
+		this.targetW = Math.max(1, width);
+		this.targetH = Math.max(1, height);
+		if (this.target.width > 1 || this.target.height > 1) {
+			this.target.setSize(this.targetW, this.targetH);
+		}
 	}
 
 	override dispose(): void {

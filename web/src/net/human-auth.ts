@@ -185,8 +185,10 @@ export async function proveHuman(): Promise<void> {
 
 export async function fetchPendingApprovals(): Promise<Map<string, PendingApprovalMeta>> {
 	const out = new Map<string, PendingApprovalMeta>();
+	const ac = new AbortController();
+	const timer = window.setTimeout(() => ac.abort(), 4000);
 	try {
-		const res = await fetch("/api/v1/attention", { headers: authHeaders() });
+		const res = await fetch("/api/v1/attention", { headers: authHeaders(), signal: ac.signal });
 		if (!res.ok) return out;
 		const data = (await res.json()) as {
 			items?: Array<{
@@ -214,6 +216,8 @@ export async function fetchPendingApprovals(): Promise<Map<string, PendingApprov
 				...(ap.summary || ap.command ? { detail: ap.summary || ap.command } : {}),
 			});
 		}
-	} catch {}
+	} catch {} finally {
+		window.clearTimeout(timer);
+	}
 	return out;
 }

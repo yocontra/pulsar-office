@@ -1255,8 +1255,9 @@ export class WeaponSystem {
 		};
 	}
 
-	prewarm(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+	prewarm(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, compileScene = true): void {
 		this.ensureEnvironment(renderer);
+		if (!compileScene) return;
 		const vis = WEAPON_KINDS.map((k) => this.models[k].visible);
 		for (const k of WEAPON_KINDS) this.models[k].visible = true;
 		this.flash.visible = this.magazine.visible = true;

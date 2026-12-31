@@ -135,12 +135,27 @@ function nearFirst(a: DrawItem, b: DrawItem): number {
 	return a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || Number(isShell(a)) - Number(isShell(b)) || a.z - b.z || a.id - b.id;
 }
 
+function isMobileDevice(): boolean {
+	if (typeof navigator === "undefined") return false;
+	const ua = navigator.userAgent || "";
+	return /iPhone|iPad|iPod|Android/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function isWebKitBrowser(): boolean {
+	if (typeof navigator === "undefined") return false;
+	const ua = navigator.userAgent || "";
+	return /AppleWebKit/.test(ua) && !/Chrome|Chromium/.test(ua);
+}
+
 export class OfficeEngine {
 	readonly renderer: THREE.WebGLRenderer;
 	readonly scene: THREE.Scene;
 	readonly camera: THREE.PerspectiveCamera;
 	readonly audio: SpatialAudio;
 	readonly player: PlayerController;
+	private readonly mobile = isMobileDevice();
+	private readonly webKit = isWebKitBrowser();
+	private contextLost = false;
 	private composer: EffectComposer;
 	private timer = new THREE.Timer();
 	private assets: OfficeAssets | null = null;
@@ -278,9 +293,11 @@ export class OfficeEngine {
 		this.renderer.shadowMap.type = THREE.PCFShadowMap;
 		this.renderer.info.autoReset = false;
 		this.renderer.domElement.className = "office-canvas";
+		this.renderer.domElement.addEventListener("webglcontextlost", this.onContextLost);
+		this.renderer.domElement.addEventListener("webglcontextrestored", this.onContextRestored);
 		container.appendChild(this.renderer.domElement);
 
-		if (GlobalIllumination.supported(this.renderer)) {
+		if (!this.mobile && GlobalIllumination.supported(this.renderer)) {
 			installGiMaterials();
 			this.gi = new GlobalIllumination(this.renderer);
 			this.renderer.toneMappingExposure = BASE_EXPOSURE;
@@ -367,6 +384,7 @@ export class OfficeEngine {
 		this.composer.addPass(new EffectPass(this.camera, bloom, tone, contrast, vignette));
 		this.smaaPass = new EffectPass(this.camera, new SMAAEffect({ preset: SMAAPreset.HIGH, edgeDetectionMode: EdgeDetectionMode.COLOR }));
 		this.composer.addPass(this.smaaPass);
+		if (this.governor) this.applyQuality(QUALITY_STEPS[this.governor.step]!);
 
 		if (!this.gi) this.addFallbackLights();
 
@@ -385,7 +403,8 @@ export class OfficeEngine {
 		const key1 = new THREE.DirectionalLight(0xf6fcf9, 1.25);
 		key1.position.set(12, 22, 16);
 		key1.castShadow = true;
-		key1.shadow.mapSize.set(2048, 2048);
+		const shadowRes = this.mobile ? 1024 : 2048;
+		key1.shadow.mapSize.set(shadowRes, shadowRes);
 		key1.shadow.camera.near = 2;
 		key1.shadow.camera.far = 75;
 		const d = 28;
@@ -447,13 +466,30 @@ export class OfficeEngine {
 		this.ensureStarted();
 	}
 
+	private onContextLost = (e: Event) => {
+		e.preventDefault();
+		this.contextLost = true;
+		console.warn("[office] WebGL context lost");
+	};
+
+	private onContextRestored = () => {
+		this.contextLost = false;
+		console.info("[office] WebGL context restored");
+		this.renderer.shadowMap.needsUpdate = true;
+		if (this.gi && this.layout && this.arch) {
+			const traced = buildGiScene(this.layout, this.arch.group.userData.lightPanels as LightLens[], this.arch.group.userData.pictureLamps);
+			this.gi.setScene(traced);
+			this.giWarmup = 40;
+		}
+	};
+
 	private ensureStarted(): void {
 		if (this.started || this.disposed) return;
 		this.started = true;
 		// The loading screen stays until the rooms have light, but never longer than this.
 		this.readyBy = performance.now() + 8000;
 		this.timer.connect(document);
-		this.loop();
+		this.rafId = requestAnimationFrame(this.loop);
 	}
 
 	getFloorLayout(): FloorLayout | null {
@@ -883,7 +919,7 @@ export class OfficeEngine {
 					this.characters.snapAtBossDesk(f.agentId, layout, f.slotIndex);
 				}
 			}
-			this.weapons.prewarm(this.renderer, this.scene, this.camera);
+			this.weapons.prewarm(this.renderer, this.scene, this.camera, !this.mobile);
 		}
 		this.hasLoadedWorld = true;
 		this.culling = new RoomCulling(layout);
@@ -1862,6 +1898,7 @@ export class OfficeEngine {
 	 * each room stops the picture for up to 0.1 s, which a sprint through the corridor shows as a stutter.
 	 */
 	private drawEverythingOnce(): void {
+		if (this.mobile || this.contextLost) return;
 		const undo: Array<() => void> = [];
 		if (this.weaponPass) this.weaponPass.enabled = true;
 		this.scene.traverse((o) => {
@@ -1870,17 +1907,30 @@ export class OfficeEngine {
 			o.frustumCulled = false;
 			undo.push(() => { o.layers.mask = mask; o.frustumCulled = frustumCulled; });
 		});
-		for (const gunLight of [true, false]) {
-			const hide = this.weapons.showAll(gunLight);
-			this.composer.render(0);
-			hide();
+		try {
+			// Full scene + weapons with muzzleLight on (1 full render instead of 2)
+			const hideOn = this.weapons.showAll(true);
+			try {
+				this.composer.render(0);
+			} finally {
+				hideOn();
+			}
+			// muzzleLight only lives in Weapons.viewScene, so warm the unlit overlay pass alone
+			const hideOff = this.weapons.showAll(false);
+			try {
+				this.weapons.renderOverlay(this.renderer);
+			} finally {
+				hideOff();
+			}
+		} finally {
+			for (const f of undo) f();
 		}
-		for (const f of undo) f();
 	}
 
 	private setMsaa(samples: number): void {
 		const target = this.composer.inputBuffer;
 		const n = Math.min(samples, this.renderer.capabilities.maxSamples);
+		this.weaponPass?.setSamples(n === 0 ? 0 : Math.min(4, this.renderer.capabilities.maxSamples));
 		if (target.samples === n) return;
 		target.samples = n;
 		target.dispose();
@@ -1943,6 +1993,13 @@ export class OfficeEngine {
 	private loop = () => {
 		if (this.disposed) return;
 		this.rafId = requestAnimationFrame(this.loop);
+		if (this.contextLost) {
+			if (this.readyBy !== null && performance.now() > this.readyBy) {
+				this.readyBy = null;
+				this.callbacks.onReady();
+			}
+			return;
+		}
 		this.timer.update();
 		const rawDt = this.timer.getDelta();
 		// Loading and the first light pass are slow for other reasons.
@@ -2331,14 +2388,19 @@ export class OfficeEngine {
 			// Spend heavily for the first frames after a (re)build, then only when a light changes.
 			this.retraceWalls();
 			this.gi.setOccluders(this.collectOccluders(), this.camera.position.x, this.camera.position.z);
-			this.gi.update(this.camera, this.giWarmup > 0 ? 40e6 : 2e6);
+			this.gi.update(this.camera, this.giWarmup > 0 ? (this.webKit ? 12e6 : 40e6) : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
 		}
 		if (this.readyBy !== null && (!this.gi || this.gi.lit || performance.now() > this.readyBy)) {
 			this.readyBy = null;
-			if (this.governor) this.applyQuality(QUALITY_STEPS[this.governor.step]!);
-			this.drawEverythingOnce();
-			this.callbacks.onReady();
+			try {
+				if (this.governor) this.applyQuality(QUALITY_STEPS[this.governor.step]!);
+				this.drawEverythingOnce();
+			} catch (err) {
+				console.warn("[office] startup warmup failed:", err);
+			} finally {
+				this.callbacks.onReady();
+			}
 		}
 		if (this.weaponPass) this.weaponPass.enabled = !this.overviewActive && this.weapons.inView;
 		this.composer.render(dt);
@@ -2369,6 +2431,8 @@ export class OfficeEngine {
 		this.weapons.dispose();
 		this.gi?.dispose();
 		this.composer.dispose();
+		this.renderer.domElement.removeEventListener("webglcontextlost", this.onContextLost);
+		this.renderer.domElement.removeEventListener("webglcontextrestored", this.onContextRestored);
 		this.renderer.dispose();
 		this.renderer.domElement.remove();
 	}

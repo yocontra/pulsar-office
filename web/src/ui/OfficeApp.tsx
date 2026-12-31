@@ -785,9 +785,18 @@ export function OfficeApp() {
 		bridgeRef.current = bridge;
 
 		let cancelled = false;
-		void engine.loadAssets().then(() => {
-			if (!cancelled) void bridge.start();
-		});
+		void engine
+			.loadAssets()
+			.then(() => {
+				if (!cancelled) return bridge.start();
+			})
+			.catch((err) => {
+				console.error("[office] startup failed:", err);
+				if (!cancelled) {
+					setLoading(false);
+					flashToast("Could not finish loading the floor");
+				}
+			});
 
 		const presenceTimer = window.setInterval(() => {
 			if (cancelled) return;

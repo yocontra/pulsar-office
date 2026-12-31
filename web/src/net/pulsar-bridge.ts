@@ -147,36 +147,43 @@ export class OfficeBridge {
 			this.startDemo();
 			return;
 		}
+		let snap: OfficeStateSnapshot;
+		let pending: Map<string, PendingApprovalMeta>;
+		const ac = new AbortController();
+		const timer = window.setTimeout(() => ac.abort(), 8000);
 		try {
-			const [snap, pending] = await Promise.all([
-				this.client.pluginJson<OfficeStateSnapshot>("office", "/state"),
+			[snap, pending] = await Promise.all([
+				this.client.pluginJson<OfficeStateSnapshot>("office", "/state", { signal: ac.signal }),
 				fetchPendingApprovals(),
 			]);
-			if (this.disposed) return;
-			this.pendingApprovals = pending;
-			const merged = this.mergePendingApprovals(snap);
-			this.activeMode = "live";
-			this.callbacks.onModeChange("live");
-			this.lastSnapshot = merged;
-			this.callbacks.onSnapshot(merged);
-			if (merged.peers) {
-				this.peers.clear();
-				for (const p of merged.peers) {
-					if (p.peerId !== this.peerId) this.peers.set(p.peerId, p);
-				}
-				this.callbacks.onPeersUpdate?.([...this.peers.values()]);
-			}
-			if (merged.meeting) this.callbacks.onMeetingUpdate(merged.meeting);
-			this.setupPresenceLifecycle();
-			this.subscribeLive();
-			void this.pollTranscripts(merged.agents);
-			this.pollTimer = setInterval(() => {
-				void this.refreshState();
-			}, 4000);
 		} catch (err) {
 			console.info("[office] live Pulsar plugin unavailable, switching to Severance demo mode:", err);
 			this.startDemo();
+			return;
+		} finally {
+			window.clearTimeout(timer);
 		}
+		if (this.disposed) return;
+		this.pendingApprovals = pending;
+		const merged = this.mergePendingApprovals(snap);
+		this.activeMode = "live";
+		this.callbacks.onModeChange("live");
+		this.lastSnapshot = merged;
+		this.callbacks.onSnapshot(merged);
+		if (merged.peers) {
+			this.peers.clear();
+			for (const p of merged.peers) {
+				if (p.peerId !== this.peerId) this.peers.set(p.peerId, p);
+			}
+			this.callbacks.onPeersUpdate?.([...this.peers.values()]);
+		}
+		if (merged.meeting) this.callbacks.onMeetingUpdate(merged.meeting);
+		this.setupPresenceLifecycle();
+		this.subscribeLive();
+		void this.pollTranscripts(merged.agents);
+		this.pollTimer = setInterval(() => {
+			void this.refreshState();
+		}, 4000);
 	}
 
 	private startDemo(): void {

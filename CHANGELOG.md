@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 — 2026-12-31
+
+### Fixed
+
+- Phones and tablets no longer get stuck on the loading screen after assets finish downloading. Mobile browsers now use the lighter lighting rig, skip heavy startup shader warmup and neural voice downloads, avoid unused multisampled render targets, and handle startup timeouts and lost WebGL contexts cleanly.
+
 ## 0.5.1 — 2026-12-31
 
 ### Fixed

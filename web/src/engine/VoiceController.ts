@@ -99,6 +99,8 @@ export class VoiceController {
 		if (typeof Worker === "undefined") return;
 		const params = new URLSearchParams(window.location.search);
 		if (params.get("notts") === "1" || navigator.webdriver) return;
+		const ua = navigator.userAgent || "";
+		if (/iPhone|iPad|iPod|Android/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return;
 		try {
 			const base = import.meta.env.BASE_URL || "./";
 			const resolvedBase = new URL(base.endsWith("/") ? base : `${base}/`, window.location.href).href;
