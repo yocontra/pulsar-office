@@ -3,6 +3,7 @@
  * First a mark, then a split with a hanging part, then a wreck of thick pieces on the floor (HeavyRules.ts).
  * A thing stays in the shared meshes until the blow that splits it. Nothing here runs per frame while all pieces lie still.
  */
+import { Packs } from "./Packs.ts";
 import * as THREE from "three";
 import type { PropMaterial } from "../audio/synth.ts";
 import type { AABB, FloorLayout } from "../FloorLayout.ts";
@@ -86,6 +87,7 @@ export class Heavies {
 	private readonly chairCells = new Map<string, Cell>();
 	private readonly swapped = new Map<THREE.Mesh, THREE.BufferGeometry>();
 	private readonly own: Array<{ dispose(): void }> = [];
+	private readonly packs = new Packs<Assembly>();
 	private readonly warm = new THREE.Group();
 	private warmFrames = 0;
 	private solids: SolidWorld | null = null;
@@ -215,7 +217,7 @@ export class Heavies {
 		put(g(null), this.core);
 		for (const { mesh } of this.meshes) if ((mesh as THREE.InstancedMesh).isInstancedMesh && /^InstDesk_/.test(mesh.name)) for (const m of [mesh.material].flat()) if (!seen.has(m)) { seen.add(m); put(g(mesh.geometry), m); }
 		this.w.work.group.traverse((o) => { const m = o as THREE.Mesh; if (/^InstChair_/.test(o.name)) for (const q of [m.material].flat()) if (!seen.has(q)) { seen.add(q); put(g(m.geometry), q); } });
-		this.group.add(this.warm);
+		this.group.add(this.warm, this.packs.group);
 	}
 
 	// ------------------------------------------------------------------------------------------------ hits
@@ -403,16 +405,17 @@ export class Heavies {
 		group.matrixAutoUpdate = false;
 		for (const m of meshes) { m.userData.heavy = c; m.userData.moves = true; group.add(m); this.own.push(m.geometry); }
 		this.group.add(group);
-		const body = makePiece(hull, box, c.material, DENSITY[c.material] ?? 120, (m) => { group.matrix.copy(m); group.matrixWorldNeedsUpdate = true; });
+		const body = makePiece(hull, box, c.material, DENSITY[c.material] ?? 120, (m) => { group.matrix.copy(m); group.matrixWorldNeedsUpdate = true; this.packs.touch(c.asm); });
 		this.rubble.draw(body);
 		group.updateMatrixWorld(true);
 		for (const m of meshes) this.w.wrecks.addTarget(m);
 		const p: Part = { chunk, body, group, meshes, loose, solid: null };
+		this.packs.add(c.asm, p);
 		body.ghost = c.kind === "frame";
 		body.onMove = () => { for (const m of meshes) this.w.wrecks.hideTarget(m); if (p.solid) { this.unblock(p.solid); p.solid = null; } };
 		return p;
 	}
-	private discard(p: Part): void { this.rubble.drop(p.body); p.group.removeFromParent(); for (const m of p.meshes) this.w.wrecks.removeTarget(m); }
+	private discard(p: Part): void { this.rubble.drop(p.body); const c = p.meshes[0]?.userData.heavy as Cell | undefined; if (c) this.packs.remove(c.asm, p); p.group.removeFromParent(); for (const m of p.meshes) this.w.wrecks.removeTarget(m); }
 
 	// ------------------------------------------------------------------------------------------------ the stages
 
@@ -573,7 +576,8 @@ export class Heavies {
 	private landed(c: Cell, p: Part): void {
 		p.group.updateMatrixWorld(true);
 		for (const m of p.meshes) this.w.wrecks.addTarget(m);
-		if (this.w.ledger.stage(c.key) < 3 || !this.solids) return;
+		// A fallen door frame is thin bars around nothing: one steps over it.
+		if (c.kind === "frame" || this.w.ledger.stage(c.key) < 3 || !this.solids) return;
 		const b = new THREE.Box3(), q = new THREE.Vector3();
 		for (const h of p.body.hull) b.expandByPoint(q.copy(h).applyQuaternion(p.body.quat).add(p.body.pos));
 		const inset = 0.12;
@@ -747,11 +751,13 @@ export class Heavies {
 		if (this.warm.parent && drawn && ++this.warmFrames > 12) this.warm.removeFromParent();
 		if (drawn && this.sorting) { const end = performance.now() + 1; do { if (this.sorting.next().done) this.sorting = null; } while (this.sorting && performance.now() < end); }
 		this.rubble.update(dt);
+		this.packs.update(dt);
 	}
 
 	dispose(): void {
 		for (const a of this.things) for (const c of a.cells) if (c.parts.length && this.w.ledger.stage(c.key) >= 2) this.save(c);
 		setStanding(null);
+		this.packs.dispose();
 		this.rubble.dispose();
 		for (const [mesh, g] of this.swapped) { const now = mesh.geometry; mesh.geometry = g; if (now !== g) now.dispose(); }
 		for (const o of this.own) o.dispose();
