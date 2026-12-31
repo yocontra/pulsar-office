@@ -7,7 +7,8 @@ import { Batch, mat } from "./PropKit.ts";
 import type { HeavyLedger, HeavyWeapon } from "./HeavyRules.ts";
 import type { PropPhysics } from "./PropPhysics.ts";
 import { seeded, span } from "./PropPlan.ts";
-import { makePiece, type Piece, type Wreckage } from "./Wreckage.ts";
+import type { Piece, Rubble } from "./Rubble.ts";
+import { makePiece, type Wreckage } from "./Wreckage.ts";
 import type { SurfaceHit, Wrecks, WreckFx } from "./Wrecks.ts";
 
 export interface CeilingPlan { zoneId: string; minX: number; minZ: number; sx: number; sz: number; nx: number; nz: number; cy: number; /** Modules that hold a lamp. */ lamps: string[]; grilles: string[] }
@@ -15,9 +16,7 @@ interface Zone { plan: CeilingPlan; mesh: THREE.Mesh; plenum: THREE.Mesh; cut: b
 
 const THICK = 0.019, LAP = 0.03, HIGH = 0.62;
 const FACE = 0xdfe0dc, CORE = 0xb6ae9a, BACK = 0xa59d88;
-/** Copies of each kind of piece. The oldest is used again. */
-const COPIES = 56;
-const BARS = 420, FALLEN_BARS = 40;
+const BARS = 420;
 const UP = new THREE.Vector3(0, 1, 0);
 const key = (i: number, j: number) => `${i}/${j}`;
 
@@ -30,24 +29,15 @@ function tear(poly: THREE.Vector2[], rng: () => number, angle: number, off: numb
 		if (fp >= 0 !== fq >= 0) { const c = p.clone().lerp(q, fp / (fp - fq)); a.push(c); b.push(c); cross.push(c); }
 	});
 	if (cross.length !== 2) return [poly, []];
-	const [p, q] = cross as [THREE.Vector2, THREE.Vector2], steps = Math.max(3, Math.round(p.distanceTo(q) / 0.035));
+	const [p, q] = cross as [THREE.Vector2, THREE.Vector2], steps = THREE.MathUtils.clamp(Math.round(p.distanceTo(q) / 0.07), 3, 7);
 	const line = Array.from({ length: steps - 1 }, (_, i) => p.clone().lerp(q, (i + 1) / steps).addScaledVector(n, (rng() - 0.5) * 0.032).addScaledVector(t, (rng() - 0.5) * 0.012));
 	const thread = (l: THREE.Vector2[]) => { const i = l.indexOf(p), j = l.indexOf(q); return (i + 1) % l.length === j ? [...l.slice(0, i + 1), ...line, ...l.slice(i + 1)] : [...l.slice(0, j + 1), ...[...line].reverse(), ...l.slice(j + 1)]; };
 	return [thread(a), thread(b)];
 }
 
-/** A slab of fibre: painted below, brown and rough on the break and on top. */
-function slab(poly: THREE.Vector2[], rng: () => number): THREE.BufferGeometry {
-	const g = new THREE.ExtrudeGeometry(new THREE.Shape(poly), { depth: THICK, bevelEnabled: false }).rotateX(Math.PI / 2).translate(0, THICK / 2, 0);
-	const n = g.attributes.normal!, p = g.attributes.position!, col = new Float32Array(p.count * 3), c = new THREE.Color();
-	for (let i = 0; i < p.count; i++) {
-		const y = n.getY(i), edge = Math.abs(y) < 0.5, k = edge ? 0.78 + rng() * 0.34 : 1;
-		c.setHex(y < -0.5 ? FACE : edge ? CORE : BACK).multiplyScalar(k).toArray(col, i * 3);
-	}
-	g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-	g.deleteAttribute("uv");
-	return g;
-}
+const TILE = { front: FACE, back: BACK, layers: [[1, CORE]] } as const, STEEL = { front: 0xe2e3e1, back: 0xb9bbb9, layers: [[1, 0xc9cbc9]] } as const;
+/** The painted face of a tile looks down. */
+const FACE_DOWN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
 
 /** Module grid of one ceiling, without the tiles that are down. Texture coordinates are the same as on the whole sheet. */
 export function ceilingGrid(p: CeilingPlan, holes: ReadonlySet<string>): THREE.BufferGeometry {
@@ -81,38 +71,31 @@ function plenum(p: CeilingPlan): THREE.BufferGeometry {
 
 export class Ceilings {
 	private readonly zones: Zone[] = [];
-	private readonly tileMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96 });
 	private readonly darkMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-	private readonly shapes: Array<{ mesh: THREE.InstancedMesh; hull: THREE.Vector3[]; box: THREE.Box3; at: THREE.Vector3; next: number; live: Array<{ piece: Piece; zone: string } | null> }> = [];
+	/** Outlines around their own middle, and where that middle is in the tile. */
+	private readonly shapes: Array<{ outline: Array<[number, number]>; at: THREE.Vector3 }> = [];
 	private readonly bars: THREE.InstancedMesh;
 	private readonly barAt = new Map<string, number>();
-	private readonly loose: THREE.InstancedMesh | null = null;
 	private readonly own: Array<{ dispose(): void }> = [];
 	private readonly grilles: THREE.InstancedMesh | null;
 	private readonly warm = new THREE.Group();
 	private warmFrames = 0;
-	private barsDown = 0;
 	/** Shape 0 is a whole tile, 1-2 two halves, 3-6 four parts, 7-9 crumbs. */
-	constructor(private readonly root: THREE.Object3D, private readonly fittings: THREE.Object3D, private readonly debris: THREE.Group, private readonly wrecks: Wrecks, private readonly props: PropPhysics, private readonly rubble: Wreckage, private readonly ledger: HeavyLedger, private readonly fx: WreckFx) {
+	constructor(private readonly root: THREE.Object3D, private readonly fittings: THREE.Object3D, private readonly debris: THREE.Group, private readonly wrecks: Wrecks, private readonly props: PropPhysics, private readonly wreckage: Wreckage, private readonly rubble: Rubble, private readonly ledger: HeavyLedger, private readonly fx: WreckFx) {
 		const rng = seeded("ceiling-tile"), h = 0.288, sq = [[-h, -h], [h, -h], [h, h], [-h, h]].map(([x, y]) => new THREE.Vector2(x, y));
 		const [a, b] = tear(sq, rng, 0.35, 0.04), [c, d] = tear(sq, rng, 1.2, -0.03), [c1, c2] = tear(c, rng, 2.7, 0.02), [d1, d2] = tear(d, rng, 2.6, -0.05);
 		const crumb = () => { const n = 6 + Math.floor(rng() * 3), q = 0.03 + rng() * 0.035; return Array.from({ length: n }, (_, i) => new THREE.Vector2(Math.cos((i / n) * 6.283), Math.sin((i / n) * 6.283)).multiplyScalar(q * (0.6 + rng() * 0.6))); };
 		// The whole tile has lost a corner to the bar that held it.
 		const [body] = tear(sq, rng, 0.8, -0.36);
 		for (const poly of [body, a, b, c1, c2, d1, d2, crumb(), crumb(), crumb()]) {
-			const g = slab(poly, rng), mesh = new THREE.InstancedMesh(g, this.tileMat, COPIES), off = new THREE.Vector3();
-			mesh.count = 0; mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.raycast = () => {}; mesh.name = "CeilingPiece";
-			const hull = poly.flatMap((q) => [new THREE.Vector3(q.x, THICK / 2, q.y), new THREE.Vector3(q.x, -THICK / 2, q.y)]);
-			g.computeBoundingBox();
-			this.shapes.push({ mesh, hull, box: g.boundingBox!.clone(), at: off, next: 0, live: [] });
-			debris.add(mesh); this.own.push(g, mesh);
+			const mid = poly.reduce((m, q) => m.add(q), new THREE.Vector2()).divideScalar(poly.length);
+			this.shapes.push({ outline: poly.slice(0, 12).map((q) => [q.x - mid.x, q.y - mid.y]), at: new THREE.Vector3(mid.x, 0, mid.y) });
 		}
 		const bar = new Batch().add(new THREE.BoxGeometry(1, 0.003, 0.024), mat(0, 0.0005, 0)).add(new THREE.BoxGeometry(1, 0.036, 0.003), mat(0, 0.02, 0)).geometry();
 		const grid = root.children.find((o) => (o as THREE.InstancedMesh).isInstancedMesh && !o.name.startsWith("LightLenses")) as THREE.InstancedMesh | undefined;
 		const steel = (grid?.material ?? new THREE.MeshStandardMaterial({ color: 0xe2e3e1 })) as THREE.Material;
 		this.bars = new THREE.InstancedMesh(bar, steel, BARS); this.bars.count = 0; this.bars.frustumCulled = false; this.bars.name = "CeilingBars"; this.bars.raycast = () => {};
-		this.loose = new THREE.InstancedMesh(bar, steel, FALLEN_BARS); this.loose.count = 0; this.loose.frustumCulled = false; this.loose.castShadow = true; this.loose.raycast = () => {}; this.loose.name = "CeilingBarsDown";
-		root.add(this.bars); debris.add(this.loose); this.own.push(bar, this.bars, this.loose);
+		root.add(this.bars); this.own.push(bar, this.bars);
 		this.grilles = (root.children.find((o) => o.userData.grilles) as THREE.InstancedMesh | undefined) ?? null;
 		for (const o of [...root.children]) {
 			const plan = o.userData.ceiling as CeilingPlan | undefined;
@@ -122,13 +105,12 @@ export class Ceilings {
 			root.add(dark); this.own.push(g);
 			this.zones.push({ plan, mesh: o as THREE.Mesh, plenum: dark, cut: false, whole: (o as THREE.Mesh).geometry });
 		}
-		this.own.push(this.tileMat, this.darkMat);
+		this.own.push(this.darkMat);
 		this.heat();
 		for (const z of this.zones) { const down = ledger.tiles.get(z.plan.zoneId); if (down?.size) this.redraw(z); }
-		for (const r of ledger.tileRest) { const z = this.zones.find((q) => q.plan.zoneId === r.zone); if (z) { const p = this.piece(r.shape, r.zone); this.rubble.put(p, [r.pose[0]! + z.plan.minX, r.pose[1]!, r.pose[2]! + z.plan.minZ, ...r.pose.slice(3)]); } }
 	}
 
-	/** An empty triangle with the plenum material, and one copy of each piece under the floor, so that shaders and buffers are ready. */
+	/** An empty triangle with the plenum material, and one bar without size, so that shaders and buffers are ready. */
 	private heat(): void {
 		const e = new THREE.BufferGeometry();
 		for (const k of ["position", "normal", "color"]) e.setAttribute(k, new THREE.BufferAttribute(new Float32Array(9), 3));
@@ -136,7 +118,7 @@ export class Ceilings {
 		const o = new THREE.Mesh(e, this.darkMat); o.frustumCulled = false; o.name = "HeavyWarm"; o.raycast = () => {};
 		this.warm.add(o); this.own.push(e); this.debris.add(this.warm);
 		const m = new THREE.Matrix4().makeScale(0, 0, 0).setPosition(0, -9, 0);
-		for (const s of [...this.shapes.map((q) => q.mesh), this.bars, this.loose!]) { for (let i = 0; i < s.instanceMatrix.count; i++) s.setMatrixAt(i, m); s.count = 1; }
+		for (const s of [this.bars]) { for (let i = 0; i < s.instanceMatrix.count; i++) s.setMatrixAt(i, m); s.count = 1; }
 	}
 
 	hit(h: SurfaceHit, dir: THREE.Vector3, weapon: HeavyWeapon): boolean {
@@ -170,26 +152,23 @@ export class Ceilings {
 		this.redraw(z);
 		const turn = Math.floor(Math.random() * 4) * (Math.PI / 2), q = new THREE.Quaternion().setFromAxisAngle(UP, turn), r = (s: number) => (Math.random() - 0.5) * s;
 		for (const s of how === 0 ? [0] : how === 1 ? [1, 2] : [3, 4, 5, 6]) {
-			const piece = this.piece(s, p.zoneId), out = piece.pivot.clone().applyQuaternion(q);
-			piece.pos.copy(c).add(out); piece.quat.copy(q);
+			const out = this.shapes[s]!.at.clone().applyQuaternion(q);
 			// One side lets go before the other.
-			this.rubble.launch(piece, new THREE.Vector3(dir.x * push * 0.6 + out.x * 1.2 + r(0.3), Math.min(0, dir.y) * push * 0.3 - 0.1 - Math.random() * 0.4, dir.z * push * 0.6 + out.z * 1.2 + r(0.3)), new THREE.Vector3(r(how ? 5 : 2.6), r(2), r(how ? 5 : 2.6)));
+			const piece = this.tile(s, c.clone().add(out), q, new THREE.Vector3(dir.x * push * 0.6 + out.x * 1.2 + r(0.3), Math.min(0, dir.y) * push * 0.3 - 0.1 - Math.random() * 0.4, dir.z * push * 0.6 + out.z * 1.2 + r(0.3)), new THREE.Vector3(r(how ? 5 : 2.6), r(2), r(how ? 5 : 2.6)));
+			// Many whole tiles break when they land.
+			if (how === 0 && Math.random() < 0.7) piece.breaksInto = (pos, quat, vel) => { const turn = quat.clone().multiply(FACE_DOWN.clone().invert()); return [1, 2].map((k) => this.tile(k, this.shapes[k]!.at.clone().applyQuaternion(turn).add(pos), turn, vel.clone().multiplyScalar(0.3).add(new THREE.Vector3(r(0.7), 0.3, r(0.7))), new THREE.Vector3(r(3), r(2), r(3)))); };
+			this.rubble.add(piece);
 		}
-		if (how === 2) for (let n = 0; n < 5; n++) { const piece = this.piece(7 + (n % 3), p.zoneId); piece.pos.copy(at ?? c).add(new THREE.Vector3(r(0.3), -0.02, r(0.3))); this.rubble.launch(piece, new THREE.Vector3(r(1.6), -Math.random(), r(1.6)), new THREE.Vector3(r(12), r(12), r(12))); }
-		this.props.chips(at ?? c, new THREE.Vector3(0, -1, 0), [0xdfe0dc, CORE, 0xc9c3b2], how === 2 ? 16 : 6, 0.32, 0.8);
+		if (how === 2) for (let n = 0; n < 5; n++) this.rubble.add(this.tile(7 + (n % 3), (at ?? c).clone().add(new THREE.Vector3(r(0.3), -0.02, r(0.3))), q, new THREE.Vector3(r(1.6), -Math.random(), r(1.6)), new THREE.Vector3(r(12), r(12), r(12))));
+		this.rubble.scatter(at ?? c, new THREE.Vector3(0, -1, 0), [0xdfe0dc, CORE, 0xc9c3b2], how === 2 ? 26 : 9, 0.9, 0.32);
 		for (let n = how === 2 ? 4 : 2; n > 0; n--) this.fx.dust(new THREE.Vector3(c.x + r(0.4), c.y - 0.05, c.z + r(0.4)), new THREE.Vector3(r(0.6), -0.7, r(0.6)), 0xd8d4c6, true);
 		this.props.onImpact?.({ pos: { x: c.x, y: c.y, z: c.z }, speed: 4, material: "stone", kind: "mug", broke: true, sound: "paper" });
 		this.strip(box);
 		return true;
 	}
 
-	private piece(shape: number, zone: string): Piece {
-		const s = this.shapes[shape]!, slot = s.next++ % COPIES, old = s.live[slot];
-		if (old) this.rubble.drop(old.piece);
-		const piece = makePiece(s.hull.map((q) => q.clone()), s.box, "paper", 260, (m) => { s.mesh.setMatrixAt(slot, m); s.mesh.instanceMatrix.needsUpdate = true; });
-		s.live[slot] = { piece, zone };
-		s.mesh.count = Math.max(s.mesh.count, Math.min(s.next, COPIES));
-		return piece;
+	private tile(shape: number, pos: THREE.Vector3, turn: THREE.Quaternion, vel: THREE.Vector3, spin: THREE.Vector3): Piece {
+		return { outline: this.shapes[shape]!.outline, thick: THICK, look: TILE, pos, quat: turn.clone().multiply(FACE_DOWN), vel, spin, density: 260, onLand: (at, speed) => { if (speed > 1.5) this.props.onImpact?.({ pos: at, speed: Math.min(4, speed), material: "stone", kind: "mug", broke: true, sound: "paper" }); } };
 	}
 
 	/** Draws the holes: the sheet without its tiles, the bars at their edges, the dark above. */
@@ -228,23 +207,18 @@ export class Ceilings {
 
 	private dropBar(at: THREE.Matrix4): void {
 		if (!this.ready) return;
-		const slot = this.barsDown++ % FALLEN_BARS, mesh = this.loose!, len = Math.hypot(at.elements[0]!, at.elements[2]!), rest = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3();
+		const len = Math.hypot(at.elements[0]!, at.elements[2]!) / 2, q = new THREE.Quaternion(), pos = new THREE.Vector3(), r = (s: number) => (Math.random() - 0.5) * s;
 		at.decompose(pos, q, new THREE.Vector3());
-		rest.makeScale(len, 1, 1);
-		const hull = [-1, 1].flatMap((x) => [[0, 0.012], [0, -0.012], [0.036, 0]].map(([y, w]) => new THREE.Vector3((x * len) / 2, y, w)));
-		const piece = makePiece(hull, new THREE.Box3(new THREE.Vector3(-len / 2, 0, -0.012), new THREE.Vector3(len / 2, 0.036, 0.012)), "metal", 1800, (m) => { mesh.setMatrixAt(slot, new THREE.Matrix4().multiplyMatrices(m, rest)); mesh.instanceMatrix.needsUpdate = true; });
-		mesh.count = Math.min(this.barsDown, FALLEN_BARS);
-		piece.pos.copy(pos).add(piece.pivot); piece.quat.copy(q);
-		const r = (s: number) => (Math.random() - 0.5) * s;
-		this.rubble.launch(piece, new THREE.Vector3(r(0.6), -0.2, r(0.6)), new THREE.Vector3(r(3), r(3), r(3)));
+		pos.y += 0.014;
+		this.rubble.add({ outline: [[-len, -0.012], [len, -0.012], [len, 0.012], [-len, 0.012]], thick: 0.028, look: STEEL, pos, quat: q.multiply(FACE_DOWN), vel: { x: r(0.6), y: -0.2, z: r(0.6) }, spin: { x: r(3), y: r(3), z: r(3) }, density: 1800 });
 	}
 	private dropGrille(g: THREE.InstancedMesh, n: number, at: THREE.Matrix4): void {
 		if (!g.geometry.boundingBox) g.geometry.computeBoundingBox();
 		const b = g.geometry.boundingBox!.clone().applyMatrix4(at), hull = [b.min.x, b.max.x].flatMap((x) => [b.min.y, Math.max(b.max.y, b.min.y + 0.02)].flatMap((y) => [b.min.z, b.max.z].map((z) => new THREE.Vector3(x, y, z))));
 		const piece = makePiece(hull, b, "metal", 500, (m) => { g.setMatrixAt(n, new THREE.Matrix4().multiplyMatrices(m, at)); g.instanceMatrix.needsUpdate = true; });
 		g.computeBoundingSphere(); g.frustumCulled = false;
-		if (this.ready) this.rubble.launch(piece, new THREE.Vector3(0.2, -0.3, 0.1), new THREE.Vector3(1.2, 0.3, 0.8));
-		else this.rubble.settleNow(piece, seeded(`grille${n}`));
+		if (this.ready) this.wreckage.launch(piece, new THREE.Vector3(0.2, -0.3, 0.1), new THREE.Vector3(1.2, 0.3, 0.8));
+		else this.wreckage.settleNow(piece, seeded(`grille${n}`));
 	}
 	/** False while the holes of an earlier visit are drawn again. */
 	private get ready(): boolean { return this.warmFrames > 0; }
@@ -258,7 +232,7 @@ export class Ceilings {
 			const pos = m.geometry.attributes.position!;
 			let hit = false;
 			for (let i = 0; i < ix.count; i += 3) { if (!box.containsPoint(v.fromBufferAttribute(pos, ix.getX(i)))) continue; ix.setX(i + 1, ix.getX(i)); ix.setX(i + 2, ix.getX(i)); hit = true; }
-			if (hit) { ix.needsUpdate = true; this.props.chips(box.getCenter(v), new THREE.Vector3(0, -1, 0), [0xe6e2d4, 0xb08d45], 5, 0.4, 0.5); }
+			if (hit) { ix.needsUpdate = true; this.rubble.scatter(box.getCenter(v), new THREE.Vector3(0, -1, 0), [0xe6e2d4, 0xb08d45], 5, 0.6, 0.1); }
 		});
 	}
 
@@ -266,8 +240,6 @@ export class Ceilings {
 
 	dispose(): void {
 		this.alive = false;
-		const list = this.ledger.tileRest; list.length = 0;
-		this.shapes.forEach((s, shape) => { for (const l of s.live) { const z = l && this.zones.find((q) => q.plan.zoneId === l.zone); if (l && z) { const pose = this.rubble.pose(l.piece); if (!l.piece.lying) pose[1] = 0.012; pose[0]! -= z.plan.minX; pose[2]! -= z.plan.minZ; list.push({ zone: l.zone, shape, pose }); } } });
 		for (const z of this.zones) if (z.cut) { z.mesh.geometry.dispose(); z.mesh.geometry = z.whole; }
 		for (const o of this.own) o.dispose();
 	}

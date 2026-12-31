@@ -14,6 +14,7 @@ import { type Chunk, type Cut, cutChunk, dent, emptyChunk, isEmpty, makeCut, mak
 import { type HeavyKind, HeavyLedger, type HeavyRecord, type HeavyWeapon, type Stage } from "./HeavyRules.ts";
 import type { PropPhysics } from "./PropPhysics.ts";
 import { LOBBY_BENCH, LOBBY_TABLE, planFurniture, seeded } from "./PropPlan.ts";
+import type { Rubble } from "./Rubble.ts";
 import { makePiece, type Piece, Wreckage } from "./Wreckage.ts";
 import { type Fixture, lookOf, type SurfaceHit, type Wrecks, type WreckFx } from "./Wrecks.ts";
 
@@ -44,6 +45,10 @@ interface Assembly {
 export interface HeavyWorld {
 	arch: THREE.Group; dressing: THREE.Group; ceiling: THREE.Group; work: WorkstationSystem; layout: FloorLayout;
 	wrecks: Wrecks; breakables: Breakables; props: PropPhysics; ledger: HeavyLedger; fx: WreckFx;
+	/** Small crumbs. */
+	crumbs: Pick<Rubble, "scatter">;
+	/** What stands on the floor changed. */
+	onSolids(): void;
 	/** Where people are now. */
 	people(): Array<{ x: number; z: number; locomotion: string }>;
 	/** A desk or its chair is gone: whoever works there gets up. */
@@ -493,13 +498,13 @@ export class Heavies {
 		const mid = box.getCenter(new THREE.Vector3()), at = h?.pos ?? mid, look = CHIPS[c.material] ?? CHIPS.wood!;
 		if (r.stage === 2) {
 			for (const p of c.parts) if (p.loose) this.free(c, p, push.clone().multiplyScalar(0.5 * punch + 0.2).add(new THREE.Vector3((rng() - 0.5) * 0.6, 0.3, (rng() - 0.5) * 0.6)), new THREE.Vector3((rng() - 0.5) * 4, (rng() - 0.5) * 2, (rng() - 0.5) * 4));
-			props.chips(at, h?.normal ?? UP, look, 14, 0.6, 1.1);
+			this.w.crumbs.scatter(at, h?.normal ?? UP, look, 22, 1.4, 0.3);
 			fx.dust(at, h?.normal ?? UP, look[0]!, true);
 			this.save(c);
 			return;
 		}
 		if (from < 3) {
-			props.chips(at, UP, look, 22, 0.85, 1.4);
+			this.w.crumbs.scatter(at, UP, look, 40, 1.7, 0.45);
 			for (let i = 0; i < 3; i++) fx.dust(new THREE.Vector3(box.min.x + rng() * (box.max.x - box.min.x), mid.y * (0.4 + rng() * 0.8), box.min.z + rng() * (box.max.z - box.min.z)), UP, look[0]!, true);
 			props.onImpact?.({ pos: { x: mid.x, y: mid.y, z: mid.z }, speed: 6, material: "stone", kind: "mug", broke: true, sound: c.material });
 		}
@@ -577,9 +582,10 @@ export class Heavies {
 		if (this.player && holds(b, this.player.x, 0.5, this.player.z, 0.25)) return;
 		p.solid = { minX: b.min.x + inset, maxX: b.max.x - inset, minZ: b.min.z + inset, maxZ: b.max.z - inset, maxY: Math.min(b.max.y, 1.4), label: "wreck" };
 		this.solids.add(p.solid as AABB & { maxY: number });
+		this.w.onSolids();
 	}
 	player: { x: number; z: number } | null = null;
-	private unblock(b: AABB): void { const l = this.solids?.boxes; if (!l) return; const i = l.indexOf(b); if (i >= 0) l.splice(i, 1); this.solids!.grid.lower(b, 0); }
+	private unblock(b: AABB): void { const l = this.solids?.boxes; if (!l) return; const i = l.indexOf(b); if (i >= 0) l.splice(i, 1); this.solids!.grid.lower(b, 0); this.w.onSolids(); }
 
 	private save(c: Cell): void { const r = this.w.ledger.records.get(c.key); if (r) r.rest = c.parts.map((p) => { const q = this.rubble.pose(p.body); q[0]! -= r.home[0]; q[2]! -= r.home[1]; return q; }); }
 
@@ -666,6 +672,7 @@ export class Heavies {
 		for (const q of c.asm.cells) if (this.w.ledger.stage(q.key) < 3) { q.solid = this.boxOf(q); s.add(q.solid as AABB & { maxY: number }); }
 		for (const q of c.asm.cells) for (const p of q.parts) if (p.solid) { p.solid = null; this.landed(q, p); }
 		this.rubble.refresh(null);
+		this.w.onSolids();
 	}
 	private boxOf(c: Cell): AABB {
 		const e = 0.05;

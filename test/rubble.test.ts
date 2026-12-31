@@ -36,8 +36,8 @@ describe("Rubble", () => {
 	it("keeps the number of pieces limited", async () => {
 		const r = new Rubble();
 		await loadRapier(); await Promise.resolve();
-		for (let i = 0; i < 450; i++) { r.add({ ...piece(0.3 + (i % 9) * 0.2, 0.03), pos: { x: i % 20, y: 0.3, z: Math.floor(i / 20) } }); }
-		expect(r.count).toBeLessThanOrEqual(419);
+		for (let i = 0; i < 200; i++) { r.add({ ...piece(0.3 + (i % 9) * 0.2, 0.03), pos: { x: i % 20, y: 0.3, z: Math.floor(i / 20) } }); }
+		expect(r.count).toBeLessThanOrEqual(159);
 		r.dispose();
 	});
 });

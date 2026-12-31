@@ -32,8 +32,6 @@ export class HeavyLedger {
 	readonly records = new Map<string, HeavyRecord>();
 	/** Ceiling tiles that are down, by zone. */
 	readonly tiles = new Map<string, Set<string>>();
-	/** Pieces of tiles on the floor, relative to the corner of their room. */
-	readonly tileRest: Array<{ zone: string; shape: number; pose: number[] }> = [];
 
 	stage(key: string): Stage { return this.records.get(key)?.stage ?? 0; }
 

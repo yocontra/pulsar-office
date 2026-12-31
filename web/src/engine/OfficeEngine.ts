@@ -58,6 +58,8 @@ import { buildSolidWorld, type SolidWorld } from "./SolidMap.ts";
 import { Ceilings } from "./props/Ceilings.ts";
 import { Heavies } from "./props/Heavies.ts";
 import { HeavyLedger } from "./props/HeavyRules.ts";
+import { PLAYER_EYE_HEIGHT } from "./FloorLayout.ts";
+import { Rubble } from "./props/Rubble.ts";
 import { Wrecks } from "./props/Wrecks.ts";
 import { buildPneumaticTubes, type PneumaticTubeSystem } from "./PneumaticTubes.ts";
 import { SpatialAudio, type AudioZone } from "./SpatialAudio.ts";
@@ -170,6 +172,8 @@ export class OfficeEngine {
 	private readonly smashed = new Set<string>();
 	/** Furniture and ceiling tiles that are damaged. Like `smashed` it outlives each build of the floor. */
 	private readonly ledger = new HeavyLedger();
+	/** Large broken pieces of the whole building. */
+	private readonly rubble = new Rubble();
 	private heavies: Heavies | null = null;
 	private ceilings: Ceilings | null = null;
 	private props: PropPhysics | null = null;
@@ -823,12 +827,13 @@ export class OfficeEngine {
 		this.wrecks = new Wrecks(this.arch.group, this.dressing.group, this.workstations, this.breakables, this.props, this.smashed, this.weapons.debrisFx);
 		this.heavies = new Heavies({
 			arch: this.arch.group, dressing: this.dressing.group, ceiling: this.dressing.ceiling, work: this.workstations, layout, wrecks: this.wrecks, breakables: this.breakables, props: this.props, ledger: this.ledger, fx: this.weapons.debrisFx,
+			crumbs: this.rubble, onSolids: () => { if (this.solids) this.rubble.setSolids(this.solids.boxes); },
 			people: () => this.characters?.getAllPositions() ?? [],
 			onSeatGone: (key) => this.characters?.loseSeat(key),
 			startle: (x, z) => this.characters?.startle(false, x, z),
 		});
-		this.scene.add(this.heavies.group);
-		this.ceilings = new Ceilings(this.arch.group.getObjectByName("LumonCeilings")!, this.dressing.ceiling, this.heavies.group, this.wrecks, this.props, this.heavies.rubble, this.ledger, this.weapons.debrisFx);
+		this.scene.add(this.rubble.group, this.heavies.group);
+		this.ceilings = new Ceilings(this.arch.group.getObjectByName("LumonCeilings")!, this.dressing.ceiling, this.heavies.group, this.wrecks, this.props, this.heavies.rubble, this.rubble, this.ledger, this.weapons.debrisFx);
 		this.wrecks.heavy.push(this.ceilings, this.heavies);
 
 		this.characters = buildAgentCharacters(this.assets, maxAniso);
@@ -881,6 +886,8 @@ export class OfficeEngine {
 			this.breakables.onGone = gone;
 		}
 		this.heavies.attach(this.solids);
+		this.rubble.setSolids(this.solids.boxes);
+		this.rubble.support = (x, z, y) => this.solids?.support(x, z, y) ?? 0;
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
@@ -1925,6 +1932,7 @@ export class OfficeEngine {
 				if (v.lengthSq() > 100) v.set(0, 0, 0);
 				this.props.update(dt, p, v);
 				if (this.heavies) { this.heavies.player = p; this.heavies.update(dt, this.readyBy === null); this.ceilings?.update(this.readyBy === null); }
+				this.rubble.update(dt, { x: p.x, y: p.y - PLAYER_EYE_HEIGHT, z: p.z });
 				this.lastPropPlayerPos.copy(p);
 			}
 			const allAgentPos = this.characters?.getAllPositions() ?? [];
@@ -2288,6 +2296,7 @@ export class OfficeEngine {
 		this.player.dispose();
 		this.audio.dispose();
 		this.dropHeavies();
+		this.rubble.dispose();
 		this.arch?.dispose();
 		this.workstations?.dispose();
 		this.characters?.dispose();
