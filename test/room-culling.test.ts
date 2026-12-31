@@ -1,11 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { buildFloorLayout } from "../web/src/engine/FloorLayout.ts";
 import { RoomGraph } from "../web/src/engine/RoomCulling.ts";
+import { serviceGaps } from "../web/src/engine/WallDamage.ts";
 import { DemoSimulator } from "../web/src/net/demo-sim.ts";
 
 const layout = buildFloorLayout(new DemoSimulator().snapshot().agents, []);
 const graph = new RoomGraph(layout);
 const HALF = 0.98;
+/** Concrete ends of the service gaps that stand on the floor. */
+const ends = serviceGaps(layout).flatMap((g) => g.caps).filter((c) => c.minY < 1);
 
 /** Walks many rays through the real walls and reports every room that a ray reaches. */
 function reached(x: number, z: number, yaw: number): Set<string> {
@@ -16,6 +19,7 @@ function reached(x: number, z: number, yaw: number): Set<string> {
 			const px = x + dx * t, pz = z + dz * t;
 			// At eye height a lintel does not block; only walls that stand on the floor do.
 			if (layout.walls.some((w) => (w.baseY ?? 0) < 1 && Math.abs(px - w.cx) < w.width / 2 && Math.abs(pz - w.cz) < w.depth / 2)) break;
+			if (ends.some((c) => px > c.minX && px < c.maxX && pz > c.minZ && pz < c.maxZ)) break;
 			const q = graph.zoneAt(px, pz, -0.2);
 			if (q) out.add(q.id);
 		}

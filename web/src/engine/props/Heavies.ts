@@ -690,8 +690,9 @@ export class Heavies {
 		for (const a of this.things) { const down = a.cells.filter((c) => this.w.ledger.stage(c.key) === 3); if (down.length && down[0]!.kind !== "frame" && !a.chair) this.clearWay(down[0]!); for (const c of down) for (const p of c.parts) if (p.body.lying) this.landed(c, p); }
 	}
 	/** Walls broke. Wrecks that leaned there move on, and a door frame falls when hardly anything around it holds it. */
-	wallsChanged(walls: ReadonlyArray<{ cx: number; cz: number; width: number; depth: number; height: number; baseY?: number }>): void {
+	wallsChanged(walls: ReadonlyArray<{ cx: number; cz: number; width: number; depth: number; height: number; baseY?: number }>, broken: ReadonlyArray<{ alongX: boolean; u0: number; mid: number; length: number; y0: number; height: number; thick: number }>): void {
 		this.rubble.refresh(null);
+		for (const w of broken) { const h = w.thick / 2, y = w.y0 + w.height, e = w.u0 + w.length; this.rubble.lean(w.alongX ? new THREE.Box3(new THREE.Vector3(w.u0, 0, w.mid - h), new THREE.Vector3(e, y, w.mid + h)) : new THREE.Box3(new THREE.Vector3(w.mid - h, 0, w.u0), new THREE.Vector3(w.mid + h, y, e))); }
 		const at = (x: number, y: number, z: number) => walls.some((w) => Math.abs(x - w.cx) < w.width / 2 && Math.abs(z - w.cz) < w.depth / 2 && y > (w.baseY ?? 0) && y < (w.baseY ?? 0) + w.height);
 		for (const a of this.things) for (const c of a.cells) {
 			if (c.kind !== "frame" || this.w.ledger.stage(c.key) === 3) continue;

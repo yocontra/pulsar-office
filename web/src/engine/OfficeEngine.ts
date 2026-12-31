@@ -1726,7 +1726,7 @@ export class OfficeEngine {
 		this.solids.setWalls(colliders, WallBreaker.sills(walls));
 		this.rubble.setSolids(this.solids.boxes);
 		this.props?.setWalls(this.layout.walls);
-		this.heavies?.wallsChanged(this.layout.walls);
+		this.heavies?.wallsChanged(this.layout.walls, walls);
 		this.culling?.graph.setBreaches(openings);
 		if (!this.gi) { this.renderer.shadowMap.needsUpdate = true; return; }
 		for (const w of walls) {

@@ -88,7 +88,7 @@ bun run preview
 ## Highlights
 
 - **Real light**: A path tracer runs in the browser and bakes the light of every lamp while you play. Shoot a lamp and that part of the room goes dark. Cut the power and the building falls back to red battery lamps that go flat one by one.
-- **A solid, breakable world**: Mugs, glasses and the small things on tables and shelves shatter. Lamps burst and drop their glass. Bullets must hit the body, and furniture, plants and people stop you.
+- **A solid, breakable world**: You can take the whole office apart. Walls crack, tear open and fall, ceiling tiles come down, and desks, tables, chairs and cabinets split and collapse. Mugs, glasses and the small things on tables and shelves shatter. Lamps burst and drop their glass. Only the concrete shell stays up. Bullets must hit the body, and furniture, plants and people stop you.
 - **Full native resolution**: The picture never renders below your display. When the machine is busy, effects step down and the resolution does not.
 - **Dynamic 1..100+ agent floor**: Each project gets its own wing that automatically scales into a balanced 2D cluster grid as agents join, with curated landscape showcase art on the walls and original oil paintings in common spaces.
 - **Hallway status blade signs**: Double-sided signs let you scan the whole corridor at a glance: a **red plate** (someone needs you), a **green dot** (working), a **white dot** (idle), a **dark dot** (vacant).

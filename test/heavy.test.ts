@@ -4,6 +4,7 @@ import { cutChunk, emptyChunk, isEmpty, makeCut, makeSource, meshesOf, shapeOf }
 import { ceilingGrid } from "../web/src/engine/props/Ceilings.ts";
 import { type HeavyKind, HeavyLedger, type HeavyWeapon } from "../web/src/engine/props/HeavyRules.ts";
 import { makePiece, Wreckage } from "../web/src/engine/props/Wreckage.ts";
+import { loadRagdollPhysics, sharedWorld, stepShared } from "../web/src/engine/RagdollPhysics.ts";
 import { seeded } from "../web/src/engine/props/PropPlan.ts";
 
 const blows = (kind: HeavyKind, weapon: HeavyWeapon) => { const l = new HeavyLedger(); let n = 0; while (n < 60) { n++; if (l.strike("a", kind, weapon, [0, 0], [0, 1, 0], [1, 0, 0]).stage === 3) return n; } return Infinity; };
@@ -52,8 +53,11 @@ describe("fracture", () => {
 });
 
 describe("rubble", () => {
-	test("a piece falls, lies flat on the floor and then costs nothing", () => {
-		let clock = 0; const r = new Wreckage(() => [], () => { clock++; }), { box, hull } = shapeOf(table());
+	// With the real library, as in the game. Without it (before it is loaded) the pieces take a simple fall.
+	test("a piece falls, lies flat on the floor and then costs nothing", async () => {
+		await loadRagdollPhysics();
+		expect(sharedWorld()).not.toBeNull();
+		const r = new Wreckage(() => [], stepShared), { box, hull } = shapeOf(table());
 		let rest = 0; const p = makePiece(hull, box, "wood", 160, () => {}); p.onRest = () => { rest++; };
 		r.launch(p, new THREE.Vector3(0.4, 0, 0), new THREE.Vector3(0.5, 0, 0.8));
 		for (let i = 0; i < 900 && !p.lying; i++) r.update(1 / 60);
@@ -63,6 +67,31 @@ describe("rubble", () => {
 		expect(p.pos.y).toBeLessThan(0.3);
 		const back = makePiece(hull, box, "wood", 160, () => {}); r.put(back, r.pose(p));
 		expect(back.pos.distanceTo(p.pos)).toBeLessThan(1e-6);
+		r.dispose();
+	});
+	test("a flat piece has a body too", async () => {
+		await loadRagdollPhysics();
+		const r = new Wreckage(() => [], stepShared), flat = [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]].map(([x, y, z]) => new THREE.Vector3(x, y, z)), line = [[0, 1, 0], [1, 1, 0]].map(([x, y, z]) => new THREE.Vector3(x, y, z));
+		for (const hull of [flat, line, [new THREE.Vector3(0, 1, 0)]]) {
+			const p = makePiece(hull, new THREE.Box3().setFromPoints(hull), "wood", 160, () => {});
+			r.launch(p, new THREE.Vector3(), new THREE.Vector3());
+			for (let i = 0; i < 900 && !p.lying; i++) r.update(1 / 60);
+			expect(p.pos.y).toBeLessThan(0.05);
+		}
+		r.dispose();
+	});
+	test("a piece that leans on a wall falls when the wall goes", async () => {
+		await loadRagdollPhysics();
+		const wall = { minX: 0.5, maxX: 0.7, minZ: -2, maxZ: 2, minY: 0, maxY: 3 }, solids = [wall];
+		const r = new Wreckage(() => solids, stepShared), box = new THREE.Box3(new THREE.Vector3(-0.1, 0, -0.4), new THREE.Vector3(0.1, 1.9, 0.4));
+		const hull = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z));
+		const p = makePiece(hull, box, "wood", 160, () => {}), run = () => { for (let i = 0; i < 900 && !p.lying; i++) r.update(1 / 60); };
+		p.pos.x = 0.2; p.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.2);
+		r.launch(p, new THREE.Vector3(), new THREE.Vector3()); run();
+		expect(p.pos.y).toBeGreaterThan(0.7);
+		solids.length = 0; r.refresh(null);
+		r.lean(new THREE.Box3(new THREE.Vector3(0.5, 0, -2), new THREE.Vector3(0.7, 3, 2))); run();
+		expect(p.pos.y).toBeLessThan(0.3);
 		r.dispose();
 	});
 });

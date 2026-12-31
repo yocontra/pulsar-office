@@ -1,7 +1,7 @@
 import type * as Rapier from "@dimforge/rapier3d-compat";
 import * as THREE from "three";
 import type { AABB } from "../FloorLayout.ts";
-import { loadRapier } from "../RagdollPhysics.ts";
+import { hullShape, loadRapier } from "../RagdollPhysics.ts";
 
 /**
  * Large broken pieces: slabs of wall, table tops, ceiling tiles. They have thickness, fall and lie on each other, and stay.
@@ -284,7 +284,7 @@ export class Rubble {
 		const { R, world: w } = this;
 		if (!R || !w) return;
 		const h = b.piece.thick / 2, pts = new Float32Array(b.piece.outline.flatMap(([x, y]) => [x, y, h, x, y, -h]));
-		const shape = R.ColliderDesc.convexHull(pts) ?? R.ColliderDesc.cuboid(0.05, 0.05, h);
+		const shape = hullShape(R, pts);
 		b.body = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.quat)
 			.setLinvel(b.vel.x, b.vel.y, b.vel.z).setAngvel(b.spin).setAngularDamping(0.5).setLinearDamping(0.05));
 		w.createCollider(shape.setDensity(b.piece.density ?? 700).setFriction(0.75).setRestitution(0.06).setCollisionGroups(RUBBLE), b.body);

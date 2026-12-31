@@ -161,6 +161,15 @@ export function stepShared(clock: number): void {
 	if (!wd) return;
 	while (wd.time + STEP <= clock + 1e-6) { wd.advances++; stepWorld(wd); }
 }
+/** A hull around points (x, y, z, ...). The library cannot make one from points in a plane or a line, and it throws only later; then a box takes its place. */
+export function hullShape(R: typeof Rapier, points: Float32Array): Rapier.ColliderDesc {
+	const hull = R.ColliderDesc.convexHull(points), raw = hull?.shape.intoRaw() as { free(): void } | undefined;
+	if (hull && raw) { raw.free(); return hull; }
+	const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+	points.forEach((v, i) => { const k = i % 3; if (v < lo[k]!) lo[k] = v; if (v > hi[k]!) hi[k] = v; });
+	const half = (k: number) => Math.max(0.01, (hi[k]! - lo[k]!) / 2 || 0), mid = (k: number) => (points.length ? (hi[k]! + lo[k]!) / 2 : 0);
+	return R.ColliderDesc.cuboid(half(0), half(1), half(2)).setTranslation(mid(0), mid(1), mid(2));
+}
 /** Debris meets the floor, furniture, people and other debris. */
 export const DEBRIS = 0x0003_000f;
 /** Walls and furniture around moving debris. A door frame stands around the end of a wall, so its parts do not feel them. */

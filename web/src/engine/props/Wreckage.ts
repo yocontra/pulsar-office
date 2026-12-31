@@ -7,7 +7,7 @@ import type * as Rapier from "@dimforge/rapier3d-compat";
 import * as THREE from "three";
 import type { PropMaterial } from "../audio/synth.ts";
 import type { AABB } from "../FloorLayout.ts";
-import { DEBRIS, DEBRIS_FREE, DEBRIS_WALLS, loadRagdollPhysics, sharedWorld } from "../RagdollPhysics.ts";
+import { DEBRIS, DEBRIS_FREE, DEBRIS_WALLS, loadRagdollPhysics, sharedWorld, hullShape } from "../RagdollPhysics.ts";
 
 export interface Piece {
 	/** Moves the drawable: from the place where it stood to where it is now. */
@@ -80,7 +80,7 @@ export class Wreckage {
 		const flat = new Float32Array(p.hull.length * 3);
 		// A little smaller than the piece, so that pieces that stood side by side do not push each other apart.
 		p.hull.forEach((q, i) => { flat[i * 3] = shrink(q.x); flat[i * 3 + 1] = shrink(q.y); flat[i * 3 + 2] = shrink(q.z); });
-		const shape = R.ColliderDesc.convexHull(flat) ?? R.ColliderDesc.ball(0.05);
+		const shape = hullShape(R, flat);
 		w.createCollider(shape.setMass(p.mass).setFriction(0.75).setRestitution(0.05).setCollisionGroups(p.ghost ? DEBRIS_FREE : DEBRIS), p.body);
 		this.enclose(p);
 	}
@@ -105,6 +105,12 @@ export class Wreckage {
 		if (this.active.length && wd) for (const p of this.active) this.enclose(p);
 		if (!gone) return;
 		const box = gone.clone().expandByVector(P.set(0.25, 0, 0.25)); box.min.y = 0.1; box.max.y += 0.9;
+		for (const p of [...this.resting]) if (box.containsPoint(p.pos)) this.launch(p, new THREE.Vector3(0, -0.05, 0), new THREE.Vector3());
+	}
+
+	/** A wall broke: what leans on it or lies high beside it falls again. */
+	lean(wall: THREE.Box3): void {
+		const box = wall.clone().expandByVector(P.set(0.7, 0, 0.7)); box.min.y = 0.3;
 		for (const p of [...this.resting]) if (box.containsPoint(p.pos)) this.launch(p, new THREE.Vector3(0, -0.05, 0), new THREE.Vector3());
 	}
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 — 2026-12-30
+
+### Added
+- **Walls break**: the bat, the saw and the gun tear holes into every wall. Boards crack and splinter, studs show, and a section that nothing holds falls over. Walk, look and shoot through the holes, from room to room.
+- **Ceilings break**: tiles fall one by one or in groups, and ducts, pipes and beams show above them.
+- **Furniture breaks in stages**: desks, tables, chairs, sofas, cabinets, counters and machines dent, split and collapse. What stood on them falls.
+- Door frames fall when their wall is gone. Pictures, boards and signs fall with the wall behind them. Lift doors take dents.
+- Rubble stays on the floor. Blows and shots throw it around.
+- Light, sound and sight follow the damage: lamps shine through a hole, and voices come through it.
+- New sounds for breaking boards and falling walls.
+
+### Changed
+- Outer walls lose their finish and show concrete, but they stay shut.
+- The damage lasts when the floor plan changes. A reload repairs the office.
+
+### Fixed
+- A swing of the bat no longer stops the picture for a moment near large furniture.
+
 ## 0.4.0 — 2026-12-30
 
 ### Added
