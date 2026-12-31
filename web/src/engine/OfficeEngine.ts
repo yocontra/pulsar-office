@@ -845,6 +845,7 @@ export class OfficeEngine {
 		if (this.dressing) this.props?.drive(this.dressing);
 		this.wrecks?.dispose();
 		this.wrecks = new Wrecks(this.arch.group, this.dressing.group, this.workstations, this.breakables, this.props, this.smashed, this.weapons.debrisFx);
+		this.wrecks.crumbs = this.rubble;
 		this.heavies = new Heavies({
 			arch: this.arch.group, dressing: this.dressing.group, ceiling: this.dressing.ceiling, work: this.workstations, layout, wrecks: this.wrecks, breakables: this.breakables, props: this.props, ledger: this.ledger, fx: this.weapons.debrisFx,
 			crumbs: this.rubble, onSolids: () => { if (this.solids) this.rubble.setSolids(this.solids.boxes); },

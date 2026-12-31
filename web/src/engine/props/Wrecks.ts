@@ -9,6 +9,7 @@ import type { WorkstationSystem } from "../Workstation.ts";
 import { type Breakable, type Breakables, falls } from "./Breakables.ts";
 import { Batch, cracks, type DecalKind, mat } from "./PropKit.ts";
 import type { HeavyWeapon } from "./HeavyRules.ts";
+import type { Rubble } from "./Rubble.ts";
 import type { PropPhysics } from "./PropPhysics.ts";
 import { seeded } from "./PropPlan.ts";
 
@@ -229,6 +230,8 @@ export class Wrecks {
 	/** Furniture that breaks in stages (Heavies.ts), and the ceiling (Ceilings.ts). They get each blow that no fixture took. */
 	readonly heavy: Array<{ hit(h: SurfaceHit, dir: THREE.Vector3, weapon: HeavyWeapon): boolean }> = [];
 	private heavyHit(h: SurfaceHit, dir: XYZ, weapon: HeavyWeapon): void { const d = new THREE.Vector3(dir.x, dir.y, dir.z).normalize(); for (const s of this.heavy) if (s.hit(h, d, weapon)) return; }
+	/** Small debris without a body (Rubble.ts). */
+	crumbs: Pick<Rubble, "scatter"> | null = null;
 	/** A mesh that hits can find, at the place where it is now. */
 	addTarget(mesh: THREE.Mesh): void { const t = this.targets.find((q) => q.mesh === mesh), box = this.boundsOf(mesh); if (t) t.box = box; else this.targets.push({ mesh, box }); }
 	removeTarget(mesh: THREE.Mesh): void { const i = this.targets.findIndex((q) => q.mesh === mesh); if (i >= 0) this.targets.splice(i, 1); }
@@ -423,7 +426,8 @@ export class Wrecks {
 		if (quiet) return;
 		// The pieces go in first and come out again, mostly to the front.
 		const at = new THREE.Vector3().setFromMatrixPosition(tube.matrixWorld), out = new THREE.Vector3(0, 0, 1).transformDirection(tube.matrixWorld);
-		this.props.chips(at, out, [0x93a39d, 0x2a312f, 0xb9c6c2, 0x1b211f], 26, 0.62, 1.1);
+		if (this.crumbs) this.crumbs.scatter(at, out, [0x93a39d, 0x2a312f, 0xb9c6c2, 0x1b211f], 30, 1.5, 0.2);
+		else this.props.chips(at, out, [0x93a39d, 0x2a312f, 0xb9c6c2, 0x1b211f], 26, 0.62, 1.1);
 		this.fx.dust(at, out, 0xcfd6d2, true);
 		this.sound(at, 6, "glass");
 		void box; void dir;
