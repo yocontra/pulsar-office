@@ -84,6 +84,9 @@ function readStoredMuted(): boolean {
 
 export class SpatialAudio {
 	private nextWhoosh = 0;
+	/** Knocks of falling things that were heard just now. */
+	private knocks = 0;
+	private knockAt = 0;
 	private readonly hurtAt = new Map<string, number>();
 	private ctx: BaseAudioContext | null = null;
 	private busSum: GainNode | null = null;
@@ -836,6 +839,12 @@ export class SpatialAudio {
 	/** A prop hits something. `speed` in m/s. */
 	playImpact(pos: Vec3, speed: number, material: PropMaterial): void {
 		if (speed < 0.25) return;
+		// When much falls at once, single knocks melt into noise. After the first few only some are heard, and hard ones first.
+		const now = performance.now();
+		this.knocks = Math.max(0, this.knocks - (now - this.knockAt) / 75);
+		this.knockAt = now;
+		if (this.knocks > (speed > 3 ? 8 : 5)) return;
+		this.knocks++;
 		const v = Math.min(1.5, speed / 4), level = IMPACT_LEVEL[material];
 		this.playBuffer(`impact:${material}:${this.variant(material, IMPACT_VARIANTS)}`, pos, {
 			gain: 0.4 * level * v ** 1.2, ref: 1.6, max: 26, priority: 3, rate: 0.93 + Math.random() * 0.14, lowpassHz: 1800 + 3400 * speed,

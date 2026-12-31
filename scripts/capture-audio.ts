@@ -83,6 +83,29 @@ const SCENES: Record<string, Scene> = {
 			}
 			await debug("equipWeapon", null);
 		} },
+	"wall-falls": { shows: "bat 3 charged blows on a wall, then a whole section and a desk come down", needs: /playWallBreak=/,
+		prepare: async () => {
+			await page.evaluate(() => {
+				const w = window as any, e = w.__ENGINE, walls = e.walls.damage.walls.filter((q: any) => !q.alongX && q.y0 === 0 && q.length > 3 && !q.backed[5] && Math.abs(q.mid) < 3), at = walls[1];
+				w.__WALL = at.index;
+				const side = -Math.sign(at.mid);
+				e.player.teleport(at.mid + side * 1.1, at.u0 + at.length / 2, side < 0 ? -Math.PI / 2 : Math.PI / 2, -0.2);
+				w.__PULSAR_OFFICE_DEBUG__.equipWeapon("bat");
+			});
+			await sleep(700);
+		},
+		play: async () => {
+			for (let i = 0; i < 3; i++) { await click(600); await sleep(900); }
+			await page.evaluate(async () => {
+				const w = window as any, e = w.__ENGINE, at = e.walls.damage.walls[w.__WALL], d = e.camera.position.clone().set(Math.sign(at.mid), 0, 0);
+				for (let u = 0.2; u < at.length; u += 0.45) {
+					e.walls.strike({ wall: at, u, v: 0.3, point: { x: at.mid, y: 0.3, z: at.u0 + u }, normal: { x: -d.x, y: 0, z: 0 }, dist: 1, concrete: false }, d, "heavy");
+					await new Promise((r) => setTimeout(r, 40));
+				}
+			});
+			await sleep(3500);
+			await debug("equipWeapon", null);
+		} },
 };
 if (process.argv.includes("--list")) { for (const [n, s] of Object.entries(SCENES)) console.log(`${n.padEnd(16)} ${s.shows}`); process.exit(0); }
 const only = arg("only").split(",").filter(Boolean);

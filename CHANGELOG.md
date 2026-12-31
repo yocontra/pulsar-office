@@ -16,7 +16,7 @@
 - The damage lasts when the floor plan changes. A reload repairs the office.
 
 ### Fixed
-- A swing of the bat no longer stops the picture for a moment near large furniture.
+- A swing of the bat near large furniture costs far less time.
 
 ## 0.4.0 — 2026-12-30
 

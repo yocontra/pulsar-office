@@ -499,6 +499,7 @@ export class OfficeEngine {
 		for (let rIdx = startRoomIdx; rIdx < layout.conferenceRooms.length; rIdx++) {
 			const lead = assignedByRoom.get(rIdx);
 			this.arch?.updateConferenceLaptops(laptopMap.get(rIdx) ?? [], rIdx);
+			this.heavies?.hideLaptops();
 			if (lead) {
 				const subs = lead.subagents?.length
 					? lead.subagents
@@ -851,6 +852,7 @@ export class OfficeEngine {
 			crumbs: this.rubble, onSolids: () => { if (this.solids) this.rubble.setSolids(this.solids.boxes); },
 			people: () => this.characters?.getAllPositions() ?? [],
 			onSeatGone: (key) => this.characters?.loseSeat(key),
+			onTableGone: (box) => this.characters?.loseTable(box),
 			startle: (x, z) => this.characters?.startle(false, x, z),
 		});
 		this.scene.add(this.heavies.group);
@@ -867,6 +869,8 @@ export class OfficeEngine {
 			this.characters.restoreSnapshots(prevSnapshots, layout);
 		}
 		for (const key of this.heavies.seatsGone) this.characters.loseSeat(key, true);
+		for (const box of this.heavies.tablesGone) this.characters.loseTable(box);
+		this.heavies.hideLaptops();
 
 		// Populate initial subagent laptop huddle if any agent has active subagents
 		this.refreshSubagentHuddles(layout, agents, !this.hasLoadedWorld);
@@ -1177,6 +1181,7 @@ export class OfficeEngine {
 				})),
 				0,
 			);
+			this.heavies?.hideLaptops();
 			this.characters?.moveToConferenceSeats(meeting.participantIds, this.layout, true);
 			this.characters?.setMeetingSpeaker(
 				meeting.speakingAgentId,

@@ -54,6 +54,7 @@ export interface HeavyWorld {
 	people(): Array<{ x: number; z: number; locomotion: string }>;
 	/** A desk or its chair is gone: whoever works there gets up. */
 	onSeatGone(deskKey: string): void;
+	onTableGone(box: { minX: number; maxX: number; minZ: number; maxZ: number }): void;
 	startle(x: number, z: number): void;
 }
 
@@ -624,7 +625,7 @@ export class Heavies {
 		}
 		props.freeSupport(new THREE.Box3(new THREE.Vector3(c.box.min.x, c.box.min.y, c.box.min.z), new THREE.Vector3(c.box.max.x, c.kind === "desk" ? 1.36 : top, c.box.max.z)));
 		if (c.key.startsWith("boss-desk")) { const f = arch.getObjectByName("BossDeskFolders"); if (f) f.visible = false; }
-		if (/^conference-table/.test(c.key)) arch.traverse((o) => { if (o.name.startsWith("ConferenceLaptops")) for (const q of o.children) { q.getWorldPosition(mid); if (zone.containsPoint(mid)) q.visible = false; } });
+		if (c.key.startsWith("conference-table")) this.hideLaptops();
 		// Rings, cables and labels that lay on it.
 		const skin = zone.clone(); skin.min.y = top - 0.03;
 		this.erase(skin);
@@ -666,9 +667,20 @@ export class Heavies {
 		});
 	}
 
+	/** No laptop stands on a table that is gone. People who join a meeting later bring none either. */
+	hideLaptops(): void {
+		const p = new THREE.Vector3(), gone = this.tablesGone;
+		if (!gone.length) return;
+		this.w.arch.traverse((o) => {
+			if (!o.name.startsWith("ConferenceLaptops")) return;
+			for (const q of o.children) { q.getWorldPosition(p); if (gone.some((b) => p.x > b.minX - 0.1 && p.x < b.maxX + 0.1 && p.z > b.minZ - 0.1 && p.z < b.maxZ + 0.1)) q.visible = false; }
+		});
+	}
+
 	/** The way is free, and whoever worked there knows it. */
 	private gone(c: Cell): void {
 		if (c.kind === "desk" || c.kind === "chair") for (const k of c.desks) this.w.onSeatGone(k);
+		if (c.key.startsWith("conference-table")) this.w.onTableGone(this.boxOf(c));
 		if (c.kind !== "frame" && !c.asm.chair) this.clearWay(c);
 	}
 	private clearWay(c: Cell): void {
@@ -717,6 +729,7 @@ export class Heavies {
 		if (!a || !a.cells.some((c) => this.w.ledger.stage(c.key) === 3)) return [b];
 		return a.cells.filter((c) => this.w.ledger.stage(c.key) < 3).map((c) => (c.solid ??= this.boxOf(c)));
 	}
+	get tablesGone(): AABB[] { return this.things.flatMap((a) => a.cells.filter((c) => c.key.startsWith("conference-table") && this.w.ledger.stage(c.key) === 3).map((c) => this.boxOf(c))); }
 	get seatsGone(): string[] { return this.things.flatMap((a) => a.cells.filter((c) => (c.kind === "desk" || c.kind === "chair") && this.w.ledger.stage(c.key) === 3).flatMap((c) => c.desks)); }
 
 	// ------------------------------------------------------------------------------------------------ lift

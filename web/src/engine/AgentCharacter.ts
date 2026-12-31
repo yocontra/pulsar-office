@@ -291,6 +291,8 @@ export interface AgentCharacterSystem {
 	startle(dark: boolean, x: number, z: number): void;
 	/** The desk or the chair of this place is a wreck: who works there stands beside it from now on. */
 	loseSeat(deskKey: string, atOnce?: boolean): void;
+	/** A meeting table is a wreck. Who sits at it has nothing to type on. */
+	loseTable(box: { minX: number; maxX: number; minZ: number; maxZ: number }): void;
 	syncSubagentHuddles(
 		assignments: Array<{ roomIndex: number; lead: OfficeAgent }>,
 		layout: FloorLayout,
@@ -1300,6 +1302,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 	};
 
 	const lostSeats = new Set<string>();
+	const lostTables: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+	const tableGone = (x: number, z: number) => lostTables.some((b) => x > b.minX - 1 && x < b.maxX + 1 && z > b.minZ - 1 && z < b.maxZ + 1);
 	const onChair = (actor: AgentActor) => actor.locomotion === "seated" && (actor.combatState === "none" || actor.combatState === "flinch");
 	const getChairPoses: AgentCharacterSystem["getChairPoses"] = () => {
 		const map = new Map<string, { x: number; z: number; yaw: number }>();
@@ -2835,7 +2839,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 										? "SeatedAlertWave"
 										: isSpeakingNow
 											? "SeatedTalking"
-											: isListeningToPlayer || isListeningInMeeting
+											: isListeningToPlayer || isListeningInMeeting || (isInMeeting && lostTables.length > 0 && tableGone(actor.root.position.x, actor.root.position.z))
 												? "SeatedIdle"
 												: (isBusy && actor.hurt < 0.3) || isInMeeting
 													? "SeatedTyping"
@@ -3217,17 +3221,21 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			stepTag(sub, dt, subDist);
 			const subTalkAmp = sub.id === huddleSpeakerId ? Math.max(getSpeakingAmp(sub.id), 0.35) : getSpeakingAmp(sub.id);
 			if (sub.mixer) {
-				if (motion && !sub.captured) {
+				const idle = lostTables.length > 0 && tableGone(sub.root.position.x, sub.root.position.z);
+				if ((motion && !sub.captured) || (motion && idle !== sub.idle)) {
 					sub.captured = true;
+					sub.idle = idle;
 					const clips = motionFor(sub.modelSlot, motion)?.clips;
-					const clip = clips?.SeatedTyping ?? clips?.SeatedIdle;
+					const clip = (idle ? clips?.SeatedIdle : null) ?? clips?.SeatedTyping ?? clips?.SeatedIdle;
 					if (clip) {
-						sub.mixer.stopAllAction();
+						if (!sub.action) sub.mixer.stopAllAction();
 						const action = sub.mixer.clipAction(clip);
 						// Nobody at the table moves in step with a neighbour.
 						action.time = (sub.phase / (Math.PI * 2) % 1) * clip.duration;
 						action.timeScale = 0.92 + (sub.modelSlot % 5) * 0.03;
 						action.play();
+						if (sub.action && sub.action !== action) action.crossFadeFrom(sub.action, 0.45, false);
+						sub.action = action;
 					}
 				}
 				sub.modelRoot.position.set(0, 0, 0);
@@ -3236,7 +3244,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				sub.body?.save();
 				if (sub.face || sub.body) sub.root.updateMatrixWorld(true);
 				if (sub.body && subDist < 14) {
-					Object.assign(subInput, { dt, breath: Math.sin(elapsed * 1.5 + sub.phase), keyTop: LAPTOP_TIP_Y });
+					Object.assign(subInput, { dt, breath: Math.sin(elapsed * 1.5 + sub.phase), keyTop: LAPTOP_TIP_Y, typing: !sub.idle });
 					sub.body.begin(subInput, sub.root, sub.modelRoot);
 				}
 			} else if (sub.bones.size > 0) {
@@ -3320,6 +3328,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			// Soft spatialized laptop typing clicks when player is inside/near the conference room
 			if (
 				subDist < 9.5 &&
+				!sub.idle &&
 				sub.id !== huddleSpeakerId &&
 				elapsed - sub.lastKeystrokeAt > 0.18 + Math.random() * 0.28
 			) {
@@ -3480,6 +3489,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		modelSlot: number;
 		/** The captured seated clip is in use (or was not available for this model). */
 		captured: boolean;
+		/** The table is gone. */
+		idle: boolean;
+		action: THREE.AnimationAction | null;
 		body: BodyRig | null;
 		face: FaceRig | null;
 		disposables: Array<{ dispose: () => void }>;
@@ -3723,6 +3735,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					mixer: subMixer,
 					modelSlot,
 					captured: false,
+					idle: false,
+					action: null,
 					body: subBody,
 					face: subFace,
 					disposables: subDisposables,
@@ -3778,6 +3792,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		setMeetingSpeaker,
 		startle,
 		loseSeat,
+		loseTable: (box) => { lostTables.push(box); },
 		syncSubagentHuddles,
 		getHuddleTeams: () => {
 			const byRoom = new Map<number, {
