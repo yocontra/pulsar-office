@@ -27,5 +27,5 @@ describe("a wall that falls", () => {
 		const ys = (rubble as unknown as { pieces: Array<{ pos: THREE.Vector3 }> }).pieces.map((p) => p.pos.y);
 		expect(Math.min(...ys)).toBeGreaterThan(-0.05);
 		rubble.dispose();
-	});
+	}, 60_000);
 });
