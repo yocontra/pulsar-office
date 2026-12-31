@@ -1,10 +1,10 @@
 /**
  * Rebuilds the floor many times and counts what stays on the GPU. Every count must stop growing.
- *   bun scripts/leak-check.ts [--web dist/web] [--rounds 6]
+ *   bun scripts/leak-check.ts [--web dist/web] [--rounds 6] [--broken]
  */
 import { resolve } from "node:path";
 import { GPU_ARGS, chromium, gpuLock, openOffice, serveWeb } from "./lib-harness.ts";
-import { arg, attachEngine, withInit } from "./lib-evidence.ts";
+import { arg, attachEngine, breakWalls, withInit } from "./lib-evidence.ts";
 const server = serveWeb(resolve(arg("web", "dist/web")));
 await gpuLock();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
@@ -12,6 +12,7 @@ const errors: string[] = [], rows: number[][] = [];
 try {
 	const page = await openOffice(withInit(browser), `http://127.0.0.1:${server.port}`, 640, 360, 1, errors);
 	await attachEngine(page);
+	if (process.argv.includes("--broken")) console.log("openings", await breakWalls(page));
 	const rounds = Number(arg("rounds", "6"));
 	for (let i = 0; i < rounds; i++) {
 		rows.push(await page.evaluate(() => {
@@ -24,7 +25,7 @@ try {
 				for (const [dx, dz] of [[1, 0.1], [-1, 0.1], [0.1, 1], [0.1, -1]]) { w.__PULSAR_OFFICE_DEBUG__.setCamera([x, 1.7, z], [x + dx!, 1.5, z + dz!]); w.__H.pump(1); }
 			}
 			const m = E.renderer.info;
-			return [m.memory.geometries, m.memory.textures, m.programs.length];
+			return [m.memory.geometries, m.memory.textures, m.programs.length, -E.walls.damage.openings().length];
 		}));
 		console.log(`rebuild ${i + 1}: geometries ${rows[i]![0]}, textures ${rows[i]![1]}, programs ${rows[i]![2]}`);
 	}

@@ -2,10 +2,11 @@
 /**
  * Does room culling hide anything that the player can see? Every room, two places, eight directions: the same frozen
  * frame is drawn with and without culling, and the two pictures must match.
- *   bun scripts/cull-check.ts [--web dist/web] [--out <dir for the failed pairs>]
+ *   bun scripts/cull-check.ts [--web dist/web] [--out <dir for the failed pairs>] [--broken]
  */
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { attachEngine, breakWalls, withInit } from "./lib-evidence.ts";
 import { chromium, GPU_ARGS, gpuLock, openOffice, serveWeb, settleLight } from "./lib-harness.ts";
 
 const arg = (n: string, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? (process.argv[i + 1] ?? "") : d; };
@@ -17,7 +18,8 @@ await gpuLock();
 const browser = await chromium.launch({ headless: true, args: GPU_ARGS });
 let bad = 0, n = 0;
 try {
-	const page = await openOffice(browser, `http://127.0.0.1:${side.port}`, W, H, 1, errors);
+	const page = await openOffice(withInit(browser), `http://127.0.0.1:${side.port}`, W, H, 1, errors);
+	if (process.argv.includes("--broken")) { await attachEngine(page); console.log("openings", await breakWalls(page)); }
 	await settleLight(page); // the light meter changes the exposure once when it is ready
 	const spots: Array<{ id: string; x: number; z: number }> = await page.evaluate(() => {
 		const l = (window as any).__PULSAR_OFFICE_DEBUG__.getLayout();

@@ -89,3 +89,19 @@ export async function run(cmd: string[]): Promise<string> {
 	if ((await p.exited) !== 0) throw new Error(`${cmd[0]} failed: ${err.slice(-600)}`);
 	return err;
 }
+
+/** Breaks a wide hole into every `every`-th wall and lets the pieces settle. Needs attachEngine. Returns the number of openings between rooms. */
+export async function breakWalls(page: { evaluate: (f: (every: number) => Promise<number>, every: number) => Promise<number> }, every = 2): Promise<number> {
+	return page.evaluate(async (every: number) => {
+		const e = (window as any).__ENGINE, walls = e.walls.damage.walls, dir = e.camera.position.clone();
+		for (const w of [...walls].filter((q: any, i: number) => q.y0 === 0 && i % every === 0)) {
+			dir.set(w.alongX ? 0 : 1, 0, w.alongX ? 1 : 0);
+			for (const v of [0.4, 1.2]) for (const f of [0.35, 0.5, 0.65]) {
+				const u = w.length * f, point = w.alongX ? { x: w.u0 + u, y: v, z: w.mid } : { x: w.mid, y: v, z: w.u0 + u };
+				e.walls.strike({ wall: walls[w.index], u, v, point, normal: { x: -dir.x, y: 0, z: -dir.z }, dist: 1, concrete: false }, dir, "heavy");
+			}
+		}
+		for (let i = 0; i < 12; i++) await (window as any).__H.pump(60);
+		return e.walls.damage.openings().length;
+	}, every);
+}
