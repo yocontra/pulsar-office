@@ -6,6 +6,7 @@ import type { WeaponKind } from "../../../src/shared/firing.ts";
 import type { OfficeAssets } from "./AssetLoader.ts";
 import { CHARACTER_CLIPS, type CharacterClipName } from "./characterClips.generated.ts";
 import {
+	bossStandSlotAt,
 	buildAgentWalkPath,
 	resolvePlayerCollision,
 	type DeskSlot,
@@ -13,6 +14,12 @@ import {
 	type Vec3,
 } from "./FloorLayout.ts";
 import { BodyRig, withSteadyFingers, type BodyInput } from "./characters/BodyRig.ts";
+import {
+	AGENT_RADIUS,
+	resolveAgentOverlaps,
+	steerAroundAgents,
+	type CrowdAgent,
+} from "./characters/CrowdAvoidance.ts";
 import { growStrands, strandMap } from "./characters/HairStrands.ts";
 import { buildMotions, loadMotion, type MotionLibrary, type MotionName, type Pace } from "./characters/MotionClips.ts";
 import { FaceRig } from "./characters/FaceRig.ts";
@@ -55,6 +62,7 @@ export interface ActorSnapshot {
 	coffeeTableIndex: number;
 	coffeeFacingYaw: number;
 	folderSlotIndex: number;
+	bossStandSlotIndex?: number;
 	carryFolder: boolean;
 	conferenceTargetYaw: number;
 	conferenceSlotIndex: number;
@@ -125,6 +133,7 @@ interface AgentActor {
 	pathIdx: number;
 	stridePhase: number;
 	folderSlotIndex: number;
+	bossStandSlotIndex: number;
 	coffeeSlotIndex: number;
 	coffeeTableIndex: number;
 	coffeeFacingYaw: number;
@@ -176,6 +185,8 @@ interface AgentActor {
 	startleFor: number;
 	/** Real ground speed in m/s: ramps up, slows for corners, brakes before the goal. */
 	groundSpeed: number;
+	velX: number;
+	velZ: number;
 	breathPhase: number;
 	lookYawVel: number;
 	lookPitchVel: number;
@@ -1099,6 +1110,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			pathIdx: 0,
 			stridePhase: 0,
 			folderSlotIndex: 0,
+			bossStandSlotIndex: -1,
 			coffeeSlotIndex: -1,
 			coffeeTableIndex: -1,
 			coffeeFacingYaw: 0,
@@ -1141,6 +1153,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			startleIn: 0,
 			startleFor: 0,
 			groundSpeed: 0,
+			velX: 0,
+			velZ: 0,
 			breathPhase: (seededHash(agent.id) % 628) / 100,
 			lookYawVel: 0,
 			lookPitchVel: 0,
@@ -1665,6 +1679,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.carryFolder = carry;
 		actor.folderMesh.visible = carry;
 		actor.mugMesh.visible = false;
+		actor.bossStandSlotIndex = -1;
 		actor.coffeeSlotIndex = -1;
 		actor.coffeeTableIndex = -1;
 		actor.meetingYaw = undefined;
@@ -1686,6 +1701,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.carryFolder = false;
 		actor.folderMesh.visible = false;
 		actor.mugMesh.visible = false;
+		actor.bossStandSlotIndex = -1;
 		actor.coffeeSlotIndex = -1;
 		actor.coffeeTableIndex = -1;
 		actor.meetingYaw = undefined;
@@ -1768,19 +1784,44 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			coffeeTableIndex: a.coffeeTableIndex,
 			coffeeFacingYaw: a.coffeeFacingYaw,
 			folderSlotIndex: a.folderSlotIndex,
+			bossStandSlotIndex: a.bossStandSlotIndex,
 			carryFolder: a.carryFolder,
 			conferenceTargetYaw: a.conferenceTargetYaw,
 			conferenceSlotIndex: a.conferenceSlotIndex,
 			conferenceRoomIndex: a.conferenceRoomIndex,
 		}));
 
+	const pickFreeBossStandSlot = (
+		excludeAgentId: string,
+		preferred?: number,
+		reserved?: Set<number>,
+	): number => {
+		const used = new Set<number>(reserved);
+		for (const other of actors.values()) {
+			if (other.agentId === excludeAgentId || other.locomotion === "dying") continue;
+			if (
+				(other.locomotion === "walking-to-boss" || other.locomotion === "at-boss-desk") &&
+				other.bossStandSlotIndex >= 0
+			) {
+				used.add(other.bossStandSlotIndex);
+			}
+		}
+		if (preferred !== undefined && preferred >= 0 && !used.has(preferred)) return preferred;
+		let i = 0;
+		while (used.has(i)) i++;
+		return i;
+	};
+
 	const restoreSnapshots: AgentCharacterSystem["restoreSnapshots"] = (snapshots, layout) => {
 		const usedConfSeats = new Set<string>();
+		const usedBossSlots = new Set<number>();
+		const usedCoffeeSlots = new Set<number>();
 		for (const snap of snapshots) {
 			const actor = actors.get(snap.agentId);
 			if (!actor) continue;
 			actor.spawnAnim = 1;
 			actor.folderSlotIndex = snap.folderSlotIndex;
+			actor.bossStandSlotIndex = -1;
 			actor.coffeeSlotIndex = snap.coffeeSlotIndex;
 			actor.coffeeTableIndex = snap.coffeeTableIndex;
 			actor.coffeeFacingYaw = snap.coffeeFacingYaw;
@@ -1799,16 +1840,36 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				continue;
 			}
 			if (snap.locomotion === "at-boss-desk") {
-				actor.root.position.set(layout.bossOffice.dropStandPos.x, 0, layout.bossOffice.dropStandPos.z);
-				actor.currentYaw = Math.PI / 2;
-				actor.root.rotation.y = actor.currentYaw;
+				const slotIdx = pickFreeBossStandSlot(
+					actor.agentId,
+					snap.bossStandSlotIndex !== undefined && snap.bossStandSlotIndex >= 0
+						? snap.bossStandSlotIndex
+						: snap.folderSlotIndex,
+					usedBossSlots,
+				);
+				usedBossSlots.add(slotIdx);
+				actor.bossStandSlotIndex = slotIdx;
+				const slot = bossStandSlotAt(layout.bossOffice, slotIdx);
+				actor.root.position.set(slot.pos.x, 0, slot.pos.z);
+				actor.currentYaw = slot.facingYaw;
+				actor.root.rotation.y = slot.facingYaw;
 				actor.folderMesh.visible = false;
 				actor.mugMesh.visible = false;
 				continue;
 			}
 			if (snap.locomotion === "coffee-social") {
-				const slot = layout.coffeeRoom.socialSlots[Math.max(0, snap.coffeeSlotIndex) % layout.coffeeRoom.socialSlots.length];
+				const slotCount = layout.coffeeRoom.socialSlots.length;
+				let sIdx = Math.max(0, snap.coffeeSlotIndex) % slotCount;
+				if (usedCoffeeSlots.has(sIdx)) {
+					const free = layout.coffeeRoom.socialSlots.findIndex((_, i) => !usedCoffeeSlots.has(i));
+					if (free >= 0) sIdx = free;
+				}
+				usedCoffeeSlots.add(sIdx);
+				actor.coffeeSlotIndex = sIdx;
+				const slot = layout.coffeeRoom.socialSlots[sIdx];
 				if (slot) {
+					actor.coffeeTableIndex = slot.tableIndex;
+					actor.coffeeFacingYaw = slot.facingYaw;
 					actor.root.position.set(slot.pos.x, 0, slot.pos.z);
 					actor.currentYaw = slot.facingYaw;
 					actor.root.rotation.y = slot.facingYaw;
@@ -1858,13 +1919,36 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			actor.currentYaw = snap.yaw;
 			actor.root.rotation.y = snap.yaw;
 			if (snap.locomotion === "walking-to-boss") {
-				actor.path = buildAgentWalkPath(layout, safe, layout.bossOffice.dropStandPos);
+				const slotIdx = pickFreeBossStandSlot(
+					actor.agentId,
+					snap.bossStandSlotIndex !== undefined && snap.bossStandSlotIndex >= 0
+						? snap.bossStandSlotIndex
+						: snap.folderSlotIndex,
+					usedBossSlots,
+				);
+				usedBossSlots.add(slotIdx);
+				actor.bossStandSlotIndex = slotIdx;
+				actor.path = buildAgentWalkPath(
+					layout,
+					safe,
+					bossStandSlotAt(layout.bossOffice, slotIdx).pos,
+				);
 				actor.pathIdx = 1;
 				actor.folderMesh.visible = true;
 				actor.mugMesh.visible = false;
 			} else if (snap.locomotion === "walking-to-coffee") {
-				const slot = layout.coffeeRoom.socialSlots[Math.max(0, snap.coffeeSlotIndex) % layout.coffeeRoom.socialSlots.length];
+				const slotCount = layout.coffeeRoom.socialSlots.length;
+				let sIdx = Math.max(0, snap.coffeeSlotIndex) % slotCount;
+				if (usedCoffeeSlots.has(sIdx)) {
+					const free = layout.coffeeRoom.socialSlots.findIndex((_, i) => !usedCoffeeSlots.has(i));
+					if (free >= 0) sIdx = free;
+				}
+				usedCoffeeSlots.add(sIdx);
+				actor.coffeeSlotIndex = sIdx;
+				const slot = layout.coffeeRoom.socialSlots[sIdx];
 				if (slot) {
+					actor.coffeeTableIndex = slot.tableIndex;
+					actor.coffeeFacingYaw = slot.facingYaw;
 					actor.path = buildAgentWalkPath(layout, safe, slot.pos);
 					actor.pathIdx = 1;
 				}
@@ -1902,10 +1986,11 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			actor.locomotion === "leaving-to-elevator"
 		) return;
 		actor.folderSlotIndex = slotIndex;
+		actor.bossStandSlotIndex = pickFreeBossStandSlot(agentId, slotIndex);
 		actor.path = buildAgentWalkPath(
 			layout,
 			{ x: actor.root.position.x, y: 0, z: actor.root.position.z },
-			layout.bossOffice.dropStandPos,
+			bossStandSlotAt(layout.bossOffice, actor.bossStandSlotIndex).pos,
 		);
 		actor.pathIdx = 1;
 		actor.locomotion = "walking-to-boss";
@@ -1923,11 +2008,14 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		if (
 			actor.locomotion === "walking-to-coffee" ||
 			actor.locomotion === "coffee-social" ||
+			actor.locomotion === "walking-to-boss" ||
+			actor.locomotion === "sprinting-back" ||
 			actor.locomotion === "walking-to-conference" ||
 			actor.locomotion === "in-meeting" ||
 			actor.locomotion === "walking-to-huddle" ||
 			actor.locomotion === "subagent-huddle" ||
-			actor.locomotion === "leaving-to-elevator"
+			actor.locomotion === "leaving-to-elevator" ||
+			actor.locomotion === "dying"
 		) return;
 		const slot = layout.coffeeRoom.socialSlots[slotIndex % layout.coffeeRoom.socialSlots.length];
 		if (!slot) return;
@@ -1944,16 +2032,24 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		actor.carryFolder = false;
 		actor.folderMesh.visible = false;
 		actor.mugMesh.visible = true;
+		actor.bossStandSlotIndex = -1;
 		actor.sitSlide = 0;
 	};
 
 	const snapToBossWalkMidway: AgentCharacterSystem["snapToBossWalkMidway"] = (agentId, layout, frac, mode) => {
 		const actor = actors.get(agentId);
 		if (!actor) return;
+		const slotIdx =
+			mode === "walking-to-boss"
+				? pickFreeBossStandSlot(agentId, actor.folderSlotIndex)
+				: Math.max(0, actor.bossStandSlotIndex);
+		if (mode === "walking-to-boss") actor.bossStandSlotIndex = slotIdx;
+		else actor.bossStandSlotIndex = -1;
+		const bossPos = bossStandSlotAt(layout.bossOffice, slotIdx).pos;
 		const path =
 			mode === "walking-to-boss"
-				? buildAgentWalkPath(layout, actor.slot.standPos, layout.bossOffice.dropStandPos)
-				: buildAgentWalkPath(layout, layout.bossOffice.dropStandPos, actor.slot.standPos);
+				? buildAgentWalkPath(layout, actor.slot.standPos, bossPos)
+				: buildAgentWalkPath(layout, bossPos, actor.slot.standPos);
 		const clamped = Math.max(0.05, Math.min(0.95, frac));
 		const segF = clamped * (path.length - 1);
 		const i = Math.min(path.length - 2, Math.floor(segF));
@@ -1980,8 +2076,10 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		const actor = actors.get(agentId);
 		if (!actor) return;
 		actor.folderSlotIndex = slotIndex;
-		actor.root.position.set(layout.bossOffice.dropStandPos.x, 0, layout.bossOffice.dropStandPos.z);
-		actor.currentYaw = Math.PI / 2; // Facing east toward Boss's walnut desk
+		actor.bossStandSlotIndex = pickFreeBossStandSlot(agentId, slotIndex);
+		const slot = bossStandSlotAt(layout.bossOffice, actor.bossStandSlotIndex);
+		actor.root.position.set(slot.pos.x, 0, slot.pos.z);
+		actor.currentYaw = slot.facingYaw;
 		actor.root.rotation.y = actor.currentYaw;
 		actor.locomotion = "at-boss-desk";
 		actor.carryFolder = false;
@@ -2270,6 +2368,36 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 		let lodCount = 0;
 		stepDust(dt);
 
+		const isMovingLocomotion = (loc: ActorLocomotion) =>
+			loc === "walking-to-boss" ||
+			loc === "walking-to-coffee" ||
+			loc === "sprinting-back" ||
+			loc === "walking-to-conference" ||
+			loc === "walking-to-huddle" ||
+			loc === "leaving-to-elevator";
+		const crowdWeightOf = (a: AgentActor): number => {
+			if (isMovingLocomotion(a.locomotion)) return 1.0;
+			if (
+				a.locomotion === "at-boss-desk" ||
+				a.locomotion === "coffee-social" ||
+				(a.locomotion === "seated" && lostSeats.has(a.deskKey))
+			)
+				return 0.35;
+			return 0;
+		};
+		const crowdSnapshot: CrowdAgent[] = [];
+		for (const a of actors.values()) {
+			if (a.locomotion === "dying" || a.combatState === "ko") continue;
+			crowdSnapshot.push({
+				id: a.agentId,
+				x: a.root.position.x,
+				z: a.root.position.z,
+				vx: a.velX,
+				vz: a.velZ,
+				weight: crowdWeightOf(a),
+			});
+		}
+
 		for (const p of chairKicks) onChairKick?.(p);
 		chairKicks.length = 0;
 		// A chair that no ragdoll moves rolls on by itself.
@@ -2503,6 +2631,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			if (isMovingState) {
 				if (actor.elevatorWaitTimer > 0) {
 					actor.elevatorWaitTimer = Math.max(0, actor.elevatorWaitTimer - dt);
+					actor.velX = 0;
+					actor.velZ = 0;
 				} else {
 				const sprinting = actor.hurt < 0.3 && (
 					actor.locomotion === "sprinting-back" ||
@@ -2510,12 +2640,26 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					actor.locomotion === "walking-to-huddle");
 				const cruise: number = sprinting ? Math.min(SPRINT_SPEED, actor.pace.run * 1.2) : Math.min(WALK_SPEED, actor.pace.walk * actor.baseScale.z) * (1 - 0.35 * actor.hurt);
 				const accel = sprinting ? 5.2 : 2.3;
+				const oldX = actor.root.position.x;
+				const oldZ = actor.root.position.z;
+				// Advance intermediate waypoints cleanly when steered laterally around a coworker.
+				while (actor.pathIdx < actor.path.length - 1) {
+					const wp = actor.path[actor.pathIdx]!;
+					const nextWp = actor.path[actor.pathIdx + 1]!;
+					const distW = Math.hypot(wp.x - oldX, wp.z - oldZ);
+					const passed =
+						distW < 0.95 &&
+						(oldX - wp.x) * (nextWp.x - wp.x) + (oldZ - wp.z) * (nextWp.z - wp.z) >= 0;
+					if (distW <= 0.48 || passed) actor.pathIdx++;
+					else break;
+				}
 				const wp0 = actor.path[actor.pathIdx];
+				let desiredSpeed = actor.groundSpeed;
 				if (wp0) {
 					// Heading: a point a little further along the path, so the body turns before the corner, not after it.
 					let ahead = 0.3 + actor.groundSpeed * 0.16;
-					let px = actor.root.position.x;
-					let pz = actor.root.position.z;
+					let px = oldX;
+					let pz = oldZ;
 					let left = 0;
 					let aimX = wp0.x;
 					let aimZ = wp0.z;
@@ -2540,35 +2684,55 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 						pz = w.z;
 					}
 					limit = Math.min(limit, Math.sqrt(2 * accel * left) + 0.14);
-					const dAim = normalizeAngle(Math.atan2(aimX - actor.root.position.x, aimZ - actor.root.position.z) - actor.currentYaw);
+					const dAim = normalizeAngle(Math.atan2(aimX - oldX, aimZ - oldZ) - actor.currentYaw);
 					// Nobody walks backward out of a chair: turn first, then go.
 					limit *= Math.max(0.1, Math.cos(Math.min(1.5, Math.abs(dAim) * 0.8)));
 					const before = actor.groundSpeed;
 					actor.groundSpeed += Math.max(-accel * 1.6 * dt, Math.min(accel * dt, limit - actor.groundSpeed));
 					actor.groundSpeed = Math.max(0.12, actor.groundSpeed);
-					const yawStep = Math.max(-5.2 * dt, Math.min(5.2 * dt, dAim * Math.min(1, dt * (sprinting ? 11 : 7))));
+					desiredSpeed = actor.groundSpeed;
+					const dxp = wp0.x - oldX;
+					const dzp = wp0.z - oldZ;
+					const distW = Math.hypot(dxp, dzp);
+					const prefVx = distW > 1e-4 ? (dxp / distW) * desiredSpeed : 0;
+					const prefVz = distW > 1e-4 ? (dzp / distW) * desiredSpeed : 0;
+					const steered = steerAroundAgents(
+						{ id: actor.agentId, x: oldX, z: oldZ, vx: actor.velX, vz: actor.velZ, weight: 1 },
+						prefVx,
+						prefVz,
+						cruise,
+						crowdSnapshot,
+					);
+					const rawX = oldX + steered.vx * dt;
+					const rawZ = oldZ + steered.vz * dt;
+					const safe = liveLayoutRef
+						? resolvePlayerCollision({ x: rawX, y: 0, z: rawZ }, AGENT_RADIUS, liveLayoutRef.colliders)
+						: { x: rawX, y: 0, z: rawZ };
+					actor.root.position.x = safe.x;
+					actor.root.position.z = safe.z;
+					const inv = 1 / Math.max(dt, 1e-4);
+					actor.velX = (safe.x - oldX) * inv;
+					actor.velZ = (safe.z - oldZ) * inv;
+					speed = Math.hypot(actor.velX, actor.velZ);
+					const moveYaw =
+						speed > 0.15
+							? Math.atan2(actor.velX, actor.velZ)
+							: Math.atan2(aimX - oldX, aimZ - oldZ);
+					const dMove = normalizeAngle(moveYaw - actor.currentYaw);
+					const yawStep = Math.max(-5.2 * dt, Math.min(5.2 * dt, dMove * Math.min(1, dt * (sprinting ? 11 : 7))));
 					actor.currentYaw = normalizeAngle(actor.currentYaw + yawStep);
 					actor.root.rotation.y = actor.currentYaw;
-					const inv = 1 / Math.max(dt, 1e-3);
-					actor.leanPitch += (Math.max(-0.1, Math.min(0.12, (actor.groundSpeed - before) * inv * 0.022)) - actor.leanPitch) * Math.min(1, dt * 7);
-					actor.leanRoll += (Math.max(-0.13, Math.min(0.13, -yawStep * inv * actor.groundSpeed * 0.035)) - actor.leanRoll) * Math.min(1, dt * 7);
-				}
-				speed = actor.groundSpeed;
-				let remaining = speed * dt;
-				while (remaining > 0 && actor.pathIdx < actor.path.length) {
-					const wp = actor.path[actor.pathIdx]!;
-					const dxp = wp.x - actor.root.position.x;
-					const dzp = wp.z - actor.root.position.z;
-					const distW = Math.hypot(dxp, dzp);
-					if (distW <= remaining + 0.004) {
-						actor.root.position.x = wp.x;
-						actor.root.position.z = wp.z;
-						remaining -= distW;
-						actor.pathIdx++;
-					} else {
-						actor.root.position.x += (dxp / distW) * remaining;
-						actor.root.position.z += (dzp / distW) * remaining;
-						remaining = 0;
+					actor.leanPitch += (Math.max(-0.1, Math.min(0.12, (speed - before) * inv * 0.022)) - actor.leanPitch) * Math.min(1, dt * 7);
+					actor.leanRoll += (Math.max(-0.13, Math.min(0.13, -yawStep * inv * speed * 0.035)) - actor.leanRoll) * Math.min(1, dt * 7);
+					// Check final waypoint arrival with generous clearance so steering never orbits the goal.
+					const lastWp = actor.path[actor.path.length - 1]!;
+					if (
+						actor.pathIdx >= actor.path.length - 1 &&
+						Math.hypot(lastWp.x - actor.root.position.x, lastWp.z - actor.root.position.z) <= Math.max(speed * dt + 0.04, 0.14)
+					) {
+						actor.root.position.x = lastWp.x;
+						actor.root.position.z = lastWp.z;
+						actor.pathIdx = actor.path.length;
 					}
 				}
 				// Two steps in one clip loop, at the rate of the clip.
@@ -2582,6 +2746,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				}
 
 				if (actor.pathIdx >= actor.path.length) {
+					actor.velX = 0;
+					actor.velZ = 0;
 					if (actor.locomotion === "walking-to-boss") {
 						// Start polite 1.15s drop-off bow; commit folder at u >= 0.42
 						actor.locomotion = "at-boss-desk";
@@ -2635,6 +2801,8 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 				actor.locomotion === "leaving-to-elevator";
 			if (!isMoving || speed === 0) {
 				actor.groundSpeed = 0;
+				actor.velX = 0;
+				actor.velZ = 0;
 				const relax = Math.exp(-dt * 6);
 				actor.leanPitch *= relax;
 				actor.leanRoll *= relax;
@@ -2749,7 +2917,9 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					: isCoffee
 						? actor.coffeeFacingYaw
 						: isAtBoss
-							? Math.PI / 2
+							? (liveLayoutRef
+									? bossStandSlotAt(liveLayoutRef.bossOffice, Math.max(0, actor.bossStandSlotIndex)).facingYaw
+									: Math.PI / 2)
 							: actor.slot.facingYaw;
 				if (isInMeeting && meetingLookAtPlayer) {
 					const diff = normalizeAngle(playerAngle - targetYaw);
@@ -3206,6 +3376,31 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			removeActorImmediately(rid);
 		}
 
+		if (liveLayoutRef) {
+			const postCrowd: CrowdAgent[] = [];
+			const postActors: AgentActor[] = [];
+			for (const a of actors.values()) {
+				if (a.locomotion === "dying" || a.combatState === "ko") continue;
+				if (a.locomotion === "seated" && a.sitSlide > 0 && !lostSeats.has(a.deskKey)) continue;
+				postCrowd.push({
+					id: a.agentId,
+					x: a.root.position.x,
+					z: a.root.position.z,
+					vx: a.velX,
+					vz: a.velZ,
+					weight: crowdWeightOf(a),
+				});
+				postActors.push(a);
+			}
+			resolveAgentOverlaps(postCrowd, liveLayoutRef.colliders, 3);
+			for (let i = 0; i < postActors.length; i++) {
+				const a = postActors[i]!;
+				const c = postCrowd[i]!;
+				a.root.position.x = c.x;
+				a.root.position.z = c.z;
+			}
+		}
+
 		for (const part of [lodTorso, lodLegs, lodArms, lodHead, lodHair]) {
 			part.mesh.count = lodCount;
 			part.mesh.visible = lodCount > 0;
@@ -3412,6 +3607,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 			actor.carryFolder = false;
 			actor.folderMesh.visible = false;
 			actor.mugMesh.visible = false;
+			actor.bossStandSlotIndex = -1;
 			actor.coffeeSlotIndex = -1;
 			actor.coffeeTableIndex = -1;
 			actor.sitSlide = 0;
@@ -3617,6 +3813,7 @@ export function buildAgentCharacters(assets: OfficeAssets, maxAniso = 8): AgentC
 					leadActor.carryFolder = false;
 					leadActor.folderMesh.visible = false;
 					leadActor.mugMesh.visible = false;
+					leadActor.bossStandSlotIndex = -1;
 					leadActor.coffeeSlotIndex = -1;
 					leadActor.coffeeTableIndex = -1;
 					leadActor.sitSlide = 0;

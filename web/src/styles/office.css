@@ -95,8 +95,9 @@ select {
 }
 
 .office-loading-bar {
-	width: 220px;
-	height: 2px;
+	position: relative;
+	width: min(300px, 78vw);
+	height: 3px;
 	background: var(--hud-rule);
 	overflow: hidden;
 }
@@ -105,14 +106,45 @@ select {
 	height: 100%;
 	background: var(--hud-ink);
 	transform-origin: left;
-	transition: transform 180ms ease-out;
+	transition: transform 80ms linear;
 }
 
-.office-loading-sub {
+.office-loading-ticks {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background:
+		linear-gradient(90deg, transparent calc(56% - 1px), rgba(10, 22, 19, 0.85) calc(56% - 1px), rgba(10, 22, 19, 0.85) 56%, transparent 56%),
+		linear-gradient(90deg, transparent calc(72% - 1px), rgba(10, 22, 19, 0.85) calc(72% - 1px), rgba(10, 22, 19, 0.85) 72%, transparent 72%),
+		linear-gradient(90deg, transparent calc(94% - 1px), rgba(10, 22, 19, 0.85) calc(94% - 1px), rgba(10, 22, 19, 0.85) 94%, transparent 94%);
+}
+
+.office-loading-meta {
+	width: min(300px, 78vw);
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 12px;
 	min-height: 18px;
 	margin-top: 14px;
 	font-size: 13px;
 	color: var(--hud-muted);
+}
+
+.office-loading-pct {
+	flex: none;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	color: var(--hud-ink);
+}
+
+.office-loading-detail {
+	min-height: 16px;
+	margin-top: 6px;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--hud-muted);
+	opacity: 0.72;
 }
 
 /* HUD overlay */

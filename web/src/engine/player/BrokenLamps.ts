@@ -124,6 +124,7 @@ export class BrokenLamps {
 				.replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(lampN, 0.0)).xyz);")
 				.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= lampGlow;");
 		};
+		mat.customProgramCacheKey = () => "broken-lamp";
 		this.open = new THREE.InstancedMesh(quad, mat, MAX_LAMPS);
 		this.open.name = "BrokenLenses";
 		this.open.count = 0;

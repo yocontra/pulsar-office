@@ -4,9 +4,27 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Operations Floor</title>
+    <style>
+      #boot-splash{position:fixed;inset:0;z-index:90;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0a1613;color:#f1f3ec;font-family:"Helvetica Neue",Helvetica,"Inter",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+      #boot-splash .mark{width:54px;height:34px;border:1.5px solid #f1f3ec;border-radius:50%;background:linear-gradient(#f1f3ec,#f1f3ec) center/100% 1.5px no-repeat}
+      #boot-splash h1{margin:26px 0 30px;font-size:22px;font-weight:500;letter-spacing:.01em}
+      #boot-splash .bar{position:relative;width:min(300px,78vw);height:3px;background:rgba(241,243,236,.22);overflow:hidden}
+      #boot-splash .fill{height:100%;background:#f1f3ec;transform-origin:left;transform:scaleX(.02)}
+      #boot-splash .meta{width:min(300px,78vw);display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:14px;font-size:13px;color:#b9c6be}
+      #boot-splash .pct{font-variant-numeric:tabular-nums;color:#f1f3ec;font-size:12px}
+      #boot-splash .detail{min-height:16px;margin-top:6px;font-size:11px;color:#b9c6be;opacity:.72;font-variant-numeric:tabular-nums}
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-splash" role="status" aria-label="Loading Operations Floor">
+        <div class="mark" aria-hidden="true"></div>
+        <h1>Operations Floor</h1>
+        <div class="bar"><div class="fill"></div></div>
+        <div class="meta"><span>Opening the floor</span><span class="pct">0%</span></div>
+        <div class="detail">Starting engine</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

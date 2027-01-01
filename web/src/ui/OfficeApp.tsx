@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type {
 	BossFolderItem,
 	ConferenceScreenContent,
@@ -16,16 +16,33 @@ import type { FocusTarget } from "../engine/PlayerController.ts";
 import { VoiceController, type NeuralTtsStatus } from "../engine/VoiceController.ts";
 import { isHumanVerified, onVerifiedChange } from "../net/human-auth.ts";
 import { OfficeBridge } from "../net/pulsar-bridge.ts";
-import { ConferenceOverlay } from "./ConferenceOverlay.tsx";
-import { FloorplanMap } from "./FloorplanMap.tsx";
-import { HireModal } from "./HireModal.tsx";
 import { HudOverlay, WEAPON_NAMES } from "./HudOverlay.tsx";
-import { IntercomBar } from "./IntercomBar.tsx";
-import { ManagerWebUiModal } from "./ManagerWebUiModal.tsx";
-import { ProveHumanModal } from "./ProveHumanModal.tsx";
-import { QuickJumpModal } from "./QuickJumpModal.tsx";
-import { ScreenInspector } from "./ScreenInspector.tsx";
 import { useHudMode } from "./useHudMode.ts";
+
+const ConferenceOverlay = lazy(() =>
+	import("./ConferenceOverlay.tsx").then((m) => ({ default: m.ConferenceOverlay })),
+);
+const FloorplanMap = lazy(() =>
+	import("./FloorplanMap.tsx").then((m) => ({ default: m.FloorplanMap })),
+);
+const HireModal = lazy(() =>
+	import("./HireModal.tsx").then((m) => ({ default: m.HireModal })),
+);
+const IntercomBar = lazy(() =>
+	import("./IntercomBar.tsx").then((m) => ({ default: m.IntercomBar })),
+);
+const ManagerWebUiModal = lazy(() =>
+	import("./ManagerWebUiModal.tsx").then((m) => ({ default: m.ManagerWebUiModal })),
+);
+const ProveHumanModal = lazy(() =>
+	import("./ProveHumanModal.tsx").then((m) => ({ default: m.ProveHumanModal })),
+);
+const QuickJumpModal = lazy(() =>
+	import("./QuickJumpModal.tsx").then((m) => ({ default: m.QuickJumpModal })),
+);
+const ScreenInspector = lazy(() =>
+	import("./ScreenInspector.tsx").then((m) => ({ default: m.ScreenInspector })),
+);
 
 const EMPTY_FOCUS: FocusTarget = {
 	kind: "none",
@@ -113,6 +130,7 @@ export function OfficeApp() {
 	const [loading, setLoading] = useState(true);
 	const [loadPct, setLoadPct] = useState(0);
 	const [loadLabel, setLoadLabel] = useState("Opening the floor");
+	const [loadDetail, setLoadDetail] = useState("Starting engine");
 	const [mode, setMode] = useState<"live" | "demo">("live");
 	const [agents, setAgents] = useState<OfficeAgent[]>([]);
 	const [messages, setMessages] = useState<OfficeMessageEvent[]>([]);
@@ -527,9 +545,10 @@ export function OfficeApp() {
 		if (!container) return;
 
 		const engine = new OfficeEngine(container, {
-			onLoadProgress: (pct, label) => {
+			onLoadProgress: (pct, label, detail) => {
 				setLoadPct(pct);
 				setLoadLabel(label);
+				setLoadDetail(detail ?? "");
 			},
 			onReady: () => {
 				setLoading(false);
@@ -785,18 +804,13 @@ export function OfficeApp() {
 		bridgeRef.current = bridge;
 
 		let cancelled = false;
-		void engine
-			.loadAssets()
-			.then(() => {
-				if (!cancelled) return bridge.start();
-			})
-			.catch((err) => {
-				console.error("[office] startup failed:", err);
-				if (!cancelled) {
-					setLoading(false);
-					flashToast("Could not finish loading the floor");
-				}
-			});
+		void Promise.all([engine.loadAssets(), bridge.start()]).catch((err) => {
+			console.error("[office] startup failed:", err);
+			if (!cancelled) {
+				setLoading(false);
+				flashToast("Could not finish loading the floor");
+			}
+		});
 
 		const presenceTimer = window.setInterval(() => {
 			if (cancelled) return;
@@ -1243,11 +1257,22 @@ export function OfficeApp() {
 				<div className="office-loading">
 					<div className="office-loading-mark" aria-hidden />
 					<h1>Operations Floor</h1>
-					<div className="office-loading-bar" role="progressbar" aria-label="Loading" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(loadPct)}>
+					<div
+						className="office-loading-bar"
+						role="progressbar"
+						aria-label="Loading"
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-valuenow={Math.round(loadPct)}
+					>
 						<div className="office-loading-fill" style={{ transform: `scaleX(${Math.min(1, loadPct / 100)})` }} />
+						<div className="office-loading-ticks" aria-hidden />
 					</div>
-					{/* Asset progress reports file names. Only sentences are for the player. */}
-					<div className="office-loading-sub">{/\s/.test(loadLabel) ? loadLabel : "Furnishing the rooms"}</div>
+					<div className="office-loading-meta">
+						<span>{loadLabel}</span>
+						<span className="office-loading-pct">{Math.round(loadPct)}%</span>
+					</div>
+					<div className="office-loading-detail">{loadDetail}</div>
 				</div>
 			)}
 
@@ -1340,8 +1365,9 @@ export function OfficeApp() {
 				/>
 			)}
 
-			{meeting?.active && !overviewActive && (
-				<ConferenceOverlay
+			<Suspense fallback={null}>
+				{meeting?.active && !overviewActive && (
+					<ConferenceOverlay
 					meeting={meeting}
 					quiet={!hud.controls}
 					hidden={cinemaMode && !hud.legend}
@@ -1505,17 +1531,18 @@ export function OfficeApp() {
 				/>
 			)}
 
-			{proveModal && (
-				<ProveHumanModal
-					reason={proveModal.reason}
-					verified={humanVerified}
-					onSuccess={() => {
-						if (proveModal.onSuccess) proveModal.onSuccess();
-						else setProveModal(null);
-					}}
-					onClose={() => setProveModal(null)}
-				/>
-			)}
+				{proveModal && (
+					<ProveHumanModal
+						reason={proveModal.reason}
+						verified={humanVerified}
+						onSuccess={() => {
+							if (proveModal.onSuccess) proveModal.onSuccess();
+							else setProveModal(null);
+						}}
+						onClose={() => setProveModal(null)}
+					/>
+				)}
+			</Suspense>
 
 			{confirmTerminate && (
 				<div

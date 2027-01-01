@@ -27,6 +27,7 @@ import type { WeaponKind } from "../../../src/shared/firing.ts";
 import { buildAgentCharacters, type AgentCharacterSystem } from "./AgentCharacter.ts";
 import { buildArchitecture, type OfficeArchitecture } from "./Architecture.ts";
 import { loadOfficeAssets, type OfficeAssets } from "./AssetLoader.ts";
+import { LoadTracker } from "./LoadProgress.ts";
 import {
 	buildFloorLayout,
 	findRoomContaining,
@@ -70,7 +71,7 @@ import { WeaponSystem } from "./Weapons.ts";
 import { buildWorkstations, type WorkstationSystem } from "./Workstation.ts";
 
 export interface EngineCallbacks {
-	onLoadProgress: (pct: number, label: string) => void;
+	onLoadProgress: (pct: number, label: string, detail?: string) => void;
 	onReady: () => void;
 	onFocusChange: (target: FocusTarget) => void;
 	onRoomChange: (roomLabel: string, hasAlert: boolean, roomId: string | null) => void;
@@ -250,6 +251,11 @@ export class OfficeEngine {
 	private lastTriangles = 0;
 	private readonly container: HTMLElement;
 	private readonly callbacks: EngineCallbacks;
+	private readonly loader: LoadTracker;
+	private pendingInitialAgents: { agents: OfficeAgent[]; snapSeated: boolean } | null = null;
+	private initialBuildPromise: Promise<void> | null = null;
+	private queuedLiveUpdate: { agents: OfficeAgent[]; snapSeated: boolean } | null = null;
+	private warmupStage: "idle" | "painted" | "done" = "idle";
 	private resizeObserver: ResizeObserver;
 	private bossDeskArrivedAt = new Map<string, number>();
 	private coffeeBanterTimer = 6;
@@ -307,6 +313,10 @@ export class OfficeEngine {
 				(e) => this.onPowerEvent(e),
 			);
 		}
+		this.loader = new LoadTracker(this.gi !== null, (ev) => {
+			callbacks.onLoadProgress(ev.pct, ev.label, ev.detail);
+		});
+		this.loader.setPhase("boot", 0.4, "Opening the floor");
 
 		this.scene = new THREE.Scene();
 		// Nothing outside the building emits light, so a hairline gap must stay black.
@@ -448,22 +458,37 @@ export class OfficeEngine {
 	};
 
 	async loadAssets(): Promise<void> {
-		this.assets = await loadOfficeAssets(this.renderer, (pct, label) => {
-			this.callbacks.onLoadProgress(pct, label);
-		});
+		this.loader.setPhase("boot", 1, "Opening the floor");
+		this.assets = await loadOfficeAssets(
+			this.renderer,
+			(pct, label, detail) => {
+				this.loader.setPhase("assets", pct / 100, label, detail);
+			},
+			{ skipEnvMap: this.gi !== null },
+		);
 		if (this.disposed) return;
 		if (this.assets.envMap && !this.gi) {
 			this.scene.environment = this.assets.envMap;
 			this.scene.environmentIntensity = 0.56;
 		}
 		this.weapons.useAssets(this.assets);
+		if (this.pendingInitialAgents && !this.layout && !this.initialBuildPromise) {
+			const init = this.pendingInitialAgents;
+			this.pendingInitialAgents = null;
+			await this.buildInitialWorld(init.agents, init.snapSeated);
+			this.ensureStarted();
+		} else if (!this.layout && !this.initialBuildPromise) {
+			this.loader.setPhase("world", 0.02, "Connecting to the floor");
+		}
 	}
 
 	async init(initialAgents: OfficeAgent[]): Promise<void> {
 		await this.loadAssets();
 		if (this.disposed) return;
-		this.rebuildWorld(initialAgents);
-		this.ensureStarted();
+		if (!this.layout && !this.initialBuildPromise) {
+			await this.buildInitialWorld(initialAgents);
+			this.ensureStarted();
+		}
 	}
 
 	private onContextLost = (e: Event) => {
@@ -688,10 +713,16 @@ export class OfficeEngine {
 			this.projectMedia = projectMedia;
 			this.arch?.updateRoomWallArt(this.projectMedia);
 		}
-		if (!this.assets) return;
+		if (!this.assets) {
+			this.pendingInitialAgents = { agents, snapSeated };
+			return;
+		}
+		if (this.initialBuildPromise) {
+			this.queuedLiveUpdate = { agents, snapSeated };
+			return;
+		}
 		if (!this.layout) {
-			this.rebuildWorld(agents, snapSeated);
-			this.ensureStarted();
+			void this.buildInitialWorld(agents, snapSeated).then(() => this.ensureStarted());
 			return;
 		}
 		this.syncRoomOrder(agents);
@@ -735,6 +766,7 @@ export class OfficeEngine {
 					}
 					this.characters?.startSprintBackToDesk(a.id, nextLayout);
 				} else if (old === "busy" && a.status === "idle" && actor?.locomotion === "seated") {
+					this.bossDeskArrivedAt.delete(a.id);
 					const slotIdx = this.bossFolders.find((f) => f.agentId === a.id)?.slotIndex ?? this.bossFolders.length % 6;
 					this.characters?.startDeliverToBoss(a.id, nextLayout, slotIdx);
 				}
@@ -763,8 +795,7 @@ export class OfficeEngine {
 		this.ceilings = this.heavies = null;
 	}
 
-	private rebuildWorld(agents: OfficeAgent[], snapSeated = false): void {
-		if (!this.assets) return;
+	private prepareWorldBuild(agents: OfficeAgent[], snapSeated: boolean) {
 		const prevLayout = this.layout;
 		const prevRoom = prevLayout ? findRoomContaining(prevLayout, this.player.pos.x, this.player.pos.z) : null;
 		const prevInConf = prevLayout ? isInsideConferenceRoom(prevLayout, this.player.pos.x, this.player.pos.z) : false;
@@ -809,33 +840,45 @@ export class OfficeEngine {
 		}
 		this.layout = layout;
 		this.lastRoomStructureKey = this.roomStructureKey(layout);
-
 		const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-		this.arch = buildArchitecture(layout, this.assets, maxAniso);
-		this.scene.add(this.arch.group);
+		return { prevLayout, prevRoom, prevInConf, prevRoomDesks, prevRoomNames, prevSnapshots, propState, layout, maxAniso };
+	}
 
-		this.dressing = buildSetDressing(layout, this.assets, maxAniso, new Map(agents.map((a) => [a.id, a.name])));
+	private buildWorldShell(layout: FloorLayout, maxAniso: number): void {
+		this.arch = buildArchitecture(layout, this.assets!, maxAniso);
+		this.scene.add(this.arch.group);
+	}
+
+	private buildWorldFixtures(
+		layout: FloorLayout,
+		agents: OfficeAgent[],
+		maxAniso: number,
+		propState: ReturnType<PropPhysics["exportState"]> | undefined,
+	): void {
+		this.dressing = buildSetDressing(layout, this.assets!, maxAniso, new Map(agents.map((a) => [a.id, a.name])));
 		layout.colliders.push(...this.dressing.colliders);
-		this.props = buildPropPhysics(layout, this.assets, this.dressing.atlas, this.dressing.plan);
+		this.props = buildPropPhysics(layout, this.assets!, this.dressing.atlas, this.dressing.plan);
 		// Everything above is placed by the whole plan. From here on the plan has the holes.
-		this.walls.build(layout, this.arch.group.userData.wallParts as WallParts, (m) => this.wrecks?.refresh(m));
+		this.walls.build(layout, this.arch!.group.userData.wallParts as WallParts, (m) => this.wrecks?.refresh(m));
 		this.props.setWalls(layout.walls);
 		if (propState) this.props.restoreState(propState);
 		this.props.onImpact = (e) => this.audio.playImpact(e.pos, e.speed, propSound(e));
 		this.scene.add(this.dressing.group, this.props.group);
 		const glasses: BreakPart[] = [];
-		this.arch.group.updateMatrixWorld(true);
-		this.arch.group.traverse((o) => {
+		this.arch!.group.updateMatrixWorld(true);
+		this.arch!.group.traverse((o) => {
 			const m = o as THREE.InstancedMesh;
 			if (m.isInstancedMesh && m.userData.breaks) glasses.push(...instanceParts(m, "glass", 0xdfeae8));
 		});
 		this.breakables = new Breakables([...this.dressing.breakParts(), ...glasses], this.smashed);
 		for (const o of this.breakables.objects) if (o.broken) this.props.clearContact(o.box);
 		if (this.overviewActive) {
-			this.arch.setCeilingsVisible(false);
+			this.arch!.setCeilingsVisible(false);
 			this.dressing.ceiling.visible = false;
 		}
+	}
 
+	private buildWorldLighting(layout: FloorLayout): void {
 		// Fit static key light shadow frustum once around the whole architectural floor
 		if (this.keyLight) {
 			const b = layout.bounds;
@@ -860,31 +903,33 @@ export class OfficeEngine {
 		this.renderer.shadowMap.needsUpdate = true;
 		if (this.gi) {
 			// The visible ceiling panels take their brightness from the traced lights.
-			this.arch.group.getObjectByName("LumonCeilings")?.traverse((o) => {
+			this.arch!.group.getObjectByName("LumonCeilings")?.traverse((o) => {
 				const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
 				// A dark lens body: what the eye sees is the light, which the shader adds.
 				if (m?.userData?.giEmitter) m.color.setHex(0x222222);
 			});
 			this.metered = null;
-			const traced = buildGiScene(layout, this.arch.group.userData.lightPanels as LightLens[], this.arch.group.userData.pictureLamps);
+			const traced = buildGiScene(layout, this.arch!.group.userData.lightPanels as LightLens[], this.arch!.group.userData.pictureLamps);
 			this.gi.setScene(traced);
 			this.power?.setScene(traced);
-			this.weapons.lamps.setCeiling(this.arch.group, traced.panels);
+			this.weapons.lamps.setCeiling(this.arch!.group, traced.panels);
 			this.buildEmergencyLenses(traced);
 			if (this.power && !this.power.isPowered) this.setSignPower(0);
 			this.giWarmup = 40;
 		}
+	}
 
-		this.workstations = buildWorkstations(layout, this.assets, maxAniso);
+	private buildWorldWorkstations(layout: FloorLayout, maxAniso: number): void {
+		this.workstations = buildWorkstations(layout, this.assets!, maxAniso);
 		this.scene.add(this.workstations.group);
 		// A pushed terminal, and the notes on it. Terminals that moved before a rebuild are placed again here.
 		this.props?.drive(this.workstations);
 		if (this.dressing) this.props?.drive(this.dressing);
 		this.wrecks?.dispose();
-		this.wrecks = new Wrecks(this.arch.group, this.dressing.group, this.workstations, this.breakables, this.props, this.smashed, this.weapons.debrisFx);
+		this.wrecks = new Wrecks(this.arch!.group, this.dressing!.group, this.workstations, this.breakables!, this.props!, this.smashed, this.weapons.debrisFx);
 		this.wrecks.crumbs = this.rubble;
 		this.heavies = new Heavies({
-			arch: this.arch.group, dressing: this.dressing.group, ceiling: this.dressing.ceiling, work: this.workstations, layout, wrecks: this.wrecks, breakables: this.breakables, props: this.props, ledger: this.ledger, fx: this.weapons.debrisFx,
+			arch: this.arch!.group, dressing: this.dressing!.group, ceiling: this.dressing!.ceiling, work: this.workstations, layout, wrecks: this.wrecks, breakables: this.breakables!, props: this.props!, ledger: this.ledger, fx: this.weapons.debrisFx,
 			crumbs: this.rubble, onSolids: () => { if (this.solids) this.rubble.setSolids(this.solids.boxes); },
 			people: () => this.characters?.getAllPositions() ?? [],
 			onSeatGone: (key) => this.characters?.loseSeat(key),
@@ -892,10 +937,18 @@ export class OfficeEngine {
 			startle: (x, z) => this.characters?.startle(false, x, z),
 		});
 		this.scene.add(this.heavies.group);
-		this.ceilings = new Ceilings(this.arch.group.getObjectByName("LumonCeilings")!, this.dressing.ceiling, this.heavies.group, this.wrecks, this.props, this.heavies.rubble, this.rubble, this.ledger, this.weapons.debrisFx);
+		this.ceilings = new Ceilings(this.arch!.group.getObjectByName("LumonCeilings")!, this.dressing!.ceiling, this.heavies.group, this.wrecks, this.props!, this.heavies.rubble, this.rubble, this.ledger, this.weapons.debrisFx);
 		this.wrecks.heavy.push(this.ceilings, this.heavies);
+	}
 
-		this.characters = buildAgentCharacters(this.assets, maxAniso);
+	private buildWorldPeople(
+		layout: FloorLayout,
+		agents: OfficeAgent[],
+		maxAniso: number,
+		snapSeated: boolean,
+		prevSnapshots: ReturnType<AgentCharacterSystem["exportSnapshots"]>,
+	): void {
+		this.characters = buildAgentCharacters(this.assets!, maxAniso);
 		// The painted disc below each person is only for the fallback without traced light.
 		if (this.gi) (this.characters.group.userData.paintedShadow as THREE.Material).visible = false;
 		this.characters.syncAgents(agents, layout.desksByAgent, layout, snapSeated || !this.hasLoadedWorld);
@@ -904,33 +957,43 @@ export class OfficeEngine {
 		if (prevSnapshots.length > 0) {
 			this.characters.restoreSnapshots(prevSnapshots, layout);
 		}
-		for (const key of this.heavies.seatsGone) this.characters.loseSeat(key, true);
-		for (const box of this.heavies.tablesGone) this.characters.loseTable(box);
-		this.heavies.hideLaptops();
+		for (const key of this.heavies!.seatsGone) this.characters.loseSeat(key, true);
+		for (const box of this.heavies!.tablesGone) this.characters.loseTable(box);
+		this.heavies!.hideLaptops();
 
 		// Populate initial subagent laptop huddle if any agent has active subagents
 		this.refreshSubagentHuddles(layout, agents, !this.hasLoadedWorld);
 
 		// Place any pre-existing delivered folders on the Boss's desk and position those idle agents there on initial load
-		this.arch.updateBossFolders(this.bossFolders);
+		this.arch!.updateBossFolders(this.bossFolders);
 		if (!this.hasLoadedWorld) {
 			for (const f of this.bossFolders) {
 				if (!f.pickedUp) {
 					this.characters.snapAtBossDesk(f.agentId, layout, f.slotIndex);
 				}
 			}
-			this.weapons.prewarm(this.renderer, this.scene, this.camera, !this.mobile);
+		}
+	}
+
+	private buildWorldFinal(
+		layout: FloorLayout,
+		agents: OfficeAgent[],
+		maxAniso: number,
+		ctx: ReturnType<OfficeEngine["prepareWorldBuild"]>,
+	): void {
+		if (!this.hasLoadedWorld) {
+			this.weapons.prewarm(this.renderer, this.scene, this.camera, false);
 		}
 		this.hasLoadedWorld = true;
 		this.culling = new RoomCulling(layout);
 		for (const part of [this.arch, this.dressing, this.workstations]) if (part) this.culling.addStatic(part.group);
-		const people = this.characters.group;
+		const people = this.characters!.group;
 		this.culling.setMovers([people, ...people.children.filter((o) => o.name === "ConferenceSubagents")]);
 
 		this.tubes = buildPneumaticTubes(layout, maxAniso);
 		if (this.gi) {
 			this.breaker = buildMainBreaker(layout, maxAniso);
-			this.arch.group.add(this.breaker.group);
+			this.arch!.group.add(this.breaker.group);
 		}
 		// What you can see, you cannot walk through.
 		const doors = [layout.coffeeRoom.door, layout.bossOffice.door, layout.weaponsRoom.door, ...layout.rooms.map((r) => r.door), ...layout.conferenceRooms.map((r) => r.door)];
@@ -938,7 +1001,7 @@ export class OfficeEngine {
 			const alongZ = Math.abs(normalX) > 0.5, hx = alongZ ? 0.7 : width / 2 - 0.04, hz = alongZ ? width / 2 - 0.04 : 0.7;
 			return { minX: pos.x - hx, maxX: pos.x + hx, minZ: pos.z - hz, maxZ: pos.z + hz };
 		});
-		this.solids = buildSolidWorld([this.arch.group, this.dressing.group, ...(this.workstations ? [this.workstations.group] : [])], layout.bounds, open, layout.colliders);
+		this.solids = buildSolidWorld([this.arch!.group, this.dressing!.group, ...(this.workstations ? [this.workstations.group] : [])], layout.bounds, open, layout.colliders);
 		this.player.solids = this.solids;
 		this.culling.graph.setBreaches(this.walls.damage.openings());
 		const gone = ({ box: { min, max } }: { box: THREE.Box3 }) => this.solids?.remove(min.x, max.x, min.z, max.z, min.y);
@@ -947,14 +1010,14 @@ export class OfficeEngine {
 			for (const box of this.breakables.cleared) gone({ box });
 			this.breakables.onGone = (o) => { gone(o); if (this.solids) this.rubble.setSolids(this.solids.boxes); };
 		}
-		this.heavies.attach(this.solids);
+		this.heavies!.attach(this.solids);
 		this.rubble.setSolids(this.solids.boxes);
 		this.rubble.support = (x, z, y) => this.solids?.support(x, z, y) ?? 0;
 		this.scene.add(this.tubes.group);
 		if (this.handoffs.length > 0) {
 			this.tubes.setHandoffLinks(this.handoffs, layout.desksByAgent);
 		}
-		this.peerSystem = new MultiplayerPeerSystem(this.assets, maxAniso);
+		this.peerSystem = new MultiplayerPeerSystem(this.assets!, maxAniso);
 		this.scene.add(this.peerSystem.group);
 		if (this.humanPeers.length > 0) {
 			this.peerSystem.syncPeers(this.humanPeers, this.localPeerId);
@@ -962,16 +1025,17 @@ export class OfficeEngine {
 
 		// Preserve rack visibility for already picked-up weapons across layout rebuilds
 		for (const k of this.weapons.getInventory()) {
-			this.arch.setWeaponRackVisible(k, false);
+			this.arch!.setWeaponRackVisible(k, false);
 		}
 
 		if (Object.keys(this.projectMedia).length > 0) {
-			this.arch.updateRoomWallArt(this.projectMedia);
+			this.arch!.updateRoomWallArt(this.projectMedia);
 		}
 
-		this.arch.fleetBoard.update(layout, agents.length, this.totalMessages);
+		this.arch!.fleetBoard.update(layout, agents.length, this.totalMessages);
 		this.applyCameraRangeForLayout();
 
+		const { prevLayout, prevRoom, prevInConf, prevRoomDesks, prevRoomNames } = ctx;
 		// Preserve safe player position across live topology changes & emit concise toast
 		if (prevLayout && prevRoomDesks && prevRoomNames && this.callbacks.onTopologyChange) {
 			const opened = layout.rooms.find((r) => !prevRoomDesks.has(r.id));
@@ -1018,6 +1082,67 @@ export class OfficeEngine {
 			// On first spawn, put player in Reception facing main corridor
 			this.player.teleport(layout.lobby.spawnPos.x, layout.lobby.spawnPos.z, layout.lobby.spawnYaw, -0.04);
 		}
+	}
+
+	private async buildInitialWorld(agents: OfficeAgent[], snapSeated = false): Promise<void> {
+		if (!this.assets || this.disposed) return;
+		if (this.initialBuildPromise) return this.initialBuildPromise;
+		const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
+		const task = (async () => {
+			this.loader.setPhase("world", 0.05, "Planning floor layout", "Step 1 / 6");
+			await yieldFrame();
+			if (this.disposed) return;
+			const ctx = this.prepareWorldBuild(agents, snapSeated);
+			this.buildWorldShell(ctx.layout, ctx.maxAniso);
+
+			this.loader.setPhase("world", 1 / 6, "Furnishing rooms & props", "Step 2 / 6");
+			await yieldFrame();
+			if (this.disposed) return;
+			this.buildWorldFixtures(ctx.layout, agents, ctx.maxAniso, ctx.propState);
+
+			this.loader.setPhase("world", 2 / 6, "Setting up workstations", "Step 3 / 6");
+			await yieldFrame();
+			if (this.disposed) return;
+			this.buildWorldWorkstations(ctx.layout, ctx.maxAniso);
+
+			this.loader.setPhase("world", 3 / 6, "Preparing room lighting", "Step 4 / 6");
+			await yieldFrame();
+			if (this.disposed) return;
+			this.buildWorldLighting(ctx.layout);
+
+			this.loader.setPhase("world", 4 / 6, "Assigning staff to desks", "Step 5 / 6");
+			await yieldFrame();
+			if (this.disposed) return;
+			this.buildWorldPeople(ctx.layout, agents, ctx.maxAniso, snapSeated, ctx.prevSnapshots);
+
+			this.loader.setPhase("world", 5 / 6, "Wiring tubes & physics", "Step 6 / 6");
+			await yieldFrame();
+			if (this.disposed) return;
+			this.buildWorldFinal(ctx.layout, agents, ctx.maxAniso, ctx);
+			this.loader.setPhase("world", 1, this.gi ? "Preparing room lighting" : "Preparing first frame");
+		})();
+		this.initialBuildPromise = task;
+		try {
+			await task;
+		} finally {
+			this.initialBuildPromise = null;
+		}
+		if (!this.disposed && this.queuedLiveUpdate) {
+			const next = this.queuedLiveUpdate;
+			this.queuedLiveUpdate = null;
+			this.updateAgents(next.agents, undefined, undefined, undefined, next.snapSeated);
+		}
+	}
+
+	private rebuildWorld(agents: OfficeAgent[], snapSeated = false): void {
+		if (!this.assets) return;
+		const ctx = this.prepareWorldBuild(agents, snapSeated);
+		this.buildWorldShell(ctx.layout, ctx.maxAniso);
+		this.buildWorldFixtures(ctx.layout, agents, ctx.maxAniso, ctx.propState);
+		this.buildWorldLighting(ctx.layout);
+		this.buildWorldWorkstations(ctx.layout, ctx.maxAniso);
+		this.buildWorldPeople(ctx.layout, agents, ctx.maxAniso, snapSeated, ctx.prevSnapshots);
+		this.buildWorldFinal(ctx.layout, agents, ctx.maxAniso, ctx);
 	}
 
 	setTranscriptLines(agentId: string, lines: string[]): void {
@@ -1184,7 +1309,9 @@ export class OfficeEngine {
 				actor.locomotion === "walking-to-huddle" ||
 				actor.locomotion === "subagent-huddle" ||
 				actor.locomotion === "walking-to-boss" ||
-				actor.locomotion === "leaving-to-elevator"
+				actor.locomotion === "sprinting-back" ||
+				actor.locomotion === "leaving-to-elevator" ||
+				actor.locomotion === "dying"
 			) continue;
 			if (actor.locomotion === "at-boss-desk") {
 				const arrived = this.bossDeskArrivedAt.get(a.id) ?? now;
@@ -1615,6 +1742,7 @@ export class OfficeEngine {
 
 	triggerDeliverFolder(agentId: string, snapMidway?: number): void {
 		if (!this.layout) return;
+		this.bossDeskArrivedAt.delete(agentId);
 		const slotIdx = this.bossFolders.length % this.layout.bossOffice.folderSlots.length;
 		if (snapMidway !== undefined) {
 			this.characters?.snapToBossWalkMidway(agentId, this.layout, snapMidway, "walking-to-boss");
@@ -1666,13 +1794,16 @@ export class OfficeEngine {
 		this.emergencyLenses?.removeFromParent();
 		this.emergencyLenses?.geometry.dispose();
 		const lamps = scene.boxes.filter((b) => b.lightId?.startsWith("emergency/"));
-		this.emergencyMat ??= new THREE.MeshStandardMaterial({ color: 0xcfd1cb, roughness: 0.4, emissive: 0xff1206, emissiveIntensity: 0 });
-		// The instance colour carries the charge of each lamp, so only its glow changes and not its white housing.
-		this.emergencyMat.onBeforeCompile = (shader) => {
-			shader.fragmentShader = shader.fragmentShader
-				.replace("#include <color_fragment>", "")
-				.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.r;");
-		};
+		if (!this.emergencyMat) {
+			this.emergencyMat = new THREE.MeshStandardMaterial({ color: 0xcfd1cb, roughness: 0.4, emissive: 0xff1206, emissiveIntensity: 0 });
+			// The instance colour carries the charge of each lamp, so only its glow changes and not its white housing.
+			this.emergencyMat.onBeforeCompile = (shader) => {
+				shader.fragmentShader = shader.fragmentShader
+					.replace("#include <color_fragment>", "")
+					.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.r;");
+			};
+			this.emergencyMat.customProgramCacheKey = () => "emergency-lens";
+		}
 		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.emergencyMat, lamps.length);
 		this.emergencyIds = lamps.map((b) => b.lightId!);
 		const m = new THREE.Matrix4();
@@ -1915,10 +2046,13 @@ export class OfficeEngine {
 			} finally {
 				hideOn();
 			}
-			// muzzleLight only lives in Weapons.viewScene, so warm the unlit overlay pass alone
+			// muzzleLight only lives in Weapons.viewScene, so warm the unlit overlay pass into its HalfFloat target
 			const hideOff = this.weapons.showAll(false);
 			try {
-				this.weapons.renderOverlay(this.renderer);
+				if (this.weaponPass) {
+					this.weaponPass.render(this.renderer, this.composer.inputBuffer);
+					this.renderer.setRenderTarget(null);
+				}
 			} finally {
 				hideOff();
 			}
@@ -1996,6 +2130,7 @@ export class OfficeEngine {
 		if (this.contextLost) {
 			if (this.readyBy !== null && performance.now() > this.readyBy) {
 				this.readyBy = null;
+				this.loader.complete();
 				this.callbacks.onReady();
 			}
 			return;
@@ -2391,7 +2526,23 @@ export class OfficeEngine {
 			this.gi.update(this.camera, this.giWarmup > 0 ? (this.webKit ? 12e6 : 40e6) : 2e6);
 			if (this.giWarmup > 0) this.giWarmup--;
 		}
+		if (this.readyBy !== null && this.gi && !this.gi.lit) {
+			const gp = this.gi.initialProgress;
+			this.loader.setPhase(
+				"gi",
+				gp.fraction,
+				`Tracing room lighting · pass ${gp.pass} of ${gp.totalPasses}`,
+				`${gp.tilesDone} / ${gp.totalTiles} tiles`,
+			);
+			if (performance.now() <= this.readyBy) return;
+		}
 		if (this.readyBy !== null && (!this.gi || this.gi.lit || performance.now() > this.readyBy)) {
+			if (this.warmupStage === "idle") {
+				this.warmupStage = "painted";
+				this.loader.setPhase("warmup", 0.35, "Compiling shaders", "Preparing first frame");
+				return;
+			}
+			this.warmupStage = "done";
 			this.readyBy = null;
 			try {
 				if (this.governor) this.applyQuality(QUALITY_STEPS[this.governor.step]!);
@@ -2399,8 +2550,10 @@ export class OfficeEngine {
 			} catch (err) {
 				console.warn("[office] startup warmup failed:", err);
 			} finally {
+				this.loader.complete();
 				this.callbacks.onReady();
 			}
+			this.renderer.info.reset();
 		}
 		if (this.weaponPass) this.weaponPass.enabled = !this.overviewActive && this.weapons.inView;
 		this.composer.render(dt);

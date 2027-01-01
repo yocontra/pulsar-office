@@ -445,6 +445,37 @@ export class GlobalIllumination {
 		return this.dirty === null && (!this.jobs[0] || Boolean(this.jobs[0].fine));
 	}
 
+	/** Tile-level progress through the initial full-floor GI bake. */
+	get initialProgress(): {
+		fraction: number;
+		pass: number;
+		totalPasses: number;
+		tilesDone: number;
+		totalTiles: number;
+	} {
+		const job = this.jobs[0];
+		if (!this.accum || this.lit || !job || job.fine) {
+			return { fraction: 1, pass: 3, totalPasses: 3, tilesDone: 1, totalTiles: 1 };
+		}
+		const tilesPerBatch = Math.max(1, shared.uGiDim.value.y * DIRS);
+		let totalBatches = 0;
+		let doneBatches = 0;
+		for (let i = 0; i < job.epochs.length; i++) {
+			const b = Math.max(1, Math.ceil(job.epochs[i]!.rays / RAYS));
+			totalBatches += b;
+			if (i < job.epoch) doneBatches += b;
+		}
+		const totalTiles = Math.max(1, totalBatches * tilesPerBatch);
+		const tilesDone = Math.min(totalTiles, (doneBatches + job.batch) * tilesPerBatch + job.tile);
+		return {
+			fraction: tilesDone / totalTiles,
+			pass: Math.min(job.epoch + 1, job.epochs.length),
+			totalPasses: job.epochs.length,
+			tilesDone,
+			totalTiles,
+		};
+	}
+
 	get busy(): boolean {
 		return this.jobs.length > 0 || this.dirty !== null || this.coarse.size > 0;
 	}

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0 — 2026-12-31
+
+### Added
+
+- Dedicated spaced standing slots in the Boss's Office (12 slots plus a 3-column overflow grid) so multiple agents delivering folders no longer stack on each other.
+- Agent-to-agent crowd steering and pairwise collision separation across corridors and rooms while keeping seated agents pinned.
+
+### Changed
+
+- Faster load-in with a granular, byte-weighted progress bar across asset downloads, chunked world construction, live path-traced GI tile progress, and shader warmup.
+- Split vendor bundles (`vendor-three`, `vendor-postfx`, `vendor-react`) and lazy-loaded UI modals; started asset loading in parallel with bridge startup.
+- Skipped downloading and compiling the unused HDR environment map when path-traced lighting is active.
+
+### Fixed
+
+- Eliminated ~112 duplicate tone-mapped shader compilations during startup (`prewarm` and `drawEverythingOnce` now warm only the `HalfFloatType` offscreen targets actually used at runtime, dropping linked WebGL programs from 259 to 147 and removing all unused tone-mapped variants).
+- Added missing `customProgramCacheKey` hooks on emergency lamp lenses, broken lamps, and smoke puffs, and stopped reallocating the emergency lens material on rebuilds.
+- Skipped hidden full-scene `composer.render()` passes behind the loading screen while GI bakes, and reset `renderer.info` after warmup so first-frame draw stats are accurate.
+- Hardened coffee-break routing guards so agents walking to the Boss's Office, sprinting back to their desks, or knocked out are not interrupted, and cleared stale Boss desk arrival timestamps before new deliveries.
+
 ## 0.5.2 — 2026-12-31
 
 ### Fixed

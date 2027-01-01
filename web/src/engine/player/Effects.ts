@@ -116,6 +116,7 @@ export class EffectPools {
 					// Light goes through smoke, so the round shape only leans the light a little.
 					normal = normalize(vec3(vPuffUv * 0.6, 0.9));`);
 		};
+		this.puffMat.customProgramCacheKey = () => "smoke-puff";
 		this.puffMesh = new THREE.InstancedMesh(quad, this.puffMat, MAX_PUFFS);
 		this.puffMesh.frustumCulled = false;
 		this.puffMesh.visible = false;

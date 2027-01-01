@@ -138,6 +138,8 @@ export interface BossOfficeSpec {
 	managerPcPos: Vec3;
 	/** Standing point directly in front of the Boss's desk where agents place/take folders */
 	dropStandPos: Vec3;
+	/** Dedicated spaced standing slots in front of the Boss's desk so visiting agents never overlap. */
+	standSlots: Array<{ pos: Vec3; facingYaw: number }>;
 	/** 6 physical work-folder drop slots resting on top of the walnut executive desk */
 	folderSlots: Vec3[];
 	vantagePos: Vec3;
@@ -1014,6 +1016,27 @@ export function buildFloorLayout(
 		{ x: bossDeskPos.x + 0.14, y: 0.785, z: -0.44 },
 		{ x: bossDeskPos.x + 0.14, y: 0.785, z: 0.04 },
 	];
+	const bossSlot = (dx: number, z: number): { pos: Vec3; facingYaw: number } => {
+		const pos = { x: bossDeskPos.x - dx, y: 0, z };
+		return {
+			pos,
+			facingYaw: Math.atan2(bossDeskPos.x - pos.x, bossDeskPos.z - pos.z),
+		};
+	};
+	const bossStandSlots: Array<{ pos: Vec3; facingYaw: number }> = [
+		bossSlot(1.08, 0),
+		bossSlot(1.12, -0.95),
+		bossSlot(1.12, 0.95),
+		bossSlot(2.08, -0.52),
+		bossSlot(2.08, 0.52),
+		bossSlot(2.08, 1.55),
+		bossSlot(1.18, 1.95),
+		bossSlot(2.08, -1.55),
+		bossSlot(3.0, -1.45),
+		bossSlot(3.0, -0.48),
+		bossSlot(3.0, 0.48),
+		bossSlot(3.0, 1.45),
+	];
 	const bossOffice: BossOfficeSpec = {
 		minX: bossMinX,
 		maxX: bossMaxX,
@@ -1036,7 +1059,8 @@ export function buildFloorLayout(
 		deskPos: bossDeskPos,
 		chairPos: bossChairPos,
 		managerPcPos,
-		dropStandPos: { x: bossDeskPos.x - 1.08, y: 0, z: 0 },
+		dropStandPos: bossStandSlots[0]!.pos,
+		standSlots: bossStandSlots,
 		folderSlots,
 		vantagePos: { x: bossMinX + 1.3, y: 0, z: 2.9 },
 		vantageLookAt: { x: bossDeskPos.x, y: 0.95, z: 0 },
@@ -1245,6 +1269,28 @@ export function isOccludedByWall(
 	const otherZ = zA ? z2 : z1;
 	const distToDoor = Math.hypot(otherX - zone.door.pos.x, otherZ - zone.door.pos.z);
 	return distToDoor > 2.4;
+}
+
+export function bossStandSlotAt(
+	boss: BossOfficeSpec,
+	slotIndex: number,
+): { pos: Vec3; facingYaw: number } {
+	const safe = Math.max(0, Math.floor(slotIndex));
+	const base = boss.standSlots[safe];
+	if (base) return base;
+	const extra = safe - boss.standSlots.length;
+	const cols = 3;
+	const col = extra % cols;
+	const row = Math.floor(extra / cols);
+	const minX = boss.minX + 0.85;
+	const maxX = boss.deskPos.x - 1.05;
+	const xStep = cols > 1 ? (maxX - minX) / (cols - 1) : 0;
+	const x = minX + col * xStep;
+	const z = Math.min(boss.maxZ - 0.95, 2.55 + row * 0.9);
+	return {
+		pos: { x, y: 0, z },
+		facingYaw: Math.atan2(boss.deskPos.x - x, boss.deskPos.z - z),
+	};
 }
 
 export function isInsideBossOffice(layout: FloorLayout, x: number, z: number): boolean {
